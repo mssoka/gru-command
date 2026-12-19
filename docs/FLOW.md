@@ -49,7 +49,8 @@ steps 2–4 continue in the background; the request is read back at
 `GET /api/dispatch/jobs/<job>/review-request`
 ([REVIEW-INPUTS.md §10](./REVIEW-INPUTS.md#10-asynchronous-review-requests-issue-678)).
 A lane makes these calls with its own job token (`GRU_JOB_TOKEN`), which works
-only for its own job's reviews and its game test checklist evidence, never
+only for its own job's reviews and its game test checklist (its evidence and
+the live checklist read), never
 with the instance `[auth]` token
 ([REVIEW-INPUTS.md §11](./REVIEW-INPUTS.md#11-job-tokens-issue-678)). It waits
 for its reviews and its head's CI with one call,
@@ -1156,7 +1157,11 @@ the judgment; the dispatch surface is the mechanical hand.
   (`PUT …/pulls/{n}/merge`, `sha` = the head), at most one per repository
   per pass, inside the same call budget. Each head is decided once and
   recorded: `merge.auto-requested` before the call, then
-  `merge.auto-merged` or `merge.auto-left` (with its reason). A request
+  `merge.auto-merged` or `merge.auto-left` (with its reason). In a game
+  repository a required owner check of the frozen test checklist that the
+  owner has neither ticked nor waived holds the head (`merge.auto-held` with
+  `owner_check`): a wait that never becomes a leave, released by the tick or
+  waiver (#749 review). A request
   without an outcome (a timeout, or a restart in between) is never asked
   again: the next observation of the pull request settles it — merged at
   that head is GC's merge, anything else is the owner's. The merge itself

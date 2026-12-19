@@ -1512,6 +1512,14 @@ when every one of these holds; the first one that fails is recorded:
 - there is no hold on the work or the pull request, nothing open on the work,
   no question about it waiting for you, it is not being briefed again, and no
   minion is working on it;
+- in a game repository (`[game_dev] repos`, or the repository GC created for
+  a plan you marked a game), every required owner check of the game test
+  checklist Perkins's review froze is ticked **Done** or waived with a reason
+  (owner ruling 2026-12-19; [GAME-DEV.md](./GAME-DEV.md), "Owner checks and
+  waivers"). A pending one holds the merge, in either setting and whatever
+  the change's class: it waits, is never left to you after the hour, and its
+  FOR YOU row says which check it waits on. Ticking or waiving it releases
+  it, and the hour starts again from then; you can always merge it yourself;
 - the change and its target branch have exactly one merge base, and it is
   the one GitHub names. A change with a merge commit in it is checked against
   the target branch's newest commit, which must already be in the work's

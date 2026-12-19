@@ -600,7 +600,7 @@ describe('game test checklist PR section (issue #746)', () => {
     return w.ledger.listJobEvents('j-ui', { kinds: [CHECKLIST_PUBLISHED_EVENT] }).length;
   }
 
-  it('publishes once, skips a moved head, repairs a deleted section even when the digest matches, and respects the publish policy', async () => {
+  it('publishes once, skips a moved head, repairs a deleted section at the hourly check, and respects the publish policy', async () => {
     const w = world();
     seedChecklist(w);
     const pr = { body: HUMAN, head: HEAD, prState: 'OPEN' };
@@ -609,13 +609,19 @@ describe('game test checklist PR section (issue #746)', () => {
     expect(pr.body).toContain('Game test checklist');
     expect(checklistEvents(w)).toBe(1);
     expect(edits(calls)).toBe(1);
-    // Idempotent: same description -> read only, no edit, no new event.
+    // The published digest for this head matches: no gh call at all.
+    const afterPublish = calls.length;
+    w.now += 60_000;
     await gamePublisher(w, gh).pollOnce();
-    expect(edits(calls)).toBe(1);
+    expect(calls.length).toBe(afterPublish);
     expect(checklistEvents(w)).toBe(1);
-    // A person deletes the section: the next tick repairs it even though the
-    // last published digest/head still match the computed section.
+    // A person deletes the section: it waits for the hourly repair check,
+    // which reads once and writes it back.
     pr.body = HUMAN;
+    w.now += 60_000;
+    await gamePublisher(w, gh).pollOnce();
+    expect(pr.body).toBe(HUMAN);
+    w.now += 60 * 60_000;
     await gamePublisher(w, gh).pollOnce();
     expect(pr.body).toContain(CHECKLIST_SECTION_BEGIN);
     expect(edits(calls)).toBe(2);
@@ -643,6 +649,57 @@ describe('game test checklist PR section (issue #746)', () => {
     await gamePublisher(software, softGh.gh, AUTONOMOUS, undefined, () => false).pollOnce();
     expect(softGh.calls).toEqual([]);
     expect(checklistEvents(software)).toBe(0);
+  });
+
+  it('writes again at once when the section changes, and checks an unchanged one at most hourly, across publisher restarts', async () => {
+    const w = world();
+    seedChecklist(w);
+    const pr = { body: HUMAN, head: HEAD, prState: 'OPEN' };
+    const { gh, calls } = fakeGh(pr);
+    await gamePublisher(w, gh).pollOnce();
+    expect(edits(calls)).toBe(1);
+    // Sixty ticks over an hour with nothing new: no gh call (each tick a new
+    // publisher, as after a restart: the published record carries the time).
+    const published = calls.length;
+    for (let tick = 0; tick < 59; tick += 1) {
+      w.now += 60_000;
+      await gamePublisher(w, gh).pollOnce();
+    }
+    expect(calls.length).toBe(published);
+    // The hourly check reads once; the section is intact, so no write.
+    w.now += 2 * 60_000;
+    await gamePublisher(w, gh).pollOnce();
+    expect(calls.length).toBe(published + 1);
+    expect(edits(calls)).toBe(1);
+    // New evidence changes the section's digest: it is written at once.
+    w.ledger.appendCustomEvent({
+      kind: JOB_TEST_CHECKLIST_EVENT, jobId: 'j-ui',
+      payload: { ...checklistPayload, items: [...checklistPayload.items, { id: 'combat', label: 'Combat rules', required: true, ownerOnly: false, evidence: 'note' }] },
+    });
+    w.now += 60_000;
+    await gamePublisher(w, gh).pollOnce();
+    expect(edits(calls)).toBe(2);
+    expect(pr.body).toContain('Combat rules');
+    expect(checklistEvents(w)).toBe(2);
+  });
+
+  it('warns once, not every tick, when a GitLab merge request cannot be written', async () => {
+    const w = world(MR);
+    seedChecklist(w);
+    const warnings: string[] = [];
+    const gh = fakeGh({ body: '', head: HEAD, prState: 'OPEN' }).gh;
+    const fetchImpl = (async () => new Response('{}', { status: 500 })) as typeof fetch;
+    const publisher = new PrMediaPublisher({
+      ledger: w.ledger, dataDir: w.dataDir, config: () => AUTONOMOUS, gh, now: () => w.now,
+      isGameRepo: () => true, gitlab: { fetch: fetchImpl, env: {} },
+      log: (level, msg) => { if (level === 'warn' && msg.includes('checklist')) warnings.push(msg); },
+    });
+    for (let tick = 0; tick < 30; tick += 1) {
+      await publisher.pollOnce();
+      w.now += 60_000;
+    }
+    expect(warnings).toHaveLength(1);
+    expect(checklistEvents(w)).toBe(0);
   });
 
   it('publishes idempotently to a GitLab merge request and only records a real write', async () => {

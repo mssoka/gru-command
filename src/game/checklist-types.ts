@@ -53,6 +53,9 @@ export interface TestChecklistCountsView {
   readonly agentMissing: number;
   readonly ownerTotal: number;
   readonly ownerWaived: number;
+  /** Owner checks the owner ticked as checked for this commit (#749
+   * review); the service always sends it. */
+  readonly ownerDone?: number;
   readonly ownerPending: number;
 }
 

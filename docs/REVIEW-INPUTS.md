@@ -697,7 +697,16 @@ checklist and game lens pack work for the owner.
 In an explicit game-dev repository (`[game_dev] repos`), the job's checklist is
 seeded as `job.test-checklist` at handoff from the briefing and the repository
 `[[test_check]]` items plus GC's generic defaults, and frozen authoritative at
-review start from the changed paths. The worker records evidence through
+review start from the changed paths. GC binds `verify:<scope>` and `ci` items
+itself from its own records, at freeze and again at the terminal gate: the
+newest clean head-bound `verification.completed` run of the scope, and for
+`ci` the recorded CI observation at the head, else a clean run of the scope
+named `full` (a `job.test-checklist.evidence` record with `actor: "host"`,
+appended only when it differs from the item's newest record at that head).
+GC's generic `gc-full-check` freezes optional, its label ending "— no full
+check declared", when the repository declares neither CI (a CI configuration
+at the head, or any CI result recorded for the job) nor a `[verify]` or job
+scope named `full`. The worker records evidence through
 `POST /api/test-checklist/evidence` with the job token in `$GRU_JOB_TOKEN` as
 the bearer and its lane token (`x-gru-lane-token`, from `$GRU_LANE_TOKEN`),
 naming `job_id`, `item_id`, `head_sha` and the pointer (the job token binds
@@ -706,7 +715,21 @@ only its own job; the lane token binds only that job's active lane): a
 run; `ci` binds the recorded CI observation (or a clean full verify run);
 `capture` binds a media record at that head; `link` is a bounded http(s) URL;
 `note` is bounded text. Unknown items, unbound records and every attempt to
-tick an owner-only item refuse by name. Evidence may be recorded at the lane's
+tick an owner-only item refuse by name. An item the job's latest checklist
+does not list yet (a fix commit touched new paths) takes its definition from
+the lane's `[[test_check]]` items, then GC's generic checks, so a fix round
+records its evidence before the next review freezes the item. The worker
+reads its job's live checklist with `GET /api/test-checklist/jobs/<job>`
+(its job token, or the instance token): `200` with `source`, `head_sha` (the
+lane's current HEAD for a frozen checklist, null for a planned one),
+`checklist_head_sha`, the bounded `checklist` view and its `text`, evaluated
+at that head, so evidence for an older head reads stale. It records nothing;
+verify and CI checks show what GC has bound so far. `403
+job_token_job_mismatch` for another job's token, `404 job_not_found`, `409
+not_game_repo` and `409 checklist_missing` refuse by name. Every checklist
+route (evidence, the live read, the owner's tick and waiver) asks the
+service's one game-repository lookup: `[game_dev] repos` plus the repository
+GC created for a plan the owner marked a game. Evidence may be recorded at the lane's
 current head after the review freezes (never for another head than the one
 the gate evaluates): the terminal gate re-evaluates the frozen item
 definitions against live evidence at the reviewed head, so a required agent
@@ -714,15 +737,30 @@ check can still gain passing evidence after freeze, while evidence recorded
 at an older head stays stale and does not count. Owner waivers are recorded with the owner bearer token through
 `POST /api/test-checklist/waiver` with a required reason and the checklist's
 current `headSha`, and render as "waived by owner — reason", never as passed.
-A waiver applies only to the head it was recorded for; when a later review
-freezes a new head the owner checks wait for the owner again.
+The owner's tick, `POST /api/test-checklist/done` (`{"job_id", "item_id"}`,
+same bearer), records the same record with `decision: "done"` and renders as
+"checked by you". Both are refused (`409 checklist_not_frozen`) on a planned
+checklist, and both apply only to the head they were recorded for: a record
+on the planned list (null head) never covers a reviewed commit, and when a
+later review freezes a new head the owner checks wait for the owner again.
+A required owner check neither ticked nor waived holds GC's automatic merge
+(GAME-DEV.md, "Owner checks hold GC's automatic merge"); it never blocks
+`READY TO MERGE`.
 
-The non-blind lead and specialists receive the frozen checklist block; the
-blind child receives neither it nor the checklist. At terminal submission a
+The lead and the verification lens receive the frozen checklist block; the
+other specialists do not (#749 review), and the blind child receives neither
+it nor the checklist. At terminal submission a
 `READY TO MERGE` verdict is refused with the named `GameChecklistGateError`
 when any required agent check lacks bound passing evidence or an agent ticked
 an owner-only check; optional and owner-only checks never block, and NEEDS
-CHANGES or INCOMPLETE remain available. Game reviews select the pinned
+CHANGES or INCOMPLETE remain available. When a game review takes the
+bmad-review fallback (a failed preflight leg), none of the game lenses run:
+before that gate passes, GC derives and records the checklist for the
+fallback's head, binds its own evidence and applies the same gate. A
+violation ends the gate BLOCKED with the checks listed, and both the BLOCKED
+and the PASS results say the game review lenses did not run and name the
+failed legs (the PASS event carries `gameLenses: "not-run"`,
+`gameChecklist: "passed"`). Game reviews select the pinned
 `gamePack` lens catalog from the host-resolved repository mode, frozen as
 `manifest.lensPack` with host-owned non-secret `manifest.lensModels` (resolved
 from the `reviewer` profile (built-in or a `[game_dev.profiles.reviewer]`
@@ -1484,6 +1522,8 @@ Once the job is terminal (`merged`, `done`, `binned`) its token answers
 | `POST /api/dispatch/jobs/<job>/wait` | the same, and every review it names is one the token's job commissioned (§12) |
 | `GET /api/dispatch/jobs/<job>/review-rounds` | the same (#703: the lane reads it to confirm final-head coverage) |
 | `POST /api/jobs/<job>/plan-conflict` | the job is the token's job: a heist's report that its plan can't be built as written (#693 phase 6, [PLAN-ROOM.md](PLAN-ROOM.md#when-the-work-and-the-plan-disagree)) |
+| `POST /api/test-checklist/evidence` | `job_id` is the token's job, with its lane token (#746, "Game test checklist and game lens pack") |
+| `GET /api/test-checklist/jobs/<job>` | the job is the token's job: its live game test checklist, read-only (#749 review) |
 
 Any other job is refused `403 job_token_scope_refused` (with `job_id`, `detail`
 and `retry_authorized: false`) before anything is written. A review-request

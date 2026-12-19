@@ -25,7 +25,19 @@
         "src/systems/**",
         "src/gameplay/**",
         "src/mechanics/**",
-        "src/scenes/**"
+        "src/scenes/**",
+        "scenes/**",
+        "levels/**",
+        "Source/**",
+        "Assets/**/*.cs",
+        "Assets/Scenes/**",
+        "Assets/Prefabs/**",
+        "**/*.gd",
+        "**/*.tscn",
+        "**/*.scn",
+        "**/*.unity",
+        "**/*.prefab",
+        "**/*.umap"
       ]
     },
     {
@@ -36,7 +48,10 @@
         "src/controls/**",
         "input/**",
         "controls/**",
-        "src/player/input/**"
+        "src/player/input/**",
+        "Assets/Input/**",
+        "**/*.inputactions",
+        "Config/DefaultInput.ini"
       ]
     },
     {
@@ -48,11 +63,54 @@
         "src/state/**",
         "save/**",
         "saves/**",
-        "**/*save*",
-        "**/*state*",
         "src/persistence/**",
         "src/progress/**",
-        "src/serialization/**"
+        "src/serialization/**",
+        "**/*.sav"
+      ]
+    },
+    {
+      "id": "audio",
+      "label": "Audio",
+      "paths": [
+        "audio/**",
+        "sound/**",
+        "music/**",
+        "src/audio/**",
+        "src/sound/**",
+        "**/*.ogg",
+        "**/*.wav",
+        "**/*.mp3",
+        "assets/audio/**",
+        "assets/sound/**",
+        "assets/music/**",
+        "src/music/**",
+        "Assets/Audio/**",
+        "Assets/Sounds/**",
+        "Assets/Music/**",
+        "**/*.flac",
+        "**/*.bank",
+        "**/*.bnk",
+        "**/*.wem"
+      ]
+    },
+    {
+      "id": "balance-config",
+      "label": "Balance and config",
+      "paths": [
+        "config/**",
+        "data/**",
+        "balance/**",
+        "content/**",
+        "src/config/**",
+        "assets/data/**",
+        "tuning/**",
+        "Assets/Data/**",
+        "Assets/ScriptableObjects/**",
+        "**/*.tres",
+        "project.godot",
+        "ProjectSettings/**",
+        "Config/**"
       ]
     },
     {
@@ -76,40 +134,19 @@
         "src/menus/**",
         "src/screens/**",
         "src/camera/**",
-        "src/shaders/**"
-      ]
-    },
-    {
-      "id": "audio",
-      "label": "Audio",
-      "paths": [
-        "audio/**",
-        "sound/**",
-        "music/**",
-        "src/audio/**",
-        "src/sound/**",
-        "**/*.ogg",
-        "**/*.wav",
-        "**/*.mp3",
-        "assets/audio/**",
-        "assets/sound/**",
-        "assets/music/**",
-        "src/music/**"
-      ]
-    },
-    {
-      "id": "balance-config",
-      "label": "Balance and config",
-      "paths": [
-        "config/**",
-        "data/**",
-        "balance/**",
-        "content/**",
-        "**/*.json",
-        "**/*.toml",
-        "src/config/**",
-        "assets/data/**",
-        "tuning/**"
+        "src/shaders/**",
+        "Assets/Art/**",
+        "Assets/Sprites/**",
+        "Assets/Textures/**",
+        "Assets/Materials/**",
+        "Assets/UI/**",
+        "Assets/Shaders/**",
+        "Content/**",
+        "**/*.gdshader",
+        "**/*.shader",
+        "**/*.hlsl",
+        "**/*.png",
+        "!docs/**"
       ]
     },
     {
@@ -132,7 +169,7 @@
   "items": [
     {
       "id": "gc-full-check",
-      "label": "The repository's full check (verify or CI) passed for this commit",
+      "label": "The repository's full check (CI, or [verify] full) passed for this commit",
       "required": true,
       "ownerOnly": false,
       "evidence": "ci",
@@ -142,7 +179,7 @@
     },
     {
       "id": "gc-look-frames",
-      "label": "Look at real frames (desktop + Steam Deck)",
+      "label": "Look at real frames on your target devices",
       "required": true,
       "ownerOnly": true,
       "evidence": "note",

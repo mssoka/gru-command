@@ -177,7 +177,7 @@ import type { NativeAgentTool, SpawnOptions } from './runtime/types.js';
 import { serviceWorkflowAuthority } from './workflows/session.js';
 import { loadBundledWorkflowRuntime } from './workflows/runtime.js';
 import { REQUIRED_GAME_PLAN_WORKFLOW_FILE } from './workflows/manifest.js';
-import { gameRepoLookup, heistProfileChoices, isGameRepo, persistedTaskProfile, reportGameDevRuntimes, resolveTaskProfile, taskProfileSpawnOptions } from './game-dev.js';
+import { gameRepoLookup, heistProfileChoices, isGameRepo, persistedTaskProfile, proveGameLensModels, reportGameDevRuntimes, resolveTaskProfile, taskProfileSpawnOptions } from './game-dev.js';
 import { runtimeCliBinary, whichBinary } from './runtime/probe.js';
 
 /** The process LISTENING on the configured instance port when it is not us
@@ -246,16 +246,13 @@ async function reviewPreflightCheck(
     // Game reviews resolve the reviewer profile by default (Slice 1 default
     // claude-code/opus) plus any configured per-lens profile override. The
     // lens pack comes from the pinned policy, never from repository files.
+    // Each distinct profile is probed once per request (#749 review).
     const policy = loadPerkinsPolicy();
-    const defaultProof = await registry.prepareReviewModelForProfile('reviewer', 'perkins');
-    const proofs: ReviewLensModelProof[] = [{ lens: null, ...defaultProof }];
-    for (const [lens, profile] of Object.entries(config.gameDev.lensProfiles ?? {}).sort(([left], [right]) => left.localeCompare(right))) {
-      if (!(policy.gamePack.fullLenses as readonly string[]).includes(lens)) {
-        throw new Error(`[game_dev] lens_profiles names lens "${lens}", which is not in this build's game review lens pack (${policy.gamePack.fullLenses.join(', ')})`);
-      }
-      const proof = await registry.prepareReviewModelForProfile(profile, 'perkins');
-      proofs.push({ lens, ...proof });
-    }
+    const { defaultProof, proofs } = await proveGameLensModels(
+      (profile) => registry.prepareReviewModelForProfile(profile, 'perkins'),
+      policy.gamePack.fullLenses,
+      config.gameDev.lensProfiles ?? {},
+    );
     lensModels = proofs;
     thinking = defaultProof.thinkingLevel;
     return defaultProof.model;
@@ -1456,6 +1453,7 @@ async function main(): Promise<number> {
   let autoMerger: AutoMerger | undefined = undefined;
   const board = createBoardServer({
     config,
+    isGameRepo: (repo) => isGame(repo),
     engine,
     ledger,
     transcripts: new TranscriptService(store.sessionsDir, { ledger }),
@@ -2264,6 +2262,7 @@ async function main(): Promise<number> {
   // worker cap) and records every run as review-consumable evidence.
   const verifyServer = createVerificationServer({
     config,
+    isGameRepo: (repo) => isGame(repo),
     ledger,
     worktrees: worktreeManager,
     jobTokens,
@@ -2873,6 +2872,7 @@ async function main(): Promise<number> {
           managedRepos: live.names,
           repoNameFor: managedRepoNameResolver(config.workspaceRoot, live.names),
           laneRemote: resolveLaneRemote,
+          isGameRepo: (repoName) => isGame(repoName),
           log: (level, msg, fields) => logger.log(level, msg, fields),
         })),
         log: (level, msg, fields) => logger.log(level, msg, fields),

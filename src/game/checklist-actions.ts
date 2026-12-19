@@ -20,6 +20,8 @@ import {
   JOB_TEST_CHECKLIST_EVIDENCE_EVENT,
   JOB_TEST_CHECKLIST_WAIVER_EVENT,
   checklistEventSetFromLedger,
+  checklistItemDefinition,
+  newestChecklistRecords,
   parseChecklistEvent,
   type TestChecklistEvidencePayload,
   type TestChecklistItem,
@@ -132,6 +134,63 @@ function emit(
   return ledger.appendCustomEvent({ kind, jobId, payload });
 }
 
+/** The fields of a check the host needs to bind its evidence. */
+export interface HostBindableItem {
+  readonly id: string;
+  readonly ownerOnly: boolean;
+  readonly evidence: string;
+  readonly verifyScope?: string;
+}
+
+/** Bind `ci` and `verify:<scope>` checks' evidence from the ledger records
+ * GC already holds (#749 review): the newest clean verification run of the
+ * scope at this head, and for `ci` the recorded CI result at this head, else
+ * a clean run of the scope named `full`. Nothing is asked of the lane. A
+ * record is appended only when it differs from the item's newest evidence at
+ * this head, so calling this at every freeze and gate check adds nothing
+ * when the facts did not change. Owner, capture, link and note checks are
+ * never bound here. Returns what it recorded. */
+export function bindHostChecklistEvidence(input: {
+  readonly ledger: ChecklistActionLedger;
+  readonly job: ChecklistJobFacts;
+  readonly headSha: string;
+  readonly items: readonly HostBindableItem[];
+}): readonly TestChecklistEvidencePayload[] {
+  const { ledger, job, headSha } = input;
+  const candidates = input.items.filter((item) => !item.ownerOnly && (item.evidence === 'ci' || item.evidence.startsWith('verify:')));
+  if (candidates.length === 0) return [];
+  const { newestEvidence } = newestChecklistRecords(ledger, job.id, candidates.map((item) => item.id));
+  let ci: ReturnType<typeof deriveCi> | undefined;
+  const recorded: TestChecklistEvidencePayload[] = [];
+  for (const item of candidates) {
+    let payload: TestChecklistEvidencePayload | null = null;
+    if (item.evidence.startsWith('verify:')) {
+      const scope = item.verifyScope ?? item.evidence.slice('verify:'.length);
+      const run = boundVerification(ledger, job.id, headSha, scope);
+      if (run !== null) {
+        payload = { itemId: item.id, kind: 'verify', verifyScope: scope, runId: run.runId, outcome: run.ok ? 'passed' : 'failed', headSha, actor: 'host' };
+      }
+    } else {
+      if (ci === undefined) ci = deriveCi(ledger, job, headSha);
+      if (ci !== null) {
+        payload = { itemId: item.id, kind: 'ci', outcome: ci.outcome, headSha, actor: 'host', ...(ci.note === undefined ? {} : { note: ci.note }) };
+      } else {
+        const run = boundVerification(ledger, job.id, headSha, 'full');
+        if (run !== null) {
+          payload = { itemId: item.id, kind: 'ci', runId: run.runId, outcome: run.ok ? 'passed' : 'failed', headSha, actor: 'host' };
+        }
+      }
+    }
+    if (payload === null) continue;
+    const prior = newestEvidence.get(item.id)?.payload;
+    if (prior !== undefined && prior.headSha === headSha && prior.kind === payload.kind && prior.outcome === payload.outcome &&
+      (prior.runId ?? null) === (payload.runId ?? null) && (prior.verifyScope ?? null) === (payload.verifyScope ?? null)) continue;
+    emit(ledger, JOB_TEST_CHECKLIST_EVIDENCE_EVENT, job.id, payload);
+    recorded.push(payload);
+  }
+  return recorded;
+}
+
 /** Validate one lane-reported evidence pointer against the real ledger
  * records and record it as `job.test-checklist.evidence`. The worker never
  * supplies an outcome: GC derives it from the bound verification / CI /
@@ -148,11 +207,14 @@ export function recordChecklistEvidence(input: RecordEvidenceInput): RecordEvide
   // Evidence may be recorded at any lane head: the gate re-evaluates the
   // frozen item definitions against live evidence and requires each record's
   // head to match the head being reviewed. A newer head is never refused.
-  const item = checklist.items.find((candidate) => candidate.id === input.itemId);
-  if (item === undefined) {
+  // A check the latest checklist does not list yet (a fix round that touched
+  // new paths) is defined by the lane manifest or the generic resource.
+  const item = checklist.items.find((candidate) => candidate.id === input.itemId) ??
+    checklistItemDefinition(input.manifest, input.itemId);
+  if (item === null) {
     throw new GameChecklistError(
       'checklist_unknown_item',
-      `job "${job.id}"'s test checklist has no item "${input.itemId}"`,
+      `job "${job.id}"'s test checklist has no item "${input.itemId}", and neither the lane's .gru-command/worktree.toml [[test_check]] items nor GC's generic checks define it`,
       404,
     );
   }
@@ -290,33 +352,66 @@ export function recordChecklistEvidence(input: RecordEvidenceInput): RecordEvide
   return { event, payload };
 }
 
-/** Record an owner waiver for one owner-only check. A non-owner item, an
- * unknown item or an empty reason refuses loud; the waiver never reads as a
- * pass. */
+/** The reviewed checklist's owner-only item an owner record is for (#749
+ * review): the planned list is refused, since a waiver or tick covers the
+ * reviewed commit it names and nothing else. */
+function ownerRecordTarget(
+  ledger: ChecklistActionLedger, jobId: string, itemId: string, notOwner: { readonly code: string; readonly detail: string },
+): { readonly item: TestChecklistItem; readonly headSha: string } {
+  const events = checklistEventSetFromLedger(ledger, jobId, { requireChecklist: true })!;
+  const item: TestChecklistItem | undefined = events.checklist.items.find((candidate) => candidate.id === itemId);
+  if (item === undefined) {
+    throw new GameChecklistError('checklist_unknown_item', `job "${jobId}"'s test checklist has no item "${itemId}"`, 404);
+  }
+  if (!item.ownerOnly) {
+    throw new GameChecklistError(notOwner.code, `test check "${item.id}" is an agent check: ${notOwner.detail}`, 409);
+  }
+  if (events.checklist.source !== 'review' || events.checklist.headSha === null) {
+    throw new GameChecklistError(
+      'checklist_not_frozen',
+      `job "${jobId}"'s test checklist is still the planned one: owner checks are ticked or waived for a reviewed commit, once the review freezes the checklist`,
+      409,
+    );
+  }
+  return { item, headSha: events.checklist.headSha };
+}
+
+/** Record an owner waiver for one owner-only check of the reviewed commit. A
+ * non-owner item, an unknown item, a planned list or an empty reason refuses
+ * loud; the waiver never reads as a pass. */
 export function recordChecklistWaiver(input: {
   readonly ledger: ChecklistActionLedger;
   readonly jobId: string;
   readonly itemId: string;
   readonly reason: string;
 }): { readonly event: unknown; readonly payload: TestChecklistWaiverPayload } {
-  const events = checklistEventSetFromLedger(input.ledger, input.jobId, { requireChecklist: true })!;
-  const item: TestChecklistItem | undefined = events.checklist.items.find((candidate) => candidate.id === input.itemId);
-  if (item === undefined) {
-    throw new GameChecklistError('checklist_unknown_item', `job "${input.jobId}"'s test checklist has no item "${input.itemId}"`, 404);
-  }
-  if (!item.ownerOnly) {
-    throw new GameChecklistError(
-      'waiver_not_owner_item',
-      `test check "${item.id}" is an agent check: only owner checks can be waived (the worker records evidence for agent checks)`,
-      409,
-    );
-  }
+  const { item, headSha } = ownerRecordTarget(input.ledger, input.jobId, input.itemId, {
+    code: 'waiver_not_owner_item',
+    detail: 'only owner checks can be waived (the worker records evidence for agent checks)',
+  });
   if (typeof input.reason !== 'string' || input.reason.trim() === '' || [...input.reason.trim()].length > CHECKLIST_WAIVER_REASON_MAX || /\p{Cc}/u.test(input.reason)) {
     throw new GameChecklistError('bad_request', `a waiver needs a non-empty single-line reason of at most ${CHECKLIST_WAIVER_REASON_MAX} characters`, 400);
   }
   const payload: TestChecklistWaiverPayload = {
-    itemId: item.id, reason: input.reason.trim(), headSha: events.checklist.headSha, actor: 'owner',
+    itemId: item.id, reason: input.reason.trim(), headSha, actor: 'owner',
   };
+  const event = emit(input.ledger, JOB_TEST_CHECKLIST_WAIVER_EVENT, input.jobId, payload);
+  return { event, payload };
+}
+
+/** #749 review (#6): record that the owner checked one owner-only check of
+ * the reviewed commit (played it, looked, listened). It reads as "checked by
+ * you" for that commit only, and releases an automatic merge held on it. */
+export function recordChecklistOwnerDone(input: {
+  readonly ledger: ChecklistActionLedger;
+  readonly jobId: string;
+  readonly itemId: string;
+}): { readonly event: unknown; readonly payload: TestChecklistWaiverPayload } {
+  const { item, headSha } = ownerRecordTarget(input.ledger, input.jobId, input.itemId, {
+    code: 'done_not_owner_item',
+    detail: 'only owner checks are ticked by the owner (the worker records evidence for agent checks)',
+  });
+  const payload: TestChecklistWaiverPayload = { itemId: item.id, reason: '', headSha, actor: 'owner', decision: 'done' };
   const event = emit(input.ledger, JOB_TEST_CHECKLIST_WAIVER_EVENT, input.jobId, payload);
   return { event, payload };
 }

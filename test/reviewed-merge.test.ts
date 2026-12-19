@@ -64,6 +64,8 @@ import {
   type RecordedAutoMerge,
 } from '../src/dispatch/reviewed-merge.js';
 import { LANE_BASE_BRANCH_EVENT } from '../src/dispatch/worktree-port.js';
+import { recordChecklistOwnerDone } from '../src/game/checklist-actions.js';
+import { JOB_TEST_CHECKLIST_EVENT } from '../src/game/checklist.js';
 import { EventBus } from '../src/events/bus.js';
 import { LedgerApi, NotificationDecisionRefusal } from '../src/ledger/api.js';
 import { LedgerDb } from '../src/ledger/db.js';
@@ -421,6 +423,28 @@ describe('a pull request Perkins passed in a "reviewed" repository', () => {
     expect(notice?.detail).toContain('Undo opens a pull request that reverts this one');
     // What happens when nothing runs on the merge is said too (review L-e).
     expect(notice?.detail).toContain('GC merges nothing else here until the checks on this merge pass, or until ten minutes pass with nothing running on it; if they fail within the hour, it stops and asks you.');
+  });
+
+  it('a game change waits for a required owner check here too, then merges once the owner ticks it (#749 review)', async () => {
+    const r = rig();
+    const lane = seedReady(r.ledger, { jobId: 'job-1', number: 7 });
+    r.ledger.appendCustomEvent({
+      kind: JOB_TEST_CHECKLIST_EVENT, jobId: 'job-1',
+      payload: {
+        version: 1, source: 'review', headSha: H,
+        plannedChanged: { title: 'Combat', goal: null, planName: null, verify: [], requirementIds: [] },
+        areas: [{ id: 'sim-logic', label: 'Simulation and logic', count: 1, paths: ['src/app.ts'] }],
+        items: [{ id: 'gc-playtest-feel', label: 'Play it and check that it feels right', required: true, ownerOnly: true, evidence: 'note' }],
+      },
+    });
+    const merger = r.merger();
+    await consider(merger, lane, openPull(lane));
+    expect(r.host.merges()).toEqual([]);
+    expect(events(r.ledger, 'job-1', AUTO_MERGE_LEFT_EVENT)).toEqual([]);
+    expect(autoMergeNote(r.ledger, 'job-1', H)).toMatch(/^Waits for your check "Play it and check that it feels right": tick it Done/u);
+    recordChecklistOwnerDone({ ledger: r.ledger, jobId: 'job-1', itemId: 'gc-playtest-feel' });
+    await consider(merger, lane, openPull(lane));
+    expect(r.host.merges()).toEqual(['merge #7']);
   });
 
   it('needs no card and no first day: writing the line is the answer, and it is announced once in the feed', async () => {

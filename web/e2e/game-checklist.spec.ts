@@ -102,6 +102,24 @@ async function seed(page: Page, initial: BoardSnapshot): Promise<{
     }
     return route.fulfill({ status: waiverResponse.status, json: waiverResponse.body });
   });
+  // #749 review (#6): the owner's Done tick for an owner check.
+  await page.route('**/api/test-checklist/done', async (route) => {
+    const request = route.request();
+    let body: unknown = null;
+    try { body = request.postDataJSON(); } catch { body = null; }
+    boardRequests.push({ path: new URL(request.url()).pathname, method: request.method(), body });
+    const payload = body as { item_id?: string };
+    const old = current.ownerPrs?.[0]?.testChecklist;
+    if (old !== undefined && old !== null && payload.item_id !== undefined) {
+      const ticked = {
+        ...old,
+        ownerItems: old.ownerItems.map((item) => item.id === payload.item_id ? { ...item, state: 'passed' as const, detail: 'checked by you' } : item),
+        counts: { ...old.counts, ownerDone: old.counts.ownerTotal, ownerPending: 0 },
+      };
+      current = { ...current, ownerPrs: current.ownerPrs?.map((row) => ({ ...row, testChecklist: ticked })) };
+    }
+    return route.fulfill({ status: 201, json: { recorded: true } });
+  });
   await page.routeWebSocket(/\/board\/ws$/, (ws: WebSocketRoute) => {
     let seeded = false;
     sockets.push(ws);
@@ -243,6 +261,22 @@ test.describe('game test checklist browser surface', () => {
     await expect(band.locator('.board-checklist__state--waived')).toContainText('waived by you');
     await expect(band.locator('.board-checklist__waive')).toHaveCount(0);
     expect(h.boardRequests.some((request) => request.path === '/api/board')).toBe(true);
+  });
+
+  test('Done ticks an owner check for this commit on a phone: thumb-sized, one request, then "checked by you" (#749 review)', async ({ page }) => {
+    await page.setViewportSize({ width: 390, height: 844 });
+    const h = await seed(page, snapshot({ ownerPrs: [ownerPr()] }));
+    const band = page.locator('#board-owner .board-checklist');
+    const done = band.locator('.board-checklist__done');
+    await expect(done).toHaveText('Done');
+    const box = await done.boundingBox();
+    expect(box!.height).toBeGreaterThanOrEqual(48);
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+    await done.click();
+    await expect.poll(() => h.boardRequests.filter((request) => request.path === '/api/test-checklist/done').length).toBe(1);
+    expect(h.boardRequests.find((request) => request.path === '/api/test-checklist/done')!.body).toEqual({ job_id: 'job-game', item_id: 'play' });
+    await expect(band.locator('.board-checklist__owner .board-checklist__state--passed')).toHaveText('checked by you');
+    await expect(band.locator('.board-checklist__done')).toHaveCount(0);
   });
 
   test('waiver refusal shows the server\'s plain detail and re-enables the form', async ({ page }) => {

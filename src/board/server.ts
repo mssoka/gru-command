@@ -21,7 +21,8 @@ import { AutoMergeUndoFailed, AutoMergeUndoRefusal, type AutoMergeUndoResult } f
 import { GhApiError } from '../dispatch/github-poll.js';
 import type { DecisionRuntimeStatus } from '../decisions/runtime.js';
 import type { NotificationDispositionAction } from '../supervision/supervisor.js';
-import { recordChecklistWaiver } from '../game/checklist-actions.js';
+import { recordChecklistOwnerDone, recordChecklistWaiver } from '../game/checklist-actions.js';
+import { isGameRepo } from '../game-dev.js';
 import { GameChecklistError } from '../game/checklist.js';
 
 type Log = (level: LogLevel, msg: string, fields?: Record<string, unknown>) => void;
@@ -49,6 +50,10 @@ function readEvidence<T>(read: () => T): T {
 
 export interface BoardServerOptions {
   readonly config: GruCommandConfig;
+  /** The service's one game-repository lookup (gameRepoLookup); left out,
+   * the config's `[game_dev] repos` alone decide. The owner's checklist
+   * tick and waiver routes refuse a job outside a game repository. */
+  readonly isGameRepo?: (repo: string) => boolean;
   readonly engine: BoardEngine;
   readonly ledger: LedgerApi;
   readonly transcripts: TranscriptService;
@@ -144,6 +149,20 @@ export function createBoardServer(options: BoardServerOptions): BoardServer {
   const transcripts = options.transcripts;
   const notifications = options.notifications;
   const onNotificationAck = options.onNotificationAck ?? (() => {});
+  // The owner's checklist tick and waiver are for a game repository's job,
+  // through the service's one lookup (gameRepoLookup); an unknown job
+  // refuses later, as before, when its checklist is read.
+  const gameRepo = options.isGameRepo ?? ((repo: string): boolean => isGameRepo(options.config, repo));
+  const checklistGameJob = (jobId: string): void => {
+    const job = ledger.getJob(jobId);
+    if (job !== null && !gameRepo(job.repo)) {
+      throw new GameChecklistError(
+        'not_game_repo',
+        `job "${jobId}" is in repository "${job.repo}", which is not a game repository (game_dev.repos, or a plan marked a game); owner checks are for game repositories only`,
+        409,
+      );
+    }
+  };
   const onNotificationDisposition = options.onNotificationDisposition ?? (() => {});
   const siblings = new Set(options.siblingUpgradePaths ?? []);
 
@@ -405,12 +424,43 @@ export function createBoardServer(options: BoardServerOptions): BoardServer {
             return value.trim();
           };
           try {
+            checklistGameJob(required('job_id'));
             const result = recordChecklistWaiver({
               ledger,
               jobId: required('job_id'),
               itemId: required('item_id'),
               reason: required('reason'),
             });
+            json(res, 201, { recorded: true, ...result.payload });
+          } catch (error) {
+            if (error instanceof GameChecklistError) {
+              json(res, error.status, { error: error.code, detail: error.message });
+              return;
+            }
+            throw error;
+          }
+          return;
+        }
+        // #749 review (#6): the owner ticks an owner check done for the
+        // reviewed commit; it releases an automatic merge held on it.
+        if (req.method === 'POST' && path === '/api/test-checklist/done') {
+          if (!authed(req, res)) return;
+          const parsedBody = await readBody(req);
+          if (typeof parsedBody !== 'object' || parsedBody === null || Array.isArray(parsedBody)) {
+            json(res, 400, { error: 'bad_request', detail: 'the body must be a JSON object with job_id and item_id' });
+            return;
+          }
+          const body = parsedBody as Record<string, unknown>;
+          const unknown = Object.keys(body).filter((key) => key !== 'job_id' && key !== 'item_id');
+          const jobId = typeof body['job_id'] === 'string' ? body['job_id'].trim() : '';
+          const itemId = typeof body['item_id'] === 'string' ? body['item_id'].trim() : '';
+          if (unknown.length > 0 || jobId === '' || itemId === '') {
+            json(res, 400, { error: 'bad_request', detail: 'the body is {"job_id": "…", "item_id": "…"}' });
+            return;
+          }
+          try {
+            checklistGameJob(jobId);
+            const result = recordChecklistOwnerDone({ ledger, jobId, itemId });
             json(res, 201, { recorded: true, ...result.payload });
           } catch (error) {
             if (error instanceof GameChecklistError) {

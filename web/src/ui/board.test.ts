@@ -6985,6 +6985,53 @@ describe('game test checklist board renderer (#746)', () => {
     expect(refused.querySelector('[role="status"]')?.textContent).toBe('Not recorded — only owner checks can be waived.');
     expect(refused.querySelector<HTMLButtonElement>('.board-checklist__waive-confirm')!.disabled).toBe(false);
   });
+  it('ticks an owner check done for this commit from FOR YOU, guards double clicks, and shows a refusal plainly (#749 review, #6)', async () => {
+    let resolveTick: (() => void) | null = null;
+    const tickTestChecklist = vi.fn(() => new Promise<void>((resolve) => { resolveTick = resolve; }));
+    const refetchSnapshot = vi.fn().mockResolvedValue(undefined);
+    const client = { tickTestChecklist, waiveTestChecklist: vi.fn(), refetchSnapshot } as unknown as import('../lib/board-client.js').BoardClient;
+    const view = new BoardView(() => {});
+    view.bindClient(client);
+    view.render(snapshot({ jobs: [baseJob({ id: 'job-1', title: 'Combat tune', testChecklist: checklist() as never })], ownerPrs: [ownerPr()] }));
+    const row = document.querySelector<HTMLElement>('.board-job[data-job-id="job-1"]')!;
+    row.querySelector<HTMLButtonElement>('.board-job__toggle')!.click();
+    expect(row.querySelector('.board-checklist .board-checklist__done')).toBeNull();
+    const band = (): HTMLElement => document.querySelector<HTMLElement>('#board-owner .board-checklist')!;
+    const done = band().querySelector<HTMLButtonElement>('.board-checklist__done')!;
+    expect(done.textContent).toBe('Done');
+    // Until there is something to say, the waiver form's status is the row's only one.
+    expect(band().querySelectorAll('.board-checklist__owner [role="status"]')).toHaveLength(1);
+    expect(done.getAttribute('aria-label')).toBe('Mark owner check done for this commit: Play the build');
+    done.click();
+    done.click();
+    expect(tickTestChecklist).toHaveBeenCalledTimes(1);
+    expect(tickTestChecklist).toHaveBeenCalledWith('job-1', 'play');
+    expect(band().querySelector<HTMLButtonElement>('.board-checklist__done')!.disabled).toBe(true);
+    resolveTick!();
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(refetchSnapshot).toHaveBeenCalledTimes(1);
+    // The refreshed snapshot reads "checked by you", with no Done or Waive.
+    const checked = checklist({
+      ownerItems: [{ id: 'play', label: 'Play the build', required: true, ownerOnly: true, evidence: 'note', state: 'passed' as const, detail: 'checked by you' }],
+      counts: { agentRequired: 2, agentPassed: 1, agentFailed: 0, agentMissing: 1, ownerTotal: 1, ownerWaived: 0, ownerDone: 1, ownerPending: 0 },
+    });
+    view.render(snapshot({ jobs: [baseJob({ id: 'job-1', title: 'Combat tune', testChecklist: checked as never })], ownerPrs: [ownerPr(checked)] }));
+    expect(band().querySelector('.board-checklist__owner .board-checklist__state--passed')?.textContent).toBe('checked by you');
+    expect(band().querySelector('.board-checklist__done')).toBeNull();
+    expect(band().querySelector('.board-checklist__waive')).toBeNull();
+    expect(document.querySelector('.board-job[data-job-id="job-1"] .board-job__checklist-chip')?.textContent).toContain('1/1 owner');
+
+    tickTestChecklist.mockRejectedValueOnce(new BoardApiError('/api/test-checklist/done', 409, 'checklist_not_frozen', 'the checklist is still the planned one'));
+    view.render(snapshot({ ownerPrs: [ownerPr()] }));
+    band().querySelector<HTMLButtonElement>('.board-checklist__done')!.click();
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(band().querySelectorAll('.board-checklist__owner [role="status"]')).toHaveLength(2);
+    const message = band().querySelector<HTMLElement>('.board-checklist__done-message')!;
+    expect(message.textContent).toBe('Not recorded — the checklist is still the planned one.');
+    expect(band().querySelector<HTMLButtonElement>('.board-checklist__done')!.disabled).toBe(false);
+  });
 });
 
 describe('FOR YOU decision board row (#745)', () => {

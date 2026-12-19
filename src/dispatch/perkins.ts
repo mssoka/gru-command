@@ -97,16 +97,23 @@ import { readGitHubCommitStatusCount } from './review-source.js';
 import { evidenceRequestFingerprint, type ReviewEvidenceRequest } from '../review-inputs/evidence.js';
 import { parseGitHubPrUrl } from './github-poll.js';
 import {
+  CI_CONFIG_PATHS,
+  GAME_FULL_CHECK_ID,
   JOB_TEST_CHECKLIST_EVENT,
   assertChecklistEventSize,
   checklistEventSetFromLedger,
+  checklistGateViolations,
   deriveFrozenChecklist,
   evaluateChecklist,
+  newestChecklistRecords,
   parseChecklistEvent,
   plannedChecklistSeed,
   reevaluateChecklistView,
+  type ChecklistGateViolation,
   type TestChecklistPayload,
+  type TestChecklistView,
 } from '../game/checklist.js';
+import { bindHostChecklistEvidence } from '../game/checklist-actions.js';
 import { appendOnboardingProof, renderOnboardingProofEvidence } from '../onboarding/proof.js';
 import { REDACTION_PLACEHOLDER, redactReviewForPublication } from '../redaction.js';
 import {
@@ -2213,6 +2220,36 @@ export function captureFallbackInput(lanePath: string, baseRef: string): Pick<Fa
     throw new Error('complete working diff exceeds the fallback transport size; no truncated review can pass. Restore native Perkins review or reduce the candidate scope');
   }
   return { headRef, diff, diffSha256: createHash('sha256').update(diff).digest('hex'), hiddenText };
+}
+
+/** Whether a game repository declares a full check that can bind GC's
+ * generic `gc-full-check` (#749 review): a `[verify]` or job scope named
+ * `full`, a CI configuration at the reviewed head, or any CI result GC has
+ * recorded for the job. Without one the check freezes optional. */
+export function gameFullCheckDeclared(input: {
+  readonly repoPath: string;
+  readonly headSha: string;
+  readonly verifyScopes: readonly string[];
+  readonly ledger: Pick<LedgerApi, 'latestJobEvent' | 'listJobEventsByKinds'>;
+  readonly jobId: string;
+  /** The CI record frozen for the head, when the caller rendered one. */
+  readonly ciState?: CiEvidenceRecord['state'];
+}): boolean {
+  if (input.verifyScopes.includes('full')) return true;
+  if (input.ciState === 'green' || input.ciState === 'failed' || input.ciState === 'pending') return true;
+  if (input.ledger.latestJobEvent(input.jobId, CI_GREEN_EVENT) !== null) return true;
+  if (input.ledger.latestJobEvent(input.jobId, CI_FAILED_EVENT) !== null) return true;
+  const branch = input.ledger.latestJobEvent(input.jobId, CI_BRANCH_STATE_EVENT);
+  const branchCi = typeof branch?.payload === 'object' && branch.payload !== null
+    ? (branch.payload as Record<string, unknown>)['ci'] : null;
+  if (typeof branchCi === 'object' && branchCi !== null) return true;
+  if (newestChecklistRecords(input.ledger, input.jobId, [GAME_FULL_CHECK_ID]).newestEvidence.get(GAME_FULL_CHECK_ID)?.payload.kind === 'ci') return true;
+  const listed = spawnSync('git', ['-C', input.repoPath, 'ls-tree', '--name-only', input.headSha, '--', ...CI_CONFIG_PATHS],
+    { encoding: 'utf8', env: repositoryGitEnv(false), timeout: 10_000 });
+  if (listed.error !== undefined || listed.status !== 0) {
+    throw new Error(`cannot read the CI configuration at ${input.headSha} in ${input.repoPath}: ${listed.error?.message ?? listed.stderr.trim().slice(0, 200)}`);
+  }
+  return listed.stdout.trim() !== '';
 }
 
 /** #427 PR 1b: a `[[copy]]` source or a `[[link]]` target in the
@@ -5489,11 +5526,39 @@ export class WaveRunner {
       state.notes = notes;
       fallbackEvent({ phase: 'triaged', iteration, blockers, notes, reportFile, baseRef, headRef, diffSha256, completeDiff: true });
       if (blockers === 0) {
+        // #749 review: a game review on this route ran none of the game
+        // lenses. It never passes silently: the game test checklist gates it
+        // as it gates a Perkins READY, and the result says what did not run.
+        const gameNotice = this.fallbackGameNotice(job.id, failedLegs);
+        if (gameNotice !== null) {
+          let violations: readonly ChecklistGateViolation[];
+          try {
+            violations = this.fallbackGameChecklistViolations(job.id, lanePath, baseRef, headRef);
+          } catch (error) {
+            this.terminalFallbackBlocked(
+              job.id,
+              `the game test checklist could not be evaluated at ${headRef.slice(0, 12)}: ${sanitizeErrorLog(error)}; ${gameNotice}`,
+              iteration, [...state.reportFiles], fallbackEvent, state,
+            );
+            return;
+          }
+          if (violations.length > 0) {
+            this.terminalFallbackBlocked(
+              job.id,
+              `the game test checklist gate refused the pass at ${headRef.slice(0, 12)}: ${violations.map((violation) => `${violation.itemId} (${violation.label}): ${violation.reason}`).join('; ')}. Run the listed checks (GC binds verify and CI results itself) or record their evidence, then request review again; ${gameNotice}`,
+              iteration, [...state.reportFiles], fallbackEvent, state,
+            );
+            return;
+          }
+        }
         state.clearToMerge = true;
-        fallbackEvent({ phase: 'pass', iteration, notes, reportFile, clearToMerge: true, merge: 'user-held' });
+        fallbackEvent({
+          phase: 'pass', iteration, notes, reportFile, clearToMerge: true, merge: 'user-held',
+          ...(gameNotice === null ? {} : { gameLenses: 'not-run', gameChecklist: 'passed' }),
+        });
         this.escalate(
           `bmad-review gate PASS for job ${job.id} — review/fix routing cleared (not a Perkins READY; merge stays user-held)`,
-          `${notes} note(s) across ${iteration} review round(s). Reports: ${state.reportFiles.join(', ')}`,
+          `${notes} note(s) across ${iteration} review round(s). Reports: ${state.reportFiles.join(', ')}${gameNotice === null ? '' : `. The game test checklist passed; ${gameNotice}`}`,
           { jobId: job.id },
         );
         return;
@@ -5539,6 +5604,58 @@ export class WaveRunner {
       }
     }
     this.terminalFallbackBlocked(job.id, `release blockers remain after ${maxRounds} bmad-review rounds`, maxRounds, [...state.reportFiles], fallbackEvent, state);
+  }
+
+  /** #749 review: what a game review on the bmad-review fallback did not
+   * run, and why. Null for a software repository. */
+  private fallbackGameNotice(jobId: string, failedLegs: readonly ReviewCapabilityFailure[]): string | null {
+    const job = this.opts.ledger.getJob(jobId);
+    if (job === null || (this.opts.repoModeFor?.(job.repo) ?? 'software') !== 'game') return null;
+    const why = failedLegs.map((leg) => `${leg.leg}: ${leg.detail}`).join('; ');
+    return `the game review lenses did not run: the Perkins gate is unavailable (${why}), so the bmad-review fallback reviewed this change without them`;
+  }
+
+  /** #749 review: derive and record the game test checklist for the
+   * fallback's head as a review freeze would, bind GC's own ci and verify
+   * evidence, and return what blocks a pass. */
+  private fallbackGameChecklistViolations(
+    jobId: string,
+    lanePath: string,
+    baseRef: string,
+    headRef: string,
+  ): readonly ChecklistGateViolation[] {
+    const job = this.opts.ledger.getJobWithBriefing(jobId);
+    if (job === null) throw new Error(`job "${jobId}" not found`);
+    const manifest = loadWorktreeManifest(lanePath, this.log) ?? {
+      links: [], copies: [], setup: [], verify: {}, gate: { full: 'ci' as const }, review: { carry: true, docs: [] },
+    };
+    const changed = spawnSync('git', ['-C', lanePath, 'diff', '--name-only', '-z', '--no-renames', baseRef, headRef],
+      { encoding: 'utf8', env: repositoryGitEnv(false), maxBuffer: 16 * 1024 * 1024, timeout: 30_000 });
+    if (changed.error !== undefined || changed.status !== 0) {
+      throw new Error(`cannot list the changed files ${baseRef.slice(0, 12)}..${headRef.slice(0, 12)}: ${changed.error?.message ?? changed.stderr.trim().slice(0, 200)}`);
+    }
+    const plannedRecord = this.opts.ledger.latestJobEvent(jobId, JOB_TEST_CHECKLIST_EVENT);
+    const seed = plannedRecord === null
+      ? plannedChecklistSeed({ title: job.title, briefing: job.briefing ?? '' })
+      : parseChecklistEvent(plannedRecord.payload, jobId).plannedChanged;
+    const fullCheck = gameFullCheckDeclared({
+      repoPath: lanePath,
+      headSha: headRef,
+      verifyScopes: [...Object.keys(manifest.verify), ...this.opts.ledger.listJobVerifyScopes(jobId).map((scope) => scope.scope)],
+      ledger: this.opts.ledger,
+      jobId,
+    }) ? 'declared' as const : 'none' as const;
+    const derived = deriveFrozenChecklist({
+      mode: 'game', manifest, changedFiles: changed.stdout.split('\0').filter((path) => path !== ''), seed, headSha: headRef, fullCheck,
+    });
+    if (derived === null) return [];
+    assertChecklistEventSize(derived, `job "${jobId}" fallback test checklist`);
+    this.opts.ledger.appendCustomEvent({ kind: JOB_TEST_CHECKLIST_EVENT, jobId, payload: derived });
+    bindHostChecklistEvidence({
+      ledger: this.opts.ledger, job: { id: job.id, repo: job.repo, prUrl: job.prUrl }, headSha: headRef, items: derived.items,
+    });
+    const events = checklistEventSetFromLedger(this.opts.ledger, jobId, { requireChecklist: true })!;
+    return checklistGateViolations(evaluateChecklist(events, { headSha: headRef }));
   }
 
   /** A superseded gate's terminal record (owner rule 3): routine history
@@ -6148,23 +6265,43 @@ export class WaveRunner {
         const seed = plannedRecord === null
           ? plannedChecklistSeed({ title: job.title, briefing: job.briefing ?? '' })
           : parseChecklistEvent(plannedRecord.payload, job.id).plannedChanged;
+        const fullCheck = gameFullCheckDeclared({
+          repoPath: reviewWorktree.path,
+          headSha: targetSha,
+          verifyScopes: [
+            ...Object.keys(gameManifest.verify),
+            ...this.opts.ledger.listJobVerifyScopes(job.id).map((scope) => scope.scope),
+          ],
+          ledger: this.opts.ledger,
+          jobId: job.id,
+          ciState: ci.record.state,
+        }) ? 'declared' as const : 'none' as const;
         gameChecklistInput = {
           derive: (changedFiles) => {
             const derived = deriveFrozenChecklist({
-              mode: repoMode, manifest: gameManifest, changedFiles, seed, headSha: targetSha,
+              mode: repoMode, manifest: gameManifest, changedFiles, seed, headSha: targetSha, fullCheck,
             });
             if (derived === null) return null;
-            const eventSet = checklistEventSetFromLedger(this.opts.ledger, job.id);
+            // #749 review: GC binds ci and verify checks from its own records;
+            // the lane is never asked to post what the ledger already holds.
+            bindHostChecklistEvidence({
+              ledger: this.opts.ledger, job: { id: job.id, repo: job.repo, prUrl: job.prUrl }, headSha: targetSha, items: derived.items,
+            });
+            const { newestEvidence, newestWaiver } = newestChecklistRecords(
+              this.opts.ledger, job.id,
+              derived.items.map((item) => item.id),
+              derived.items.filter((item) => item.ownerOnly).map((item) => item.id),
+            );
+            const evidenceWithSeq = [...newestEvidence.values()].sort((left, right) => left.seq - right.seq);
+            const waiversWithSeq = [...newestWaiver.values()].sort((left, right) => left.seq - right.seq);
             frozenChecklistPayload = derived;
             return evaluateChecklist(
               {
                 checklist: derived,
-                evidence: eventSet?.evidence ?? [],
-                waivers: eventSet?.waivers ?? [],
-                ...(eventSet === null ? {} : {
-                  evidenceWithSeq: eventSet.evidenceWithSeq,
-                  waiversWithSeq: eventSet.waiversWithSeq,
-                }),
+                evidence: evidenceWithSeq.map((entry) => entry.payload),
+                waivers: waiversWithSeq.map((entry) => entry.payload),
+                evidenceWithSeq,
+                waiversWithSeq,
               },
               { headSha: targetSha },
             );
@@ -7138,7 +7275,18 @@ export class WaveRunner {
       });
       const frozenChecklist = frozenReview.manifest.reviewEvidence?.gameChecklist;
       const liveChecklist = gameMode && frozenChecklist !== undefined
-        ? () => {
+        ? (): TestChecklistView => {
+            // #749 review: a run or CI result recorded since freeze binds its
+            // checks here, so the gate sees it without a worker post.
+            const current = this.opts.ledger.getJob(job.id);
+            bindHostChecklistEvidence({
+              ledger: this.opts.ledger,
+              job: { id: job.id, repo: current?.repo ?? '', prUrl: current?.prUrl ?? job.prUrl },
+              headSha: frozenReview.manifest.targetSha,
+              items: [...frozenChecklist.agentItems, ...frozenChecklist.ownerItems].map((item) => ({
+                id: item.id, ownerOnly: item.ownerOnly, evidence: item.evidence,
+              })),
+            });
             const events = checklistEventSetFromLedger(this.opts.ledger, job.id);
             return events === null
               ? frozenChecklist

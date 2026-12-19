@@ -396,7 +396,7 @@ export class BoardView {
   /** Game test checklist waiver forms (issue #746): open/typed reason
    * survive live snapshot pushes; busy prevents double submission. */
   private readonly checklistWaiverStates = new Map<string, {
-    open: boolean; reason: string; message: string; busy: boolean;
+    open: boolean; reason: string; message: string; busy: boolean; doneMessage?: string;
   }>();
   /** PR media previews (docs/PR-MEDIA.md): one object URL per capture,
    * fetched once per pairing with the token, and one preview node per
@@ -2149,7 +2149,9 @@ export class BoardView {
       row.dataset.checklistItem = item.id;
       const ownerStateWord = item.state === 'waived'
         ? 'waived by you'
-        : item.state === 'failed'
+        : item.state === 'passed'
+          ? 'checked by you'
+          : item.state === 'failed'
           ? 'an agent tried to tick this'
           : item.state === 'planned'
             ? 'planned'
@@ -2168,6 +2170,59 @@ export class BoardView {
           this.checklistWaiverStates.set(key, state);
         }
         const current = state;
+        // #749 review (#6): "Done" ticks the check for this commit; with a
+        // waiver it is what releases an automatic merge held on it.
+        const done = el('button', 'board-checklist__done', current.busy ? 'Recording…' : 'Done') as HTMLButtonElement;
+        done.type = 'button';
+        done.disabled = current.busy;
+        done.hidden = current.open;
+        done.dataset.focusKey = `checklist-done:${options.jobId}:${item.id}`;
+        done.dataset.ownerFocusKey = `checklist-done:${options.jobId}:${item.id}`;
+        done.setAttribute('aria-label', `Mark owner check done for this commit: ${item.label}`);
+        // The tick's own status line joins the row only once there is
+        // something to say, so the waiver form's status stays the row's one.
+        const doneMessage = el('span', 'lbl board-checklist__done-message', current.doneMessage ?? '');
+        doneMessage.setAttribute('role', 'status');
+        doneMessage.setAttribute('aria-live', 'polite');
+        const sayDone = (text: string): void => {
+          doneMessage.textContent = text;
+          if (!doneMessage.isConnected) row.append(doneMessage);
+        };
+        done.addEventListener('click', () => {
+          if (current.busy) return;
+          current.busy = true;
+          current.doneMessage = 'Recording…';
+          done.disabled = true;
+          done.textContent = 'Recording…';
+          sayDone(current.doneMessage);
+          void client.tickTestChecklist(options.jobId, item.id).then(
+            () => {
+              current.busy = false;
+              current.doneMessage = '';
+              void client.refetchSnapshot().then(
+                () => {
+                  if (this.checklistWaiverStates.get(key) === current) this.checklistWaiverStates.delete(key);
+                },
+                () => {
+                  current.doneMessage = 'Saved; the board could not refresh — reload to see it.';
+                  this.checklistWaiverStates.set(key, current);
+                  if (this.snapshot !== null) this.renderSnapshot(this.snapshot);
+                },
+              );
+            },
+            (error: unknown) => {
+              current.busy = false;
+              current.doneMessage = error instanceof BoardApiError
+                ? `Not recorded — ${error.detail ?? 'the server refused the tick'}.`
+                : 'Not recorded — the tick could not be saved; try again.';
+              if (this.checklistWaiverStates.get(key) === current) {
+                done.disabled = false;
+                done.textContent = 'Done';
+                sayDone(current.doneMessage);
+              }
+            },
+          );
+        });
         const button = el('button', 'board-checklist__waive', 'Waive');
         button.type = 'button';
         button.dataset.focusKey = `checklist-waive:${options.jobId}:${item.id}`;
@@ -2196,6 +2251,7 @@ export class BoardView {
         message.setAttribute('aria-live', 'polite');
         button.addEventListener('click', () => {
           current.open = true;
+          done.hidden = true;
           button.hidden = true;
           button.setAttribute('aria-expanded', 'true');
           form.hidden = false;
@@ -2253,7 +2309,8 @@ export class BoardView {
           );
         });
         form.append(input, confirm, message);
-        row.append(button, form);
+        row.append(done, button, form);
+        if ((current.doneMessage ?? '') !== '') row.append(doneMessage);
       }
       owner.append(row);
     }
@@ -3624,7 +3681,7 @@ export class BoardView {
     if (profileWords !== null) meta.append(el('span', 'board-job__profile', `Profile: ${profileWords}`));
     if (job.testChecklist !== undefined && job.testChecklist !== null) {
       const c = job.testChecklist.counts;
-      const chip = el('span', 'board-job__checklist-chip', `Checklist ${c.agentPassed}/${c.agentRequired} agent · ${c.ownerWaived}/${c.ownerTotal} owner`);
+      const chip = el('span', 'board-job__checklist-chip', `Checklist ${c.agentPassed}/${c.agentRequired} agent · ${c.ownerWaived + (c.ownerDone ?? 0)}/${c.ownerTotal} owner`);
       chip.title = job.testChecklist.blocked
         ? 'Game test checklist: a required agent check is not passed'
         : 'Game test checklist';

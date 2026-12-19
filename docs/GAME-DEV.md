@@ -88,13 +88,14 @@ game checklist, game lenses or extra reads.
    from the changed files and freezes the game lens pack and lens models.
    Perkins runs the selected game lenses, reads the checklist evidence, and
    refuses `READY TO MERGE` if any required agent check lacks bound passing
-   evidence. Owner-only checks wait for you (play, look, listen) and can be
-   waived with a reason. The checklist appears on the job, FOR YOU and the PR
-   body.
+   evidence. Owner-only checks wait for you (play, look, listen): tick one
+   **Done** once you checked it, or waive it with a reason. The checklist
+   appears on the job, FOR YOU and the PR body.
 7. **Merge and promote.** As on software repos, the PR and merge/promotion
    follow the repository's branch, CI and merge rules (low-risk auto-merge is
    on by default; `[merge] auto = "off"` turns it off, and `[merge.repos]` can
-   set a repository's mode). In a game repo, the project's
+   set a repository's mode). A required owner check you have not ticked or
+   waived holds GC's automatic merge (see "Owner checks and waivers"). In a game repo, the project's
    own `[verify]`/CI/capture commands remain the checks GC runs; GC does not
    bundle an engine or art toolchain.
 
@@ -313,7 +314,8 @@ How a profile is chosen and kept:
   and restart, or point the profile at an installed runtime; the notice
   clears at the next start that finds it.
 - Game review lenses resolve once at preflight/freeze from the `reviewer`
-  profile plus any `lens_profiles` overrides, and are frozen with the round.
+  profile plus any `lens_profiles` overrides (each distinct profile is probed
+  once per review), and are frozen with the round.
 
 ## Decision boards
 
@@ -372,11 +374,22 @@ Every game job gets a **game test checklist** showing **what changed** and
 
 1. **GC's generic game defaults** in `resources/game-dev/checklist.json`
    (integrity-pinned): generic path areas (simulation/logic, input, saves and
-   state, UI and frames, audio, balance/config, text) and default items:
-   - `gc-full-check` — required agent check that the full verification/CI
-     result binds the reviewed head;
+   state, audio, balance/config, UI and frames, text) and default items. A
+   changed path belongs to the first area in that order that matches it. The
+   areas name common engine layouts as well as `src/` folders: Godot scenes
+   and GDScript (`**/*.tscn`, `**/*.gd`), Unity scripts, scenes and prefabs
+   under `Assets/`, and Unreal `Source/` and maps. They hold no catch-all
+   globs: a `package.json` or lock file, or a file whose name merely contains
+   "save" or "state", lands in "Other changes", which asks only for the full
+   check. Items:
+   - `gc-full-check` — required agent check that the repository's full check
+     passed at the reviewed head: CI there, or a clean run of the `[verify]`
+     scope named `full`. GC binds it itself (see Evidence below). A repository
+     that declares neither CI nor a `full` scope cannot bind it, so it freezes
+     **optional** with "— no full check declared" on its label and never
+     blocks READY; declare `[verify] full` (or add CI) to make it required;
    - `gc-look-frames`, `gc-playtest-feel`, `gc-listen` — owner-only checks
-     (look at real frames on desktop and handheld, playtest feel, listen).
+     (look at real frames on your target devices, playtest feel, listen).
    Generic checks are used even when a repository has no `[[test_check]]`.
 2. **Repository `[[test_check]]` items** in `.gru-command/worktree.toml`:
 
@@ -386,7 +399,7 @@ Every game job gets a **game test checklist** showing **what changed** and
    label = "Combat rules"     # 1-120 chars, one line
    paths = ["src/sim/**"]     # 1-16 repo-relative globs (same rules as [capture] paths)
    required = true            # default true; optional checks never block READY
-   owner_only = false         # default false; owner checks never gate and are waived, not ticked
+   owner_only = false         # default false; owner checks never gate READY; you tick or waive them, and a required one holds GC's automatic merge
    evidence = "verify:full"   # verify:<scope> | ci | capture | link | note
    ```
 
@@ -406,42 +419,77 @@ Every game job gets a **game test checklist** showing **what changed** and
   and applicable generic areas stay; unmatched items are dropped. The frozen
   checklist is head-bound and stored with the review evidence.
 
-**Evidence (no second test runner).** The worker records bounded pointers to
-real existing records with its job token and lane token (the briefing rule
-tells minions the exact call; the owner does not post evidence by hand):
+**Evidence (no second test runner).** GC binds `verify:<scope>` and `ci`
+checks itself from the records it already holds: at review freeze and again
+when Perkins submits READY, the newest clean verification run of the scope at
+the reviewed head, and for `ci` the recorded CI result there, else a clean
+run of the `full` scope. A run or CI result that lands while the review runs
+counts, and nobody posts for it. The worker records the other kinds, bounded
+pointers to real existing records, with its job token and lane token (the
+briefing rule tells minions the exact call; the owner does not post evidence
+by hand). A minion reads what is still missing at its lane HEAD with
+`GET /api/test-checklist/jobs/<job>` and its job token (read-only):
 
 | `evidence` | What counts |
 | --- | --- |
 | `verify:<scope>` | A clean, head-bound, non-lane-moved verification run for this job and that declared scope. A dirty, moved or old-head run does not count. |
-| `ci` | The recorded exact-head CI observation, or a declared full verify run where applicable. |
+| `ci` | The recorded exact-head CI observation, else a clean run of the `[verify]` (or job) scope named `full` at that head. |
 | `capture` | A capture media record for this job at this head (metadata only; no media bytes in the checklist). |
 | `link` | A bounded `http(s)` link. |
 | `note` | Bounded text. |
 
 Agents can never tick an owner-only item; unknown items, wrong-head/dirty
-records and unbound evidence are refused by name. Evidence recorded at the
+records and unbound evidence are refused by name. A check the job's latest
+checklist does not list yet, because a fix commit touched new paths, is looked
+up in the lane's `[[test_check]]` items and GC's generic checks, so its
+evidence can be recorded before the next review freezes it. Evidence recorded at the
 lane's current head after review freezes still counts when the gate
 re-evaluates the frozen item definitions at the reviewed head; evidence at an
 older head stays stale.
 
 **Owner checks and waivers.** Owner-only checks are shown separately under
-**Owner checks (you)**; an agent can never pass them. You can **Waive** an
-owner check with a required reason (up to 500 characters). A waiver taken on a
-frozen checklist is bound to that head and renders as "waived by owner —
-reason", never as passed (a waiver recorded on the planned checklist, before
-the first review freezes, applies when that head is frozen). When a later
-review freezes a new head, owner checks wait for you again.
+**Owner checks (you)**; an agent can never pass them. On FOR YOU you tick an
+owner check **Done** once you have checked it on that commit (it reads
+"checked by you"), or **Waive** it with a required reason (up to 500
+characters; it reads "waived by owner — reason", never as passed). Both are
+recorded for the reviewed commit the frozen checklist names and cover that
+commit only: when a later review freezes a new head, owner checks wait for
+you again. Neither can be recorded on the planned checklist, and a waiver
+recorded there by an older build never covers a reviewed commit: a waiver is
+your judgment on code you have seen, and carrying one forward would release
+checks on commits you never saw (#749 review).
 
-**Gate and surfaces.** The non-blind Perkins lead and specialists receive the
-frozen checklist block (the blind child does not). A `READY TO MERGE` verdict
+**Owner checks hold GC's automatic merge** (owner ruling 2026-12-19). While a
+required owner check of the reviewed commit is neither ticked nor waived, GC
+does not merge the pull request by itself, whatever the repository's
+`[merge]` setting and whatever the change's class (documentation, tests,
+wording or reviewed code). It waits, never times out into "left to you", and
+its FOR YOU row and the merge card in the FOR YOU band say which check it waits on.
+Ticking or waiving the check releases it; the usual hour for CI and GitHub
+then starts again. A software repository, a game change with no frozen
+checklist, or optional owner checks hold nothing, and your own merge is
+never held.
+
+**Gate and surfaces.** The Perkins lead and the verification lens receive the
+frozen checklist block; the other game lenses and the blind child do not
+(#749 review: they review the change itself, and the block cost every lens
+its tokens). A `READY TO MERGE` verdict
 is refused with `GameChecklistGateError` if any required agent check lacks
 bound passing evidence or an agent ticked an owner-only check; optional and
 owner-only checks never block, and `NEEDS CHANGES`/`INCOMPLETE` remain
 available. The checklist is shown on the job/briefing, the board job detail
 and FOR YOU row (with the owner waiver form), and as a host-owned section in
-the PR description (`<!-- gc-test-checklist:begin/end -->`, written/repaired
-by the PR publisher while `[pr_media]` allows autonomous writes). GC host
+the PR description (`<!-- gc-test-checklist:begin/end -->`, written by the PR
+publisher when the section changes and re-checked for repair at most hourly,
+while `[pr_media]` allows autonomous writes). GC host
 sections are stripped from PR evidence checks.
+
+The board shows checklists for open game jobs only. Each snapshot finds
+every open game job's newest checklist in one batched query, then reads a
+bounded page of evidence for each job that has one; a finished job's
+checklist stays in the ledger but is neither read nor pushed. A checklist
+record that cannot be read costs only its own row (logged once), never the
+board.
 
 **When you need `[[test_check]]`:** add items when the project has game checks
 that should follow changed paths (for example combat rules, replay/determinism
@@ -521,8 +569,10 @@ untrusted spec/convention/checklist evidence, never as instruction.
 | `game_dev.lens_profiles.<lens>` names an unknown lens or missing profile | Use one of the 12 game lens ids and a built-in or `[game_dev.profiles.<name>]` profile. |
 | `worktree manifest <file> test_check[...] ...` / `GameChecklistConfigError` | Fix `.gru-command/worktree.toml`: unique id matching `^[a-z0-9][a-z0-9-]{0,31}$`, 1–120 char label, 1–16 repo-relative globs, 1–64 items, valid evidence, and no `owner_only = true` with verify evidence. |
 | Evidence refused — no bound verification / wrong scope | Run the scope through GC verification (`[verify]` or job scope) at a clean lane head; a dirty, lane-moved or older-head run does not count. A `verify:<scope>` item must name a declared scope. |
+| "the game review lenses did not run" on a bmad-review gate result | Perkins could not run (the result names the failed preflight leg, often the `reviewer` profile's model), so the bmad-review fallback reviewed the change without the game lenses. In a game repository that fallback passes only when the game test checklist passes, as a Perkins READY would; otherwise it ends BLOCKED and lists the checks. Restore the named leg to get the game review back: an unset `reviewer` follows the Perkins role's own runtime and model when that role runs off claude-code, so fix that role's runtime; a `reviewer` you set needs its own runtime's CLI (the startup notice "A game task profile names a runtime that is not installed" names a missing one). |
 | `GameChecklistGateError` on `READY TO MERGE` | A required agent check is missing, failed or stale, or an agent ticked an owner-only check. Record bound evidence for the required check; owner-only checks need your waiver/attention, not an agent tick. Optional/owner-only checks do not block READY, and NEEDS CHANGES/INCOMPLETE are always allowed. |
-| Owner check reset on a new review | Waivers are bound to the checklist head; when the reviewed head changes, owner checks wait for you again. |
+| Owner check reset on a new review | Ticks and waivers are bound to the checklist head; when the reviewed head changes, owner checks wait for you again. |
+| A passed pull request is not merged automatically: "Waits for your check …" | A required owner check of the reviewed commit is neither ticked nor waived. Tick it **Done** or waive it on FOR YOU; GC merges it on its next pass, or merge it yourself. |
 | `mode/lens pack changed since freeze — a new review is required` / `review lens model for "<lens>" changed since freeze — a new review is required` | Repo mode, the game policy/pack or a lens model changed after the review froze. The old packet cannot be reused; fresh evidence/review is needed. |
 | `plan_board_owned` / `plan_board_releases` / `plan_board_invalid` | A job token tried to reword a card it does not own, a board names unknown/invalid release heists, or the board body/options/assumption key were invalid. Fix the board/heist keys; only the publishing job or Margo can reword a board. |
 | `pictures_full` / `picture_invalid` / `picture_too_large` | Plan (60 versions / 200 MB) or job (12 versions / 80 MB) picture limits reached, or the file is not an allowed SVG/still/clip within 10 MB or failed the picture checks. |

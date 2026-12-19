@@ -85,6 +85,11 @@ import { renderChecklistPrSection, spliceChecklistSection } from '../game/pr-sec
 export const MEDIA_PUBLISH_ATTEMPT_EVENT = 'media.publish-attempt';
 export const MEDIA_PUBLISHED_EVENT = 'media.published';
 export const CHECKLIST_PUBLISHED_EVENT = 'job.test-checklist.published';
+/** #749 review: an unchanged checklist section (same head, same digest as
+ * the last one GC wrote or checked) is re-read for repair at most this often. */
+export const CHECKLIST_REPAIR_INTERVAL_MS = 60 * 60_000;
+/** A failed checklist section write is retried after this long. */
+export const CHECKLIST_RETRY_MS = 5 * 60_000;
 export const MEDIA_PUBLISH_FAILED_EVENT = 'media.publish-failed';
 export const MEDIA_PUBLISH_MAX_ATTEMPTS = 3;
 export const MEDIA_PUBLISH_RETRY_MS = 10 * 60_000;
@@ -899,6 +904,14 @@ function coverageWorthShowing(coverage: MediaCoverage | null): boolean {
 export class PrMediaPublisher {
   private readonly github: GitHubWriter;
   private readonly now: () => number;
+  /** #749 review: the last checklist section check per job (this process). */
+  private readonly checklistChecks = new Map<string, {
+    readonly headSha: string;
+    readonly digest: string;
+    readonly checkedAt: number | null;
+    readonly failedAt: number | null;
+    readonly failure: string | null;
+  }>();
   private readonly log: Log;
 
   constructor(private readonly options: MediaPublisherOptions) {
@@ -952,25 +965,49 @@ export class PrMediaPublisher {
     const view = evaluateChecklist(events);
     const section = renderChecklistPrSection(view);
     const digest = createHash('sha256').update(section, 'utf8').digest('hex');
+    // #749 review: write only when the section differs from the last one GC
+    // wrote for this head; an unchanged one is re-read for repair at most
+    // hourly, and a failure is retried (and logged) on its own schedule.
+    const now = this.now();
+    const published = ledger.latestJobEvent(job.id, CHECKLIST_PUBLISHED_EVENT);
+    const publishedPayload = published === null ? null : payloadOf(published);
+    const publishedAt = publishedPayload === null ? null
+      : typeof publishedPayload['at_ms'] === 'number' ? publishedPayload['at_ms'] : Date.parse(published!.ts);
+    const memo = this.checklistChecks.get(job.id);
+    const memoSame = memo !== undefined && memo.headSha === headSha && memo.digest === digest;
+    const lastChecked = Math.max(
+      publishedPayload !== null && publishedPayload['head_sha'] === headSha && publishedPayload['digest'] === digest && publishedAt !== null
+        ? publishedAt : Number.NEGATIVE_INFINITY,
+      memoSame && memo.checkedAt !== null ? memo.checkedAt : Number.NEGATIVE_INFINITY,
+    );
+    if (now - lastChecked < CHECKLIST_REPAIR_INTERVAL_MS) return;
+    if (memoSame && memo.failedAt !== null && now - memo.failedAt < CHECKLIST_RETRY_MS) return;
     const provider = checklistProviderKind(prUrl);
     const outcome = provider === 'gitlab'
       ? await publishGitLabChecklist(prUrl, section, headSha, this.options.gitlab ?? {})
       : provider === 'github'
         ? await this.github.ensureChecklistSection(prUrl, section, headSha)
         : { kind: 'failed' as const, detail: 'the job link is not a supported pull request or merge request URL', final: true };
-    // Re-check every tick (not only on digest change) so a deleted or
-    // damaged section is repaired; the host write is idempotent and reports
-    // `changed: false` when the description already holds the exact section.
-    if (outcome.kind === 'published') {
-      if (outcome.changed === false) return;
+    // The host write is idempotent and reports `changed: false` when the
+    // description already holds the exact section (a repair check).
+    if (outcome.kind === 'failed') {
+      const detail = bounded(outcome.detail);
+      if (!memoSame || memo.failure !== detail) {
+        this.log('warn', 'game test checklist PR section failed', { job: job.id, detail });
+      }
+      this.checklistChecks.set(job.id, {
+        headSha, digest, checkedAt: memoSame ? memo.checkedAt : null, failedAt: now, failure: detail,
+      });
+      return;
+    }
+    this.checklistChecks.set(job.id, { headSha, digest, checkedAt: now, failedAt: null, failure: null });
+    if (outcome.kind === 'published' && outcome.changed !== false) {
       ledger.appendCustomEvent({
         kind: CHECKLIST_PUBLISHED_EVENT,
         jobId: job.id,
-        payload: { head_sha: headSha, digest, url: prUrl },
+        payload: { head_sha: headSha, digest, url: prUrl, at_ms: now },
       });
       this.log('info', 'game test checklist published to PR', { job: job.id, head: headSha });
-    } else if (outcome.kind === 'failed') {
-      this.log('warn', 'game test checklist PR section failed', { job: job.id, detail: bounded(outcome.detail) });
     }
   }
 
