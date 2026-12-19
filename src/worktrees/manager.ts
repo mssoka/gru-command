@@ -512,6 +512,49 @@ const REMOVAL_WARN_MS = 120_000;
  * (#707), with the repository it holds up. */
 const REMOVAL_NOTICE_MS = 600_000;
 
+/** The clock a lane removal's watch reads, and the timers that wake it. */
+export interface RemovalWatchClock {
+  now(): number;
+  setTimer(fire: () => void, ms: number): { readonly cancel: () => void };
+}
+
+/** Monotonic, so an elapsed time never runs backwards with the wall clock. */
+const SYSTEM_REMOVAL_CLOCK: RemovalWatchClock = {
+  now: () => performance.now(),
+  setTimer: (fire, ms) => {
+    const timer = setTimeout(fire, ms);
+    timer.unref();
+    return { cancel: () => clearTimeout(timer) };
+  },
+};
+
+/** Whole milliseconds since `started` by `clock`. */
+function elapsedSince(clock: RemovalWatchClock, started: number): number {
+  return Math.floor(clock.now() - started);
+}
+
+/** Calls `fire` with the elapsed milliseconds once `ms` have passed since
+ * `started` (#707), as `clock` tells them: the clock the elapsed time is
+ * reported by decides, and a timer only wakes the check. Node fires a timer
+ * by its event loop's clock in whole milliseconds, so it can fire up to a
+ * millisecond before `ms` have passed by Date.now() or performance.now()
+ * (CI on #777: told 799 ms at an 800 ms notice). A wake-up before the
+ * threshold waits out the rest. */
+export function afterElapsed(clock: RemovalWatchClock, started: number, ms: number, fire: (elapsedMs: number) => void): { readonly cancel: () => void } {
+  let timer: { readonly cancel: () => void } | null = null;
+  const check = (): void => {
+    const elapsed = elapsedSince(clock, started);
+    if (elapsed >= ms) {
+      timer = null;
+      fire(elapsed);
+      return;
+    }
+    timer = clock.setTimer(check, ms - elapsed);
+  };
+  timer = clock.setTimer(check, ms);
+  return { cancel: () => timer?.cancel() };
+}
+
 /** A disk budget release whose lane has a busy session after its listing
  * (#707): the listing runs off the event loop, so a turn that started its
  * CLI while it ran may not be in it. Refused by name before anything is
@@ -4943,7 +4986,7 @@ export class WorktreeManager {
         started = this.recordRemovalStarted(row, { preserved, snapshot, discarded: discardedDigest });
         const removing = Date.now();
         this.log('info', 'lane tree removal started', { id: row.id, path: row.path, repo_path: row.repoPath });
-        const watch = this.watchRemoval(row, removing, started);
+        const watch = this.watchRemoval(row, started);
         try {
           await this.removeWorktreeOffLoop(row);
         } finally {
@@ -6129,31 +6172,31 @@ export class WorktreeManager {
    * ({@link WorktreeManagerOptions.onRemovalSlow}), naming the repository
    * whose creations and releases wait for it; told again when it ends, so
    * the notice closes. `stop` is synchronous. */
-  private watchRemoval(row: WorktreeRecord, started: number, removal: number): { readonly stop: () => void } {
+  private watchRemoval(row: WorktreeRecord, removal: number): { readonly stop: () => void } {
+    const clock = SYSTEM_REMOVAL_CLOCK;
+    const started = clock.now();
     let told = false;
-    const fields = (): Record<string, unknown> => ({ id: row.id, path: row.path, repo_path: row.repoPath, elapsed_ms: Date.now() - started });
-    const tell = (state: 'running' | 'ended'): void => {
+    const fields = (elapsedMs: number): Record<string, unknown> => ({ id: row.id, path: row.path, repo_path: row.repoPath, elapsed_ms: elapsedMs });
+    const tell = (state: 'running' | 'ended', elapsedMs: number): void => {
       try {
-        this.opts.onRemovalSlow?.({ worktree: row, elapsedMs: Date.now() - started, state, removal });
+        this.opts.onRemovalSlow?.({ worktree: row, elapsedMs, state, removal });
       } catch (error) {
         this.log('warn', 'the notice of a slow lane removal failed', { id: row.id, state, error: String(error) });
       }
     };
-    const warn = setTimeout(() => {
-      this.log('warn', 'a lane\'s removal is taking long; the lane and its repository wait for it', fields());
-    }, this.removalWarnMs);
-    const notice = setTimeout(() => {
+    const warn = afterElapsed(clock, started, this.removalWarnMs, (elapsedMs) => {
+      this.log('warn', 'a lane\'s removal is taking long; the lane and its repository wait for it', fields(elapsedMs));
+    });
+    const notice = afterElapsed(clock, started, this.removalNoticeMs, (elapsedMs) => {
       told = true;
-      this.log('warn', 'a lane\'s removal is still running; Gru is told', fields());
-      tell('running');
-    }, this.removalNoticeMs);
-    warn.unref();
-    notice.unref();
+      this.log('warn', 'a lane\'s removal is still running; Gru is told', fields(elapsedMs));
+      tell('running', elapsedMs);
+    });
     return {
       stop: () => {
-        clearTimeout(warn);
-        clearTimeout(notice);
-        if (told) tell('ended');
+        warn.cancel();
+        notice.cancel();
+        if (told) tell('ended', elapsedSince(clock, started));
       },
     };
   }
