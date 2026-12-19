@@ -22,6 +22,7 @@ import { GhApiError } from '../dispatch/github-poll.js';
 import type { DecisionRuntimeStatus } from '../decisions/runtime.js';
 import type { NotificationDispositionAction } from '../supervision/supervisor.js';
 import { recordChecklistOwnerDone, recordChecklistWaiver } from '../game/checklist-actions.js';
+import { isGameRepo } from '../game-dev.js';
 import { GameChecklistError } from '../game/checklist.js';
 
 type Log = (level: LogLevel, msg: string, fields?: Record<string, unknown>) => void;
@@ -49,6 +50,10 @@ function readEvidence<T>(read: () => T): T {
 
 export interface BoardServerOptions {
   readonly config: GruCommandConfig;
+  /** The service's one game-repository lookup (gameRepoLookup); left out,
+   * the config's `[game_dev] repos` alone decide. The owner's checklist
+   * tick and waiver routes refuse a job outside a game repository. */
+  readonly isGameRepo?: (repo: string) => boolean;
   readonly engine: BoardEngine;
   readonly ledger: LedgerApi;
   readonly transcripts: TranscriptService;
@@ -144,6 +149,20 @@ export function createBoardServer(options: BoardServerOptions): BoardServer {
   const transcripts = options.transcripts;
   const notifications = options.notifications;
   const onNotificationAck = options.onNotificationAck ?? (() => {});
+  // The owner's checklist tick and waiver are for a game repository's job,
+  // through the service's one lookup (gameRepoLookup); an unknown job
+  // refuses later, as before, when its checklist is read.
+  const gameRepo = options.isGameRepo ?? ((repo: string): boolean => isGameRepo(options.config, repo));
+  const checklistGameJob = (jobId: string): void => {
+    const job = ledger.getJob(jobId);
+    if (job !== null && !gameRepo(job.repo)) {
+      throw new GameChecklistError(
+        'not_game_repo',
+        `job "${jobId}" is in repository "${job.repo}", which is not a game repository (game_dev.repos, or a plan marked a game); owner checks are for game repositories only`,
+        409,
+      );
+    }
+  };
   const onNotificationDisposition = options.onNotificationDisposition ?? (() => {});
   const siblings = new Set(options.siblingUpgradePaths ?? []);
 
@@ -405,6 +424,7 @@ export function createBoardServer(options: BoardServerOptions): BoardServer {
             return value.trim();
           };
           try {
+            checklistGameJob(required('job_id'));
             const result = recordChecklistWaiver({
               ledger,
               jobId: required('job_id'),
@@ -439,6 +459,7 @@ export function createBoardServer(options: BoardServerOptions): BoardServer {
             return;
           }
           try {
+            checklistGameJob(jobId);
             const result = recordChecklistOwnerDone({ ledger, jobId, itemId });
             json(res, 201, { recorded: true, ...result.payload });
           } catch (error) {

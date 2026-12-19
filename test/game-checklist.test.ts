@@ -9,6 +9,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { loadConfig } from '../src/config.js';
 import { createJobTokenAuthority, jobTokenRouteGate } from '../src/job-token.js';
 import { EventBus } from '../src/events/bus.js';
+import { gameRepoLookup } from '../src/game-dev.js';
 import { LedgerApi } from '../src/ledger/api.js';
 import { LedgerDb } from '../src/ledger/db.js';
 import { BoardEngine } from '../src/board/engine.js';
@@ -813,6 +814,88 @@ describe('game test checklist dispatch handoff (#746)', () => {
   });
 });
 
+describe('a repository the owner marked a game in a plan, not in config (#749 review, game-mode merge)', () => {
+  it('main.ts asks "is this a game repository" through the one lookup: config-only only for the preflight default and the config listing', () => {
+    const main = readFileSync(join(process.cwd(), 'src', 'main.ts'), 'utf8');
+    const configOnly = main.split('\n').filter((line) => line.includes('isGameRepo(config,'));
+    expect(configOnly.map((line) => line.trim())).toEqual([
+      'isGame: (repo: string) => boolean = (name) => isGameRepo(config, name),',
+      'listedInConfig: (repo) => isGameRepo(config, repo),',
+    ]);
+    // Every server and step that asks is handed the lookup.
+    expect(main).toMatch(/const isGame = gameRepoLookup\(config, ledger, bus\);/u);
+    for (const wiring of ['createBoardServer({', 'createVerificationServer({']) {
+      const at = main.indexOf(wiring);
+      expect(main.slice(at, main.indexOf('\n  });', at))).toContain('isGameRepo: (repo) => isGame(repo),');
+    }
+  });
+
+  it('gets the live checklist route and the Done tick through the one game-repository lookup', async () => {
+    const dir = tempDir('gru-game-checklist-planflag-');
+    writeFileSync(join(dir, 'config.toml'), `managed_repos = ["moon-base"]\n[auth]\ntoken = "${TOKEN}"\n[server]\nhost = "127.0.0.1"\nport = 0\n`, 'utf-8');
+    mkdirSync(join(dir, 'wtroot'));
+    const config = loadConfig({ GRU_COMMAND_HOME: dir }, '/home/tester');
+    const { ledger } = openLedger();
+    const bus = new EventBus();
+    const plan = ledger.createPlan({ name: 'Moon Base', game: true }, () => true);
+    ledger.recordPlanRepoCreated({
+      planId: plan.id, approvalId: 'approval-moon-base', name: 'moon-base', host: 'github.com', account: 'mona',
+      url: 'https://github.com/mona/moon-base.git', commit: 'c'.repeat(40), backup: null, ci: null,
+    });
+    ledger.addJob({ id: 'job-moon', repo: 'moon-base', title: 'Moon jump', baseBranch: 'main', briefing: 'Fix jump' });
+    ledger.appendCustomEvent({ kind: JOB_TEST_CHECKLIST_EVENT, jobId: 'job-moon', payload: frozenPayload() });
+    const isGame = gameRepoLookup(config, ledger, bus);
+    expect(config.gameDev.repos ?? []).not.toContain('moon-base');
+    expect(isGame('moon-base')).toBe(true);
+    const serve = async (lookup: ((repo: string) => boolean) | undefined): Promise<number> => {
+      const verify = createVerificationServer({
+        config, ledger, worktrees: new InMemoryWorktreePort(join(dir, 'wtroot'), ledger), jobTokens: createJobTokenAuthority(),
+        ...(lookup === undefined ? {} : { isGameRepo: lookup }),
+      });
+      const board = createBoardServer({
+        config, engine: new BoardEngine({ ledger, bus, ...(lookup === undefined ? {} : { isGameRepo: lookup }) }), ledger,
+        transcripts: new TranscriptService(join(dir, 'sessions'), { ledger }), bus, notifications: new NotificationCenter({ ledger, bus }),
+        ...(lookup === undefined ? {} : { isGameRepo: lookup }),
+      });
+      const http: HttpServer = createServer((req, res) => {
+        const path = new URL(req.url ?? '/', 'http://localhost').pathname;
+        if (verify.requestHook(req, res, path)) return;
+        if (board.requestHook(req, res, path)) return;
+        res.writeHead(404); res.end();
+      });
+      await new Promise<void>((resolve) => http.listen(0, '127.0.0.1', resolve));
+      closers.push(async () => {
+        await new Promise<void>((resolve) => http.close(() => resolve()));
+        await board.dispose();
+        await verify.dispose();
+      });
+      return (http.address() as AddressInfo).port;
+    };
+    const call = async (port: number, method: 'GET' | 'POST', path: string, body?: unknown): Promise<{ status: number; json: Record<string, unknown> }> => {
+      const res = await fetch(`http://127.0.0.1:${String(port)}${path}`, {
+        method, headers: { authorization: `Bearer ${TOKEN}`, 'content-type': 'application/json' },
+        ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+      });
+      return { status: res.status, json: await res.json() as Record<string, unknown> };
+    };
+    // Config alone does not know it: both routes refuse it as software, by name.
+    const configOnly = await serve(undefined);
+    expect((await call(configOnly, 'GET', '/api/test-checklist/jobs/job-moon')).json['error']).toBe('not_game_repo');
+    const refusedTick = await call(configOnly, 'POST', '/api/test-checklist/done', { job_id: 'job-moon', item_id: 'look' });
+    expect([refusedTick.status, refusedTick.json['error']]).toEqual([409, 'not_game_repo']);
+    // Through the one lookup the plan's flag counts.
+    const port = await serve(isGame);
+    const live = await call(port, 'GET', '/api/test-checklist/jobs/job-moon');
+    expect(live.status).toBe(200);
+    expect(live.json).toMatchObject({ job_id: 'job-moon', source: 'review' });
+    const tick = await call(port, 'POST', '/api/test-checklist/done', { job_id: 'job-moon', item_id: 'look' });
+    expect(tick.status).toBe(201);
+    expect((await call(port, 'GET', '/api/test-checklist/jobs/job-moon')).json['checklist']).toMatchObject({
+      ownerItems: [expect.objectContaining({ id: 'look', state: 'passed' })],
+    });
+  });
+});
+
 describe('game test checklist routes and board surfaces (#746)', () => {
   interface Harness {
     readonly port: number;
@@ -977,8 +1060,9 @@ describe('game test checklist routes and board surfaces (#746)', () => {
     ledger.appendCustomEvent({ kind: JOB_TEST_CHECKLIST_EVENT, jobId: 'job-game', payload: frozenPayload() });
     const engine = new BoardEngine({ ledger, bus, isGameRepo: (repo) => repo === 'game-fixture' });
     const notifications = new NotificationCenter({ ledger, bus });
+    // The board's routes ask the same one lookup the engine does, as main wires them.
     const board = createBoardServer({
-      config, engine, ledger, transcripts: new TranscriptService(join(dir, 'sessions'), { ledger }),
+      config, isGameRepo: (repo) => repo === 'game-fixture', engine, ledger, transcripts: new TranscriptService(join(dir, 'sessions'), { ledger }),
       bus, notifications,
     });
     // The service-wide job-token gate runs before every route, as main.ts mounts it.

@@ -81,6 +81,10 @@ export interface VerificationServerOptions {
   readonly config: GruCommandConfig;
   readonly ledger: LedgerApi;
   readonly worktrees: WorktreePort;
+  /** The service's one game-repository lookup (gameRepoLookup: config repos
+   * plus the repositories of plans the owner marked a game). Left out, the
+   * config's `[game_dev] repos` alone decide. */
+  readonly isGameRepo?: (repo: string) => boolean;
   /** Test seam: an externally-owned scheduler (started/disposed here too). */
   readonly scheduler?: VerificationScheduler;
   /**
@@ -769,6 +773,9 @@ export function createVerificationServer(options: VerificationServerOptions): Ve
     }
   }
 
+  /** Whether a repository is in game mode, through the one lookup. */
+  const gameRepo = options.isGameRepo ?? ((repo: string): boolean => repoModeResolver(options.config).modeOfName(repo) === 'game');
+
   /** The job's live job worktree lane, or null. */
   function activeLane(jobId: string): ReturnType<WorktreePort['listWorktrees']>[number] | null {
     return worktrees.listWorktrees({ jobId }).find((candidate) => candidate.kind === 'job' && candidate.status !== 'swept') ?? null;
@@ -846,10 +853,10 @@ export function createVerificationServer(options: VerificationServerOptions): Ve
         });
         return;
       }
-      if (repoModeResolver(options.config).modeOfName(job.repo) !== 'game') {
+      if (!gameRepo(job.repo)) {
         throw new GameChecklistError(
           'not_game_repo',
-          `job "${jobId}" is in repository "${job.repo}", which is not in game_dev.repos; the game test checklist is for game repositories only`,
+          `job "${jobId}" is in repository "${job.repo}", which is not a game repository (game_dev.repos, or a plan marked a game); the game test checklist is for game repositories only`,
           409,
         );
       }
@@ -966,10 +973,10 @@ export function createVerificationServer(options: VerificationServerOptions): Ve
       json(res, 404, { error: 'job_not_found', detail: `job "${jobId}" not found` });
       return;
     }
-    if (repoModeResolver(options.config).modeOfName(job.repo) !== 'game') {
+    if (!gameRepo(job.repo)) {
       json(res, 409, {
         error: 'not_game_repo',
-        detail: `job "${jobId}" is in repository "${job.repo}", which is not in game_dev.repos; the game test checklist is for game repositories only`,
+        detail: `job "${jobId}" is in repository "${job.repo}", which is not a game repository (game_dev.repos, or a plan marked a game); the game test checklist is for game repositories only`,
       });
       return;
     }

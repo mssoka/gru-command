@@ -1453,6 +1453,7 @@ async function main(): Promise<number> {
   let autoMerger: AutoMerger | undefined = undefined;
   const board = createBoardServer({
     config,
+    isGameRepo: (repo) => isGame(repo),
     engine,
     ledger,
     transcripts: new TranscriptService(store.sessionsDir, { ledger }),
@@ -2261,6 +2262,7 @@ async function main(): Promise<number> {
   // worker cap) and records every run as review-consumable evidence.
   const verifyServer = createVerificationServer({
     config,
+    isGameRepo: (repo) => isGame(repo),
     ledger,
     worktrees: worktreeManager,
     jobTokens,
@@ -2870,7 +2872,7 @@ async function main(): Promise<number> {
           managedRepos: live.names,
           repoNameFor: managedRepoNameResolver(config.workspaceRoot, live.names),
           laneRemote: resolveLaneRemote,
-          isGameRepo: (repoName) => isGameRepo(config, repoName),
+          isGameRepo: (repoName) => isGame(repoName),
           log: (level, msg, fields) => logger.log(level, msg, fields),
         })),
         log: (level, msg, fields) => logger.log(level, msg, fields),

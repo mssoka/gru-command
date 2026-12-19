@@ -53,6 +53,7 @@ import {
 } from '../src/dispatch/github-poll.js';
 import type { LowRiskInput, LowRiskJudgement, WordingChange } from '../src/dispatch/low-risk.js';
 import { LANE_BASE_BRANCH_EVENT } from '../src/dispatch/worktree-port.js';
+import { gameRepoLookup } from '../src/game-dev.js';
 import { AUTO_MERGE_HELD_EVENT } from '../src/dispatch/reviewed-merge.js';
 import { recordChecklistOwnerDone, recordChecklistWaiver } from '../src/game/checklist-actions.js';
 import { JOB_TEST_CHECKLIST_EVENT, type TestChecklistPayload } from '../src/game/checklist.js';
@@ -1410,6 +1411,21 @@ describe('a required owner check on a game change holds the automatic merge (#74
     await consider(r.merger(GAME), optional, openPull(optional));
     expect(r.host.merges()).toEqual(['merge app#7@aaaa', 'merge app#8@aaaa']);
     expect(events(r.ledger, 'job-2', AUTO_MERGE_HELD_EVENT)).toEqual([]);
+  });
+
+  it('a repository the owner marked a game in a plan, not in config, is held too, through the one lookup (game-mode merge)', async () => {
+    const r = rig();
+    const plan = r.ledger.createPlan({ name: 'App game', game: true }, () => true);
+    r.ledger.recordPlanRepoCreated({
+      planId: plan.id, approvalId: 'approval-app', name: 'app', host: 'github.com', account: 'acme',
+      url: 'https://github.com/acme/app.git', commit: 'c'.repeat(40), backup: null, ci: null,
+    });
+    const lane = seedReady(r.ledger, { jobId: 'job-1', number: 7 });
+    freezeChecklist(r.ledger, 'job-1', H);
+    const isGame = gameRepoLookup({ gameDev: { repos: [] } }, r.ledger, new EventBus());
+    await consider(r.merger({ isGameRepo: (name) => isGame(name) }), lane, openPull(lane));
+    expect(r.host.merges()).toEqual([]);
+    expect(events(r.ledger, 'job-1', AUTO_MERGE_HELD_EVENT)).toEqual([expect.objectContaining({ owner_check: 'gc-playtest-feel' })]);
   });
 
   it('a software repository is untouched: its checklist records are never read', async () => {

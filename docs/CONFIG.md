@@ -1512,7 +1512,8 @@ when every one of these holds; the first one that fails is recorded:
 - there is no hold on the work or the pull request, nothing open on the work,
   no question about it waiting for you, it is not being briefed again, and no
   minion is working on it;
-- in a game repository, every required owner check of the game test
+- in a game repository (`[game_dev] repos`, or the repository GC created for
+  a plan you marked a game), every required owner check of the game test
   checklist Perkins's review froze is ticked **Done** or waived with a reason
   (owner ruling 2026-12-19; [GAME-DEV.md](./GAME-DEV.md), "Owner checks and
   waivers"). A pending one holds the merge, in either setting and whatever

@@ -726,7 +726,10 @@ lane's current HEAD for a frozen checklist, null for a planned one),
 at that head, so evidence for an older head reads stale. It records nothing;
 verify and CI checks show what GC has bound so far. `403
 job_token_job_mismatch` for another job's token, `404 job_not_found`, `409
-not_game_repo` and `409 checklist_missing` refuse by name. Evidence may be recorded at the lane's
+not_game_repo` and `409 checklist_missing` refuse by name. Every checklist
+route (evidence, the live read, the owner's tick and waiver) asks the
+service's one game-repository lookup: `[game_dev] repos` plus the repository
+GC created for a plan the owner marked a game. Evidence may be recorded at the lane's
 current head after the review freezes (never for another head than the one
 the gate evaluates): the terminal gate re-evaluates the frozen item
 definitions against live evidence at the reviewed head, so a required agent
