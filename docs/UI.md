@@ -253,7 +253,13 @@ owns the numbers; CSS mirrors them):
   `1fr` remainder) takes the soft squeeze rather than the page
   overflowing. The chat pane defaults to ~30% of the viewport and
   collapses to the slim 🧠 rail (persisted: `gru-chat-pane-collapsed`);
-  new messages pulse the rail's unread dot.
+  new messages pulse the rail's unread dot. The crew rail sticks under
+  the command bar and scrolls on its own; its window ends above the Gru
+  FAB's room at the foot of the page (`--gru-fab-room`, the same 96px
+  `.app-main` keeps below the board), so the FAB never covers a card in
+  the rail at any scroll, the Break Room's GIF and GIPHY credit included.
+  Each rail section keeps its own height and the rail scrolls as a whole
+  (a long rail never squeezes the CREW tabs or the crew list).
 - **900–1099px — two panes:** board + rail; the chat panel reparents
   into the overlay sheet and the Gru FAB (bottom-right, 🧠) opens it over
   a dimmed board (scrim).
