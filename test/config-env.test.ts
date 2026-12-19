@@ -160,14 +160,13 @@ describe('[env] parsing', () => {
 });
 
 describe('[env] at service boot', () => {
-  it('leaves the environment and credential isolation unchanged without an [env] section', () => {
+  it('leaves the environment unchanged without an [env] section, but for a provider key no child inherits', () => {
     const home = instance('[server]\nport = 0\n');
-    const ambient: NodeJS.ProcessEnv = { GRU_COMMAND_HOME: home, PATH: '/usr/bin:/bin', OPENROUTER_API_KEY: KEY_CANARY, KEEP: 'kept' };
+    const ambient: NodeJS.ProcessEnv = { GRU_COMMAND_HOME: home, PATH: '/usr/bin:/bin', OPENROUTER_API_KEY: KEY_CANARY, TYPESAFE_API_KEY: `${KEY_CANARY}-typesafe`, KEEP: 'kept' };
     const before = { ...ambient };
     const boot = bootServiceEnvironment(ambient, '/home/tester');
-    const { OPENROUTER_API_KEY: _isolated, ...rest } = before;
+    const { OPENROUTER_API_KEY: _isolated, TYPESAFE_API_KEY: _alsoIsolated, ...rest } = before;
     expect(ambient).toEqual(rest);
-    expect(boot.decisionEnvironment).toEqual(before);
     expect(boot.supplied).toEqual([]);
     expect(boot.inherited).toEqual([]);
   });
@@ -189,12 +188,10 @@ describe('[env] at service boot', () => {
     expect(boot.inherited).toEqual(['SYNTH_INHERITED', 'SYNTH_INHERITED_EMPTY']);
   });
 
-  it('routes an [env] provider key to the private decision environment only, never the ambient one children inherit', () => {
+  it('keeps an [env] provider key out of the ambient environment children inherit', () => {
     const home = instance(`[env]\nOPENROUTER_API_KEY = "${KEY_CANARY}"\nTYPESAFE_API_KEY = "${KEY_CANARY}-typesafe"\nSYNTH_SUPPLIED = "${CANARY}"\n`);
     const ambient: NodeJS.ProcessEnv = { GRU_COMMAND_HOME: home, PATH: process.env['PATH'] };
     const boot = bootServiceEnvironment(ambient, '/home/tester');
-    expect(boot.decisionEnvironment.OPENROUTER_API_KEY).toBe(KEY_CANARY);
-    expect(boot.decisionEnvironment.TYPESAFE_API_KEY).toBe(`${KEY_CANARY}-typesafe`);
     expect(ambient.OPENROUTER_API_KEY).toBeUndefined();
     expect(ambient.TYPESAFE_API_KEY).toBeUndefined();
     expect(boot.supplied).toEqual(['OPENROUTER_API_KEY', 'TYPESAFE_API_KEY', 'SYNTH_SUPPLIED']);
@@ -208,11 +205,10 @@ describe('[env] at service boot', () => {
     expect(JSON.parse(child.stdout)).toEqual([CANARY, null, null]);
   });
 
-  it('keeps an inherited provider key over [env] and still isolates it', () => {
+  it('names an inherited provider key over [env] and still keeps it from children', () => {
     const home = instance(`[env]\nOPENROUTER_API_KEY = "${KEY_CANARY}"\n`);
     const ambient: NodeJS.ProcessEnv = { GRU_COMMAND_HOME: home, OPENROUTER_API_KEY: 'from-unit' };
     const boot = bootServiceEnvironment(ambient, '/home/tester');
-    expect(boot.decisionEnvironment.OPENROUTER_API_KEY).toBe('from-unit');
     expect(ambient.OPENROUTER_API_KEY).toBeUndefined();
     expect(boot.inherited).toEqual(['OPENROUTER_API_KEY']);
   });
@@ -314,46 +310,6 @@ describe('[env] and the processes the service starts', () => {
     });
     expect(child.status, child.stderr).toBe(0);
     expect(JSON.parse(child.stdout)).toEqual([null, CANARY, 'UTC']);
-  });
-});
-
-describe('[env] in the decisions CLI', () => {
-  it('reports an [env] provider key as present from the environment, without printing it', () => {
-    const home = instance(`[env]\nOPENROUTER_API_KEY = "${KEY_CANARY}"\n`);
-    const env: NodeJS.ProcessEnv = { ...process.env, GRU_COMMAND_HOME: home };
-    delete env['OPENROUTER_API_KEY'];
-    const result = spawnSync(process.execPath, [join(import.meta.dirname, '..', 'dist', 'decisions', 'cli.js'), 'status', '--json'], {
-      env,
-      encoding: 'utf8',
-      timeout: 10_000,
-    });
-    expect(result.status, result.stderr).toBe(0);
-    expect(JSON.parse(result.stdout)).toMatchObject({ credential_present: true, credential_source: 'environment', credential_state: 'present' });
-    expect(`${result.stdout}${result.stderr}`).not.toContain(KEY_CANARY);
-  });
-});
-
-describe('[env] in the decisions CLI check', () => {
-  it('check resolves an [env] provider key for the default and a named profile, privately and without printing it', () => {
-    const home = instance(`[decisions.jev]\nenabled = true\n[env]\nOPENROUTER_API_KEY = "${KEY_CANARY}"\n`);
-    const fetchLog = join(home, 'jev-fetch.jsonl');
-    const env: NodeJS.ProcessEnv = {
-      ...process.env,
-      GRU_COMMAND_HOME: home,
-      JEV_FETCH_LOG: fetchLog,
-      NODE_OPTIONS: `--import=${join(import.meta.dirname, 'helpers', 'jev-fetch-double.mjs')}`,
-    };
-    delete env['OPENROUTER_API_KEY'];
-    const cli = join(import.meta.dirname, '..', 'dist', 'decisions', 'cli.js');
-    for (const args of [['check', '--json'], ['check', '--profile', 'openrouter-jev', '--json']]) {
-      const result = spawnSync(process.execPath, [cli, ...args], { env, encoding: 'utf8', timeout: 20_000 });
-      expect(result.status, `${args.join(' ')}: ${result.stdout}${result.stderr}`).toBe(0);
-      expect(JSON.parse(result.stdout), args.join(' ')).toMatchObject({ ok: true, status: 'ready' });
-      expect(`${result.stdout}${result.stderr}`).not.toContain(KEY_CANARY);
-    }
-    const probes = readFileSync(fetchLog, 'utf8').trim().split('\n').map((line) => JSON.parse(line) as Record<string, unknown>);
-    expect(probes.length).toBeGreaterThanOrEqual(2);
-    for (const probe of probes) expect(probe).toMatchObject({ authorizationPresent: true, ambientKeyPresent: false });
   });
 });
 

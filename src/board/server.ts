@@ -19,7 +19,7 @@ import { BOARD_WS_PATH, parseBoardClientFrame, type BoardServerFrame } from './f
 import type { BoardEngine } from './engine.js';
 import { AutoMergeUndoFailed, AutoMergeUndoRefusal, type AutoMergeUndoResult } from '../dispatch/auto-merge.js';
 import { GhApiError } from '../dispatch/github-poll.js';
-import type { DecisionRuntimeStatus } from '../decisions/runtime.js';
+import type { DecisionRuntimeStatus } from '../decisions/status.js';
 import type { NotificationDispositionAction } from '../supervision/supervisor.js';
 import { recordChecklistOwnerDone, recordChecklistWaiver } from '../game/checklist-actions.js';
 import { isGameRepo } from '../game-dev.js';
