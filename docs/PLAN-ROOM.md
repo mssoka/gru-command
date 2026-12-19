@@ -45,7 +45,8 @@ uses the same pairing as BUILD and calls the page's routes below; the
 details are in [UI.md](./UI.md#the-plan-room-page).
 
 The page shows, for the plan picked in the top bar (or a new one started
-there, with or without a managed repository), two panes side by side
+there, with or without a managed repository: **+ New plan** opens its form
+in a centred dialog over the room, which stays where it is), two panes side by side
 (owner ruling 2026-12-19, look C "Chapters" of
 `.lavish/plan-interface/plan-interface.html`): Margo (about 380 px) and the
 Blueprint (the rest, about 1000 px at 1440). On a wider desktop the room

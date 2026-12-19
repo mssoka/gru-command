@@ -85,12 +85,33 @@
 
 /* With no plan yet the form is the room: center it as the pairing card
    is centered, rather than leaving it at the window's left edge. Opened
-   above a shown plan, it keeps the panes' left edge. */
+   above a shown plan, it is a dialog (below). */
 .plan-room:not(:has(.plan-room__panes:not([hidden]))) .plan-new:not([hidden]) {
   align-self: center;
   width: 100%;
 }
 .plan-new { box-sizing: border-box; }
+
+/* Above a shown plan the form opens in a centred modal dialog, so the
+   room behind it stays put (owner 2026-12-19: it used to push the room
+   down). The dialog is only a frame: the form is the card, its shadow
+   inside the dialog's box. Sized in percentages of the screen, as the
+   lessons sheet is: under CSS zoom viewport units grow with the zoom. */
+.plan-new-dialog {
+  box-sizing: border-box;
+  width: min(566px, calc(100% - 24px));
+  max-width: none;
+  max-height: calc(100% - 24px);
+  margin: auto;
+  padding: 0 6px 6px 0;
+  border: 0;
+  background: transparent;
+  color: var(--ink);
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+.plan-new-dialog::backdrop { background: rgba(20, 26, 43, 0.55); }
+.plan-new-dialog > .plan-new { max-width: none; width: 100%; }
 
 .plan-new__title { margin: 0; font-size: 20px; }
 .plan-new__lede { margin: 0; color: var(--muted); font-size: 14px; }

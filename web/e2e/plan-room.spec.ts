@@ -139,7 +139,7 @@ test('BUILD → PLAN: start a plan, her reply streams in, the Blueprint renders,
   expect(failed).toEqual([]);
 });
 
-test('the Start a plan card is centered while no plan exists, and keeps the panes\' left edge when opened above a shown plan', async ({ page }) => {
+test('the Start a plan card is centered while no plan exists; above a shown plan + New plan opens it in a centred dialog that leaves the room where it is, and Escape puts it away (owner 2026-12-19)', async ({ page }) => {
   await page.setViewportSize({ width: 1440, height: 900 });
   await pair(page);
   await page.goto('/plan');
@@ -154,15 +154,53 @@ test('the Start a plan card is centered while no plan exists, and keeps the pane
   expect(Math.abs(empty.formCenter - empty.roomCenter)).toBeLessThanOrEqual(1);
   expect(empty.formWidth).toBeGreaterThanOrEqual(540);
   expect(empty.formWidth).toBeLessThanOrEqual(560);
+  // No plan to go back to: the form is the page, in no dialog.
+  await expect(page.locator('dialog.plan-new-dialog[open]')).toHaveCount(0);
 
   await startPlan(page, 'Pantry Pal');
+  const room = (): Promise<{ readonly panesTop: number; readonly talkTop: number; readonly scrollY: number }> => page.evaluate(() => ({
+    panesTop: document.querySelector('.plan-room__panes')!.getBoundingClientRect().top,
+    talkTop: document.querySelector('#plan-talk')!.getBoundingClientRect().top,
+    scrollY: window.scrollY,
+  }));
+  const before = await room();
+  for (const close of ['Escape', 'Cancel'] as const) {
+    await page.locator('#plan-new').click();
+    const dialog = page.locator('dialog.plan-new-dialog[open]');
+    await expect(dialog).toBeVisible();
+    await expect(dialog).toHaveAccessibleName('Start a plan');
+    await expect(dialog.locator('#plan-new-form')).toBeVisible();
+    await expect(page.locator('#plan-new-name')).toBeFocused();
+    // The room behind it did not move; the card is in the middle of the window.
+    expect(await room(), close).toEqual(before);
+    const card = await form.evaluate((element) => {
+      const box = element.getBoundingClientRect();
+      return { x: (box.left + box.right) / 2 - innerWidth / 2, y: (box.top + box.bottom) / 2 - innerHeight / 2, width: box.width };
+    });
+    expect(Math.abs(card.x), close).toBeLessThanOrEqual(4);
+    expect(Math.abs(card.y), close).toBeLessThanOrEqual(4);
+    expect(card.width, close).toBeGreaterThanOrEqual(540);
+    // The same fields and words.
+    await expect(form.locator('.plan-new__title')).toHaveText('Start a plan');
+    await expect(form.locator('.plan-new__lede')).toHaveText('Give it a name. Then tell Margo the idea, in your own words.');
+    await expect(form.getByRole('button')).toHaveText(['Start planning', 'Cancel']);
+    // The room behind is out of reach while it is up.
+    expect(await page.evaluate(() => document.elementFromPoint(innerWidth - 30, innerHeight - 30)?.closest('dialog')?.className)).toBe('plan-new-dialog');
+    await page.locator('#plan-new-name').fill('Half a thought');
+    if (close === 'Escape') await page.keyboard.press('Escape');
+    else await form.getByRole('button', { name: 'Cancel' }).click();
+    await expect(page.locator('dialog.plan-new-dialog[open]')).toHaveCount(0);
+    await expect(form).toBeHidden();
+    await expect(page.locator('#plan-new')).toBeFocused();
+    expect(await room(), close).toEqual(before);
+  }
+  // A plan started from the dialog opens, the dialog gone.
   await page.locator('#plan-new').click();
-  await expect(form).toBeVisible();
-  const above = await page.evaluate(() => {
-    const rect = (selector: string) => document.querySelector(selector)!.getBoundingClientRect();
-    return { formLeft: rect('#plan-new-form').left, panesLeft: rect('.plan-room__panes').left };
-  });
-  expect(Math.abs(above.formLeft - above.panesLeft)).toBeLessThanOrEqual(1);
+  await page.locator('#plan-new-name').fill('Invoice export');
+  await page.locator('#plan-new-start').click();
+  await expect(page.locator('#plan-scope')).toContainText('about Invoice export only');
+  await expect(page.locator('dialog.plan-new-dialog[open]')).toHaveCount(0);
+  await expect(page.locator('#plan-input')).toBeFocused();
 });
 
 test('a turn that fails says so and leaves the message owed; asking again gets her reply', async ({ page }) => {

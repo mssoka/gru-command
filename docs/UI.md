@@ -716,7 +716,12 @@ whose card types the client uses too.
   that fails says so in the notice and leaves the picker as it was.
   **+ New plan** opens the form
   (a name and, optionally, one of the managed repositories, read from the
-  board's repository overview). With no plans the form is the page. A bare
+  board's repository overview). With no plans the form is the page, a
+  centred card. Above a shown plan it opens in a centred modal dialog
+  (`.plan-new-dialog`, named "Start a plan"), so the room behind it stays
+  where it is (owner 2026-12-19: the card used to push the room down); the
+  focus goes to Name, and Escape, Cancel or a press on the dimmed room
+  around it put it away with the focus back on **+ New plan**. A bare
   `/plan` opens the plan this browser showed last, else the newest, and
   puts its id in the address.
 - **The conversation** — the turn chip says what she is doing (thinking,

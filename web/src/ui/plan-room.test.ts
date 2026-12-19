@@ -640,6 +640,29 @@ describe('the Plan room page', () => {
     expect(game.checked).toBe(false);
   });
 
+  it('opens + New plan above a shown plan in a modal dialog, the room left where it is; Escape, Cancel or a press around it put it away and the focus back on + New plan (owner 2026-12-19)', async () => {
+    const h = harness();
+    await h.view.start();
+    const form = h.$('#plan-new-form');
+    // Not open, the form is out of sight and no dialog is up.
+    expect([form.hidden, document.querySelector('dialog.plan-new-dialog[open]')]).toEqual([true, null]);
+    for (const way of ['escape', 'cancel', 'around'] as const) {
+      h.$<HTMLButtonElement>('#plan-new').click();
+      const open = document.querySelector<HTMLDialogElement>('dialog.plan-new-dialog');
+      expect([open?.open, open?.contains(form), form.hidden, open?.getAttribute('aria-labelledby'), document.getElementById('plan-new-title')?.textContent], way).toEqual([true, true, false, 'plan-new-title', 'Start a plan']);
+      expect(document.activeElement, way).toBe(h.$('#plan-new-name'));
+      expect(h.$<HTMLButtonElement>('#plan-new-form .pp-btn--secondary').hidden, way).toBe(false);
+      if (way === 'escape') open!.dispatchEvent(new Event('cancel', { cancelable: true }));
+      if (way === 'cancel') h.$<HTMLButtonElement>('#plan-new-form .pp-btn--secondary').click();
+      if (way === 'around') open!.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+      expect([open!.open, form.hidden, document.activeElement], way).toEqual([false, true, h.$('#plan-new')]);
+    }
+    // A press inside the card is the card's.
+    h.$<HTMLButtonElement>('#plan-new').click();
+    h.$('#plan-new-name').dispatchEvent(new MouseEvent('click', { bubbles: true }));
+    expect(form.hidden).toBe(false);
+  });
+
   it('reads the plan list when the room starts, after a plan is started or archived, and when the picker opens; a plan event reads the plan, its messages and its build only', async () => {
     const h = harness();
     await h.view.start();
