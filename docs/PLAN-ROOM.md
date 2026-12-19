@@ -45,10 +45,16 @@ uses the same pairing as BUILD and calls the page's routes below; the
 details are in [UI.md](./UI.md#the-plan-room-page).
 
 The page shows, for the plan picked in the top bar (or a new one started
-there, with or without a managed repository), two panes side by side
+there, with or without a managed repository: **+ New plan** opens its form
+in a centred dialog over the room, which stays where it is), two panes side by side
 (owner ruling 2026-12-19, look C "Chapters" of
 `.lavish/plan-interface/plan-interface.html`): Margo (about 380 px) and the
-Blueprint (the rest, about 1000 px at 1440). The room fits the window: the
+Blueprint (the rest, about 1000 px at 1440). On a wider desktop the room
+takes the whole window as BUILD does (owner 2026-12-19: "if it's the only
+item it should take the available realestate"): Margo grows to 440 px at
+most and the Blueprint takes the rest, its lines kept readable (The idea's
+blocks side by side, a block and a one-column chapter a page wide at most,
+880 px, and prose 72 characters). The room fits the window: the
 page does not scroll, the conversation's log and a long chapter scroll
 inside their panes, and the composer, the road and Next stay on screen.
 Below 720 px tall, or under 1100 px wide (a phone, 200% zoom), fitting
@@ -128,6 +134,22 @@ place ("3 of 6") and, with a dot, "waits on you". Add a note sits beside
 each block's title, and **⤢ Expand** in the chapter's head on How it
 works and Build plan. A chapter the version lacks says so in place of an
 empty card. A phase-1 Blueprint (one text) is not paged.
+
+**What is there today, plain first** (owner 2026-12-19: the owner may not
+be technical). Margo opens `today` with two plain sentences for the owner,
+what exists now in everyday words, then a line `**For the crew:**` and the
+technical points the minions need (roles/margo.md). The page shows the
+plain sentences and folds everything from that line on under **For the
+crew: the technical detail**, a `<details>` closed by default
+(`foldForCrew` in `web/src/ui/plan-blueprint.ts`); opened, it stays open
+through her next versions while the plan is shown. The fold is drawn after
+the quotes and notes are marked, and its summary is the page's own words
+(`data-note-skip`) with the crew's line kept hidden in the text, so a note,
+an assumption or words selected in it are found where GC finds them in the
+source; a link to a spot inside it (a note in the tray, an assumption)
+opens it first. What changed? compares the section's text, the crew's part
+included. A `today` with no plain opening (written before, or no such
+line after its first paragraph) shows whole, as before.
 
 - **What changed?** applies to every chapter (owner ruling 2026-12-19).
   The road and Back / Next stay, and each chapter shows only its own
@@ -313,12 +335,23 @@ Its three jobs are to check that Margo understood, to show what is still
 open, and to change a step.
 
 - **Two places, one diagram.** In the Blueprint column it is a picture of
-  the whole road, fitted to the column's width (as small as it takes),
-  with **⤢ Expand** on the heading's line, on the right (on a phone
-  under the picture, full width; never on the drawing): a tap anywhere on
-  the picture, or the button (its one keyboard stop), opens the large
-  view. The steps there are not separate
-  targets. The large view moves the same diagram, not a copy, into a
+  the road with **⤢ Expand** on the heading's line, on the right (on a
+  phone under the picture, full width; never on the drawing): a tap
+  anywhere on the picture, or the button, opens the large view. The steps
+  there are not separate targets. On a phone, a short window or a zoomed
+  page it is fitted to the column's width (as small as it takes). In a
+  chapter that fits the window (1100 px wide and 720 px tall or more) a
+  road that fits the column whole at 0.85 of its size or more (its words
+  still read) is drawn whole across it; a road that would be smaller
+  there fills the chapter's free height, keeping its shape (owner 2026-12-19:
+  at 1440 it was drawn at about half size, 7 px words, with half the
+  chapter empty under it), up to full size, so its words read without
+  Expand; Your notes follow it as the chapter scrolls. Wider than the
+  column it moves sideways there too: **‹** and **›** under it (keyboard
+  stops of their own, which move the road and open nothing), a swipe or
+  the trackpad, with no scrollbar. A road that fits the column whole at
+  full size grows to fill the column's width, as far as the free height
+  allows and at most one and a half times its size. The large view moves the same diagram, not a copy, into a
   layer over the whole window: a modal dialog ("How <plan> works"), the
   page behind inert, the focus held inside, and Escape or **✕ Close** puts
   it back, with the focus on whatever opened it. Play, the switch and the
@@ -686,7 +719,9 @@ Blueprint's shape") shows her a whole example.
 
 - **Sections.** `what`, `who`, `done` and `scope` are required; `today` (what
   is there now) and `how` (how it is built) may be left out. At most
-  20 000 characters each, Markdown inside.
+  20 000 characters each, Markdown inside. `today` opens with plain
+  sentences for the owner, then `**For the crew:**` and the technical
+  points, which the page folds ("What is there today, plain first", above).
 - **Requirements** have ids `R1`, `R2`, …, unique. An id is never removed
   or reused: every id of the plan's previous document must be there again,
   `"dropped": true` when it no longer applies.
@@ -1029,9 +1064,17 @@ a card per heist with its title, what it builds in the requirements' words
 (their ids small) and why it waits ("After Shared list is merged, because
 …"). Lines join a heist only to what it waits for; they run in lanes under
 the columns and never cross a card. Nothing lights up under the pointer.
-**Expand** opens the waves over the window, so thirty heists still
-read; on a phone the waves are one column, read top to bottom, without
-lines.
+In the chapter a card shows four of the requirements it builds and
+"and 3 more", which opens its panel. **Expand** opens the waves over the
+window, so thirty heists still read: there the columns share the room, each
+up to 560 px (past 200 px each they scroll sideways, with the hint that a
+column is out of sight), a lone heist, the only item, takes the row as it
+does in the chapter, its requirements in up to three columns so each line
+stays short (owner and lead 2026-12-19: it was a 250 px card, then a 560 px
+one, in an empty page, narrower than in the chapter), the heists of one wave stand side by
+side up to 560 px each, and a card shows every requirement it builds,
+never "and N more". On a phone the waves are one column, read top to
+bottom, without lines.
 
 **A card** is a button. It opens a panel like a step's: what the heist is
 now, what it delivers, done when, its requirements, its steps in "How it

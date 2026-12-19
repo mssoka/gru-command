@@ -726,7 +726,14 @@ whose card types the client uses too.
   that fails says so in the notice and leaves the picker as it was.
   **+ New plan** opens the form
   (a name and, optionally, one of the managed repositories, read from the
-  board's repository overview). With no plans the form is the page. A bare
+  board's repository overview). With no plans the form is the page, a
+  centred card. Above a shown plan it opens in a centred modal dialog
+  (`.plan-new-dialog`, named "Start a plan"), so the room behind it stays
+  where it is (owner 2026-12-19: the card used to push the room down); the
+  focus goes to Name, and Escape or Cancel put it away with the focus back
+  on **+ New plan**; a press on the dimmed room around it does too, but only
+  while the form is as it opened (no name typed, repository and "This is a
+  game" untouched), so a stray click never takes away what was begun. A bare
   `/plan` opens the plan this browser showed last, else the newest, and
   puts its id in the address.
 - **The conversation** — the turn chip says what she is doing (thinking,
@@ -757,8 +764,12 @@ whose card types the client uses too.
   while it was out stay), attachment chips above the input, and stick-to-bottom with
   **↓ Latest** while the reader is in history (kept when a phone's switch
   shows the log again or its box changes size). The room fits the window at
-  1100px and wider and 720px tall or more: two panes, Margo (380 px) and
-  the Blueprint; the page does not scroll, the log and a long chapter
+  1100px and wider and 720px tall or more: two panes across the whole
+  window, as BUILD is, Margo (380 px, growing to 440 px on a window
+  2000px wide or more) and the Blueprint (the rest; in a wide pane The idea
+  puts its blocks side by side and a block, a one-column chapter, the notes
+  and What changed? keep to a page's width, 880 px, prose to 72
+  characters); the page does not scroll, the log and a long chapter
   scroll inside, and the composer stays at the pane's foot. Shorter or
   narrower, the page scrolls to give the chapter half the window or more,
   opening at its top, and Margo's pane keeps the window's height. A requirement id she names that the
@@ -784,14 +795,23 @@ whose card types the client uses too.
   mark on every stop with some,
   and the owner's notes: Add a note on each part and on selected words,
   the open notes' words in blue, and the tray with Send notes to Margo
-  ([PLAN-ROOM.md](./PLAN-ROOM.md#notes), "On the page"). A
+  ([PLAN-ROOM.md](./PLAN-ROOM.md#notes), "On the page"). What is there
+  today shows Margo's plain sentences and folds her points for the crew
+  under **For the crew: the technical detail** (`.plan-bp__crew`, closed
+  by default; [PLAN-ROOM.md](./PLAN-ROOM.md#the-blueprint-in-six-chapters)). A
   phase-1 revision is rendered with the chat's markdown module. A
   document revision with a flow opens with **How it
   works**, the flow diagram (`web/src/ui/plan-flow.ts`, laid out by
   `web/src/lib/plan-flow-layout.ts`, styled by
   `web/src/styles/plan-flow.css`): a lane per person and one for the app.
-  In the column it is a picture of the whole road with **⤢ Expand**
-  on the heading's line (under the picture on a phone); a tap on the
+  In the column it is a picture of the road with **⤢ Expand**
+  on the heading's line (under the picture on a phone), fitted to the
+  column's width; in a chapter that fits the window a road that reads
+  across the column whole (0.85 of its size or more) is drawn whole, and
+  one that would be smaller fills the chapter's free height, keeping its
+  shape, up to full size, so its words read without Expand, and moves
+  sideways by **‹** and **›** (a road that fits whole at full size grows
+  to the column's width, at most 1.5 times its size); a tap on the
   picture or the button moves the same diagram into a large view, a
   modal layer over the window (Escape or **✕ Close** puts it back); a
   road wider than the view scrolls, with **‹** and **›** buttons. There

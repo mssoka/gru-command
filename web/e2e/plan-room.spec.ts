@@ -139,7 +139,7 @@ test('BUILD → PLAN: start a plan, her reply streams in, the Blueprint renders,
   expect(failed).toEqual([]);
 });
 
-test('the Start a plan card is centered while no plan exists, and keeps the panes\' left edge when opened above a shown plan', async ({ page }) => {
+test('the Start a plan card is centered while no plan exists; above a shown plan + New plan opens it in a centred dialog that leaves the room where it is, and Escape puts it away (owner 2026-12-19)', async ({ page }) => {
   await page.setViewportSize({ width: 1440, height: 900 });
   await pair(page);
   await page.goto('/plan');
@@ -154,15 +154,65 @@ test('the Start a plan card is centered while no plan exists, and keeps the pane
   expect(Math.abs(empty.formCenter - empty.roomCenter)).toBeLessThanOrEqual(1);
   expect(empty.formWidth).toBeGreaterThanOrEqual(540);
   expect(empty.formWidth).toBeLessThanOrEqual(560);
+  // No plan to go back to: the form is the page, in no dialog.
+  await expect(page.locator('dialog.plan-new-dialog[open]')).toHaveCount(0);
 
   await startPlan(page, 'Pantry Pal');
+  const room = (): Promise<{ readonly panesTop: number; readonly talkTop: number; readonly scrollY: number }> => page.evaluate(() => ({
+    panesTop: document.querySelector('.plan-room__panes')!.getBoundingClientRect().top,
+    talkTop: document.querySelector('#plan-talk')!.getBoundingClientRect().top,
+    scrollY: window.scrollY,
+  }));
+  const before = await room();
+  for (const close of ['Escape', 'Cancel'] as const) {
+    await page.locator('#plan-new').click();
+    const dialog = page.locator('dialog.plan-new-dialog[open]');
+    await expect(dialog).toBeVisible();
+    await expect(dialog).toHaveAccessibleName('Start a plan');
+    await expect(dialog.locator('#plan-new-form')).toBeVisible();
+    await expect(page.locator('#plan-new-name')).toBeFocused();
+    // The room behind it did not move; the card is in the middle of the window.
+    expect(await room(), close).toEqual(before);
+    const card = await form.evaluate((element) => {
+      const box = element.getBoundingClientRect();
+      return { x: (box.left + box.right) / 2 - innerWidth / 2, y: (box.top + box.bottom) / 2 - innerHeight / 2, width: box.width };
+    });
+    expect(Math.abs(card.x), close).toBeLessThanOrEqual(4);
+    expect(Math.abs(card.y), close).toBeLessThanOrEqual(4);
+    expect(card.width, close).toBeGreaterThanOrEqual(540);
+    // The same fields and words.
+    await expect(form.locator('.plan-new__title')).toHaveText('Start a plan');
+    await expect(form.locator('.plan-new__lede')).toHaveText('Give it a name. Then tell Margo the idea, in your own words.');
+    await expect(form.getByRole('button')).toHaveText(['Start planning', 'Cancel']);
+    // The room behind is out of reach while it is up.
+    expect(await page.evaluate(() => document.elementFromPoint(innerWidth - 30, innerHeight - 30)?.closest('dialog')?.className)).toBe('plan-new-dialog');
+    // Untouched, a click on the dimmed room around it puts it away.
+    if (close === 'Escape') {
+      await page.mouse.click(30, 870);
+      await expect(page.locator('dialog.plan-new-dialog[open]')).toHaveCount(0);
+      await expect(page.locator('#plan-new')).toBeFocused();
+      await page.locator('#plan-new').click();
+      await expect(page.locator('#plan-new-name')).toBeFocused();
+    }
+    await page.locator('#plan-new-name').fill(`Half a thought (${close})`);
+    // Typed into, a stray click around it leaves it up with the words.
+    await page.mouse.click(30, 870);
+    await expect(page.locator('dialog.plan-new-dialog[open]')).toHaveCount(1);
+    await expect(page.locator('#plan-new-name')).toHaveValue(`Half a thought (${close})`);
+    if (close === 'Escape') await page.keyboard.press('Escape');
+    else await form.getByRole('button', { name: 'Cancel' }).click();
+    await expect(page.locator('dialog.plan-new-dialog[open]')).toHaveCount(0);
+    await expect(form).toBeHidden();
+    await expect(page.locator('#plan-new')).toBeFocused();
+    expect(await room(), close).toEqual(before);
+  }
+  // A plan started from the dialog opens, the dialog gone.
   await page.locator('#plan-new').click();
-  await expect(form).toBeVisible();
-  const above = await page.evaluate(() => {
-    const rect = (selector: string) => document.querySelector(selector)!.getBoundingClientRect();
-    return { formLeft: rect('#plan-new-form').left, panesLeft: rect('.plan-room__panes').left };
-  });
-  expect(Math.abs(above.formLeft - above.panesLeft)).toBeLessThanOrEqual(1);
+  await page.locator('#plan-new-name').fill('Invoice export');
+  await page.locator('#plan-new-start').click();
+  await expect(page.locator('#plan-scope')).toContainText('about Invoice export only');
+  await expect(page.locator('dialog.plan-new-dialog[open]')).toHaveCount(0);
+  await expect(page.locator('#plan-input')).toBeFocused();
 });
 
 test('a turn that fails says so and leaves the message owed; asking again gets her reply', async ({ page }) => {
@@ -341,6 +391,54 @@ test('desktop: the page stays put; the conversation and a long chapter each scro
   await page.locator('#plan-chapter-next').click();
   await expect(page.locator('#plan-tab-flow')).toHaveAttribute('aria-selected', 'true');
   expect(await page.locator('#plan-chapter-panel').evaluate((panel) => panel.scrollTop)).toBe(0);
+});
+
+test('a wide desktop window: the room takes the whole window, Margo keeps 380 to 440px and the Blueprint the rest, and its lines stay readable (owner 2026-12-19)', async ({ page }) => {
+  // The card slides on with a slight turn: measured still.
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await pair(page);
+  await page.goto('/plan');
+  await startPlan(page, 'Pantry Pal');
+  await page.locator('#plan-input').fill('A household app that knows what is in the pantry.');
+  await page.locator('#plan-send').click();
+  await expect(page.locator('#plan-doc-title')).toHaveText('Blueprint · version 1');
+  const room = () => page.evaluate(() => {
+    const rect = (selector: string) => document.querySelector(selector)!.getBoundingClientRect();
+    const panes = rect('.plan-room__panes');
+    const blocks = [...document.querySelectorAll<HTMLElement>('#plan-chapter-panel .plan-bp__block')].filter((block) => block.offsetParent !== null);
+    // Each line of prose: a paragraph's width, and a requirement row's.
+    const lines = [...document.querySelectorAll<HTMLElement>('#plan-chapter-panel :is(.plan-bp__md > p, .plan-bp__req)')].filter((line) => line.offsetParent !== null);
+    return {
+      left: Math.round(panes.left),
+      right: Math.round(window.innerWidth - panes.right),
+      margo: Math.round(rect('#plan-talk').width),
+      blueprint: Math.round(rect('.plan-doc').width),
+      blockTops: [...new Set(blocks.map((block) => Math.round(block.getBoundingClientRect().top)))].length,
+      blocks: blocks.length,
+      widest: Math.max(0, ...lines.map((line) => Math.round(line.getBoundingClientRect().width))),
+    };
+  });
+  // At 1440 as the Chapters ruling draws it: Margo 380px, the Blueprint the rest.
+  await page.locator('#plan-tab-idea').click();
+  const narrow = await room();
+  expect([narrow.left, narrow.right, narrow.margo, narrow.blueprint]).toEqual([20, 20, 380, 1014]);
+  // At 2000 and 2560 the room reaches both edges of the window as BUILD does;
+  // Margo grows to 440px and no more.
+  for (const [width, height, margo] of [[2000, 1240, 440], [2560, 1300, 440]] as const) {
+    await page.setViewportSize({ width, height });
+    await page.locator('#plan-tab-idea').click();
+    const idea = await room();
+    expect([idea.left, idea.right, idea.margo], `${width}px`).toEqual([20, 20, margo]);
+    expect(idea.blueprint, `${width}px`).toBe(width - 40 - margo - 6);
+    // The idea's four blocks stand side by side, one row.
+    expect([idea.blocks, idea.blockTops], `${width}px`).toEqual([4, 1]);
+    // No line of prose runs across the pane: a page's width at most.
+    await page.locator('#plan-tab-requirements').click();
+    const requirements = await room();
+    expect(requirements.widest, `${width}px`).toBeGreaterThan(400);
+    expect(requirements.widest, `${width}px`).toBeLessThanOrEqual(880);
+  }
 });
 
 test('desktop short window: the chapter keeps half the window, the page scrolls to the road and Next, and Margo\'s pane stays on screen with its composer (review 2026-12-19)', async ({ page }) => {

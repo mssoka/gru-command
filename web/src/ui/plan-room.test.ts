@@ -640,6 +640,68 @@ describe('the Plan room page', () => {
     expect(game.checked).toBe(false);
   });
 
+  it('opens + New plan above a shown plan in a modal dialog, the room left where it is; Escape, Cancel or a press around it put it away and the focus back on + New plan (owner 2026-12-19)', async () => {
+    const h = harness();
+    await h.view.start();
+    const form = h.$('#plan-new-form');
+    // Not open, the form is out of sight and no dialog is up.
+    expect([form.hidden, document.querySelector('dialog.plan-new-dialog[open]')]).toEqual([true, null]);
+    for (const way of ['escape', 'cancel', 'around'] as const) {
+      h.$<HTMLButtonElement>('#plan-new').click();
+      const open = document.querySelector<HTMLDialogElement>('dialog.plan-new-dialog');
+      expect([open?.open, open?.contains(form), form.hidden, open?.getAttribute('aria-labelledby'), document.getElementById('plan-new-title')?.textContent], way).toEqual([true, true, false, 'plan-new-title', 'Start a plan']);
+      expect(document.activeElement, way).toBe(h.$('#plan-new-name'));
+      expect(h.$<HTMLButtonElement>('#plan-new-form .pp-btn--secondary').hidden, way).toBe(false);
+      if (way === 'escape') open!.dispatchEvent(new Event('cancel', { cancelable: true }));
+      if (way === 'cancel') h.$<HTMLButtonElement>('#plan-new-form .pp-btn--secondary').click();
+      if (way === 'around') open!.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+      expect([open!.open, form.hidden, document.activeElement], way).toEqual([false, true, h.$('#plan-new')]);
+    }
+    // A press inside the card is the card's.
+    h.$<HTMLButtonElement>('#plan-new').click();
+    h.$('#plan-new-name').dispatchEvent(new MouseEvent('click', { bubbles: true }));
+    expect(form.hidden).toBe(false);
+  });
+
+  it('closes the New plan dialog on a press around it only while the form is as it opened: a typed name, a picked repository or the game switch keep it up, and Escape or Cancel still close it (lead 2026-12-19)', async () => {
+    const h = harness();
+    await h.view.start();
+    const form = h.$('#plan-new-form');
+    const dialog = (): HTMLDialogElement => document.querySelector<HTMLDialogElement>('dialog.plan-new-dialog')!;
+    const around = (): void => { dialog().dispatchEvent(new MouseEvent('click', { bubbles: true })); };
+    const name = h.$<HTMLInputElement>('#plan-new-name');
+    const repo = h.$<HTMLSelectElement>('#plan-new-repo');
+    const game = h.$<HTMLInputElement>('#plan-new-game');
+    h.$<HTMLButtonElement>('#plan-new').click();
+    await h.settle();
+    const changes: readonly [string, () => void, () => void][] = [
+      ['a typed name', () => { name.value = 'Garden'; }, () => { name.value = ''; }],
+      ['a picked repository', () => { repo.value = 'shop'; repo.dispatchEvent(new Event('change')); }, () => { repo.value = ''; repo.dispatchEvent(new Event('change')); }],
+      ['the game switch', () => { game.checked = true; }, () => { game.checked = false; }],
+    ];
+    for (const [what, change, undo] of changes) {
+      change();
+      around();
+      expect([dialog().open, form.hidden], what).toEqual([true, false]);
+      undo();
+    }
+    // Put back as it opened, a press around it closes it.
+    around();
+    expect([dialog().open, form.hidden, document.activeElement]).toEqual([false, true, h.$('#plan-new')]);
+    // Typed into, Escape and Cancel still close it, the words kept for next time.
+    for (const way of ['escape', 'cancel'] as const) {
+      h.$<HTMLButtonElement>('#plan-new').click();
+      name.value = 'Half a thought';
+      if (way === 'escape') dialog().dispatchEvent(new Event('cancel', { cancelable: true }));
+      else h.$<HTMLButtonElement>('#plan-new-form .pp-btn--secondary').click();
+      expect([dialog().open, form.hidden, name.value], way).toEqual([false, true, 'Half a thought']);
+    }
+    // Opened again with those words, it is as it opened: a press around it closes it.
+    h.$<HTMLButtonElement>('#plan-new').click();
+    around();
+    expect(dialog().open).toBe(false);
+  });
+
   it('reads the plan list when the room starts, after a plan is started or archived, and when the picker opens; a plan event reads the plan, its messages and its build only', async () => {
     const h = harness();
     await h.view.start();

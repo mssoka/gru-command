@@ -357,6 +357,53 @@ test('the bar says why where words take no note, and a note over the limit is sh
   await shot(page, testInfo, 'note-over-the-limit');
 });
 
+test('What is there today opens with her plain sentences; the crew\'s points wait folded under "For the crew: the technical detail", and once opened take notes like any words (owner 2026-12-19)', async ({ page }, testInfo) => {
+  await control(page, '/__plan-today?shape=plain');
+  await planWithBlueprint(page);
+  await chapter(page, 'built');
+  const today = page.locator('#plan-sections [data-block="today"]');
+  const crew = today.locator('details.plan-bp__crew');
+  await expect(today.locator('.plan-bp__md > p').first()).toHaveText('Pantry Pal already has a shopping list, but it lives on one phone only. Nothing yet shares it with a second phone, so two people cannot see the same list.');
+  await expect(today.locator('.plan-bp__md > p').first()).toBeVisible();
+  await expect(crew.locator('summary')).toHaveText('For the crew: the technical detail');
+  await expect(crew).not.toHaveAttribute('open');
+  await expect(crew.getByText('localStorage')).toBeHidden();
+  await shot(page, testInfo, 'today-folded');
+  // Opened by keyboard, the crew's points show; words in them take a note.
+  await crew.locator('summary').focus();
+  await page.keyboard.press('Enter');
+  await expect(crew).toHaveAttribute('open', '');
+  await expect(crew.locator('li').first()).toBeVisible();
+  const word = await middleOf(page, '[data-block="today"] .plan-bp__crew li:nth-child(2)', 'server');
+  await page.mouse.dblclick(word.x, word.y);
+  const bar = page.locator('.plan-note-bar');
+  await expect(bar.locator('.plan-note-bar__add')).toBeVisible();
+  await bar.locator('.plan-note-bar__add').click();
+  const form = today.locator('.plan-note-form');
+  await expect(form.locator('.plan-note-form__on')).toHaveText('On What is there today: server');
+  await form.locator('textarea').fill('We have a server already.');
+  const added = posted(page, /\/notes$/u);
+  await form.locator('.plan-note-form__add').click();
+  expect(await added).toEqual({ text: 'We have a server already.', on: { part: 'section', key: 'today', quote: 'server', occurrence: 1, revision: 1 } });
+  await expect(crew.locator('mark[data-note="N1"]')).toHaveText('server');
+  await shot(page, testInfo, 'today-open-with-note');
+  // Closed again, the tray's way to the note's words opens it.
+  await crew.locator('summary').click();
+  await expect(crew).not.toHaveAttribute('open');
+  await page.locator('.plan-notes [data-note="N1"] .plan-note__words').click();
+  await expect(crew).toHaveAttribute('open', '');
+  await expect(crew.locator('mark[data-note="N1"]')).toBeFocused();
+});
+
+test('a Blueprint whose What is there today has no plain opening shows it whole, as before (owner 2026-12-19)', async ({ page }) => {
+  await control(page, '/__plan-today?shape=old');
+  await planWithBlueprint(page);
+  await chapter(page, 'built');
+  const today = page.locator('#plan-sections [data-block="today"]');
+  await expect(today.locator('details')).toHaveCount(0);
+  await expect(today.getByText('there is no server, no sign-in and no service worker')).toBeVisible();
+});
+
 test.describe('on a touch phone', () => {
   test.use({ hasTouch: true, isMobile: true });
 

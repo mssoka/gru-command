@@ -733,6 +733,59 @@ function shortLine(text: string, max = 90): string {
 
 const BLOCK_TAGS = new Set(['P', 'LI', 'UL', 'OL', 'TABLE', 'THEAD', 'TBODY', 'TR', 'TD', 'TH', 'H1', 'H2', 'H3', 'H4', 'H5', 'H6', 'PRE', 'BLOCKQUOTE', 'DIV', 'HR']);
 
+/** What the folded technical part of "What is there today" is called on
+ * the page (owner 2026-12-19: file paths and function names are for the
+ * crew, not for a non-technical owner). */
+export const CREW_SUMMARY = 'For the crew: the technical detail';
+
+/** "For the crew" (a colon after it or not), the line Margo writes between
+ * the plain opening and the technical points (roles/margo.md, `today`). */
+const CREW_MARKER = /^for the crew\s*:?$/iu;
+
+/** Where the crew's part starts in one rendered block: `whole` for the
+ * marker on its own line (a paragraph or a heading), `lead` for a
+ * paragraph that opens with it in bold, null for any other. */
+function crewMarker(element: Element): 'whole' | 'lead' | null {
+  if (!/^(P|H[1-6])$/u.test(element.tagName)) return null;
+  if (CREW_MARKER.test((element.textContent ?? '').trim())) return 'whole';
+  // The renderer may leave an empty text node before the bold.
+  const first = [...element.childNodes].find((node) => node.nodeType !== Node.TEXT_NODE || (node.textContent ?? '') !== '');
+  return first instanceof Element && /^(STRONG|B)$/u.test(first.tagName) && CREW_MARKER.test((first.textContent ?? '').trim()) ? 'lead' : null;
+}
+
+/**
+ * Fold the technical points of "What is there today" (Markdown the page
+ * rendered into `root`, its words already marked) under a disclosure,
+ * closed unless `open`: everything from Margo's "For the crew" line on.
+ * The plain opening before it always shows. Null, and `root` left as it
+ * is, when there is no such line after an opening and before more words:
+ * a Blueprint written before the plain opening shows whole, so nothing is
+ * hidden without a summary.
+ *
+ * The marker line stays in the text, hidden (the summary says it), and the
+ * summary is the page's own words (`data-note-skip`), so the words a note
+ * or an assumption names are found at the same place as GC finds them in
+ * the source (`blueprintShownText`).
+ */
+export function foldForCrew(root: HTMLElement, open: boolean): HTMLDetailsElement | null {
+  const blocks = [...root.children];
+  const at = blocks.findIndex((block, index) => index > 0 && crewMarker(block) !== null);
+  if (at <= 0) return null;
+  const marker = blocks[at]! as HTMLElement;
+  const whole = crewMarker(marker) === 'whole';
+  if (whole && at === blocks.length - 1) return null;
+  const details = el('details', 'plan-bp__crew');
+  details.open = open;
+  const summary = el('summary', 'plan-bp__crew-summary', CREW_SUMMARY);
+  summary.dataset['noteSkip'] = '';
+  const inner = el('div', 'plan-bp__crew-body');
+  if (whole) marker.hidden = true;
+  inner.append(...blocks.slice(at));
+  details.append(summary, inner);
+  root.append(details);
+  return details;
+}
+
 /**
  * Mark each quote where the page shows it, inside `root` (Markdown the
  * page rendered): its text read with a line break between lines and
@@ -939,11 +992,24 @@ class SectionsPart implements BlueprintPartHandle {
   private readonly barMount: HTMLElement | null;
   /** Told of a spot in the sections before a link brings it into view. */
   private readonly revealSpot: (target: HTMLElement) => void;
+  /** The crew's part of What is there today is open: kept across reads
+   * while this plan is shown, closed at first. */
+  private crewOpen = false;
 
   constructor(private readonly mount: HTMLElement, slots: BlueprintSlots = {}) {
     mount.classList.add('plan-bp');
     this.barMount = slots.bar ?? null;
-    this.revealSpot = slots.reveal ?? (() => undefined);
+    const reveal = slots.reveal ?? (() => undefined);
+    // A spot in the crew's folded part (a note's words, an assumption's)
+    // opens it before it is brought into view.
+    this.revealSpot = (target) => {
+      const crew = target.closest<HTMLDetailsElement>('details.plan-bp__crew');
+      if (crew !== null && !crew.open) {
+        crew.open = true;
+        this.crewOpen = true;
+      }
+      reveal(target);
+    };
     const { signal } = this.listening;
     for (const root of this.barMount === null ? [mount] : [mount, this.barMount]) {
       root.addEventListener('click', (event) => this.onClick(event), { signal });
@@ -1983,6 +2049,12 @@ class SectionsPart implements BlueprintPartHandle {
           const body = renderMarkdown(doc.sections[key] ?? '', el('div', 'plan-doc__md plan-bp__md'));
           markQuotes(body, quotesOn(doc, key), decorate);
           markNotes(body, 'section', key);
+          // What is there today: the plain opening for the owner, the
+          // crew's points folded under it (owner 2026-12-19).
+          if (key === 'today') {
+            const crew = foldForCrew(body, this.crewOpen);
+            crew?.addEventListener('toggle', () => { this.crewOpen = crew.open; });
+          }
           block.append(body);
           const refs = doc.pictures?.[key as keyof NonNullable<typeof doc.pictures>];
           if (view.figure !== undefined && refs !== undefined && refs.length > 0) block.append(view.figure(`section:${key}`, refs, BLUEPRINT_BLOCK_TITLES[key]));

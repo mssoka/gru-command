@@ -848,6 +848,24 @@ describe('the large view', () => {
     expect(r.mount.querySelector('.plan-waves')).not.toBeNull();
     expect((document.activeElement as HTMLElement).dataset['focus']).toBe('large');
   });
+
+  it('shows every requirement a card builds, never "and N more"; put back, the card shows four again (owner 2026-12-19)', () => {
+    const r = rig();
+    const more = ['R5', 'R6', 'R7', 'R8', 'R9', 'R10'].map((id) => ({ id, text: `Requirement ${id}.`, source: 'margo' as const, dropped: false }));
+    const wide: BlueprintDocument = {
+      ...agreed,
+      requirements: [...agreed.requirements, ...more] as BlueprintDocument['requirements'],
+      build: { ...agreed.build!, heists: agreed.build!.heists.map((heist) => (heist.key === 'shared-list' ? { ...heist, covers: ['R1', ...more.map((item) => item.id)] } : heist)) },
+    };
+    r.draw({ blueprint: revision(3, wide) });
+    const card = (): HTMLElement => r.$('.plan-waves__card[data-key="shared-list"]');
+    const shown = (): [string[], number] => [[...card().querySelectorAll('.plan-waves__build .plan-waves__rid')].map((id) => id.textContent ?? ''), card().querySelectorAll('.plan-waves__more-reqs').length];
+    expect(shown()).toEqual([['R1', 'R5', 'R6', 'R7'], 1]);
+    r.$('[data-focus="large"]').click();
+    expect(shown()).toEqual([['R1', 'R5', 'R6', 'R7', 'R8', 'R9', 'R10'], 0]);
+    r.$<HTMLDialogElement>('dialog.plan-waves-layer').dispatchEvent(new Event('cancel', { cancelable: true }));
+    expect(shown()).toEqual([['R1', 'R5', 'R6', 'R7'], 1]);
+  });
 });
 
 describe('the owner\'s choices', () => {
@@ -1017,6 +1035,19 @@ describe('a card', () => {
     expect([r.text('.plan-waves__col-head'), r.$('.plan-waves__grid').classList.contains('is-one')]).toEqual([['First5 at the same time'], true]);
     r.draw({ blueprint: revision(3, agreed) });
     expect(r.$('.plan-waves__grid').classList.contains('is-one')).toBe(false);
+  });
+
+  it('marks a lone heist, the only item, for the large view to give it the row; a wave of several or several waves are not lone (lead 2026-12-19)', () => {
+    const r = rig();
+    const lone: BlueprintDocument = { ...agreed, build: { ...agreed.build!, heists: [{ ...agreed.build!.heists[0]!, after: [], because: null }] } };
+    const together: BlueprintDocument = { ...agreed, build: { ...agreed.build!, heists: agreed.build!.heists.map((heist) => ({ ...heist, after: [], because: null })) } };
+    const lonely = (): boolean[] => ['is-lone', 'is-one'].map((name) => r.$('.plan-waves__grid').classList.contains(name));
+    r.draw({ blueprint: revision(3, lone) });
+    expect(lonely()).toEqual([true, false]);
+    r.draw({ blueprint: revision(3, together) });
+    expect(lonely()).toEqual([false, true]);
+    r.draw({ blueprint: revision(3, agreed) });
+    expect(lonely()).toEqual([false, false]);
   });
 });
 
