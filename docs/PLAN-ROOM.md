@@ -89,17 +89,19 @@ scrolls; a phone's Margo view does not scroll the page).
 - **The header's first row**: **Where this stands** (#693 phase 2): Shape,
   Decide and Build plan as chips (passed green, in motion yellow, ahead
   dashed). It draws the same table as the board's PLANS band, from the
-  same facts, so the two read alike ([On the board](#on-the-board)). Then
-  the coral **Waiting on you · N** chip and **Answer the deck**. The chip
-  opens the list of what waits: the unanswered cards with her pick or
-  assumption, **Answer the deck** again, a row such as "2 notes to send"
-  while the owner's [notes](#notes) wait in the tray ("In Your notes,
-  under each chapter"; it leads to the first of them, at the latest
-  version), and the Challenge's findings to sort. Escape (the focus back
-  on the chip), a press outside it or a row closes the list. With nothing
-  waiting the chip is dashed, reads "Nothing waits on you" and opens
-  nothing. On an archived plan it reads "N left open", without the coral:
-  nothing there can be answered.
+  same facts, so the two read alike ([On the board](#on-the-board)).
+  "Decide · 1 for you" is a stage word only: what waits on the owner is
+  [FOR YOU](#for-you-on-plan), above the room. At the row's right end, when
+  there are some: "2 reports wait for a free place in the order reported."
+  (conflict reports GC has not made into cards yet), **2 notes to send**
+  while the owner's [notes](#notes) wait in the tray (its title says "In
+  Your notes, under each chapter"; it leads to the first of them, at the
+  latest version), and **Challenge · 3 to sort** for a Challenge's
+  findings (title "One at a time, over the Blueprint"). The **Waiting on
+  you · N** chip, its list and **Answer the deck** that stood here are
+  gone (owner ruling 2026-12-19, option A of
+  `.lavish/plan-for-you/plan-for-you.html`). Under 1100 px the row shows
+  only when one of those three does; each is 44 px tall on a phone.
 - **The header's second row**: the version picker ("Blueprint · version"),
   What changed?, the profile chip, and **Challenge it** at the right,
   with **Archive plan** before it as a quiet secondary button.
@@ -107,6 +109,60 @@ scrolls; a phone's Margo view does not scroll the page).
   answer and note, a line when Margo recorded it from the conversation
   ("Margo recorded it from what you said"), and **Open board** for a
   decision board.
+
+### FOR YOU on PLAN
+
+What waits on the owner in the plan shown stands across the top of the
+Plan page, above both panes, at the page's full width: BUILD's FOR YOU
+band, for this plan (owner ruling 2026-12-19, option A of
+`.lavish/plan-for-you/plan-for-you.html`; `web/src/ui/plan-for-you.ts`).
+
+- **One source of truth.** The page reads BUILD's board stream
+  (`/board/ws`, with `/api/board` on a wake), the same snapshot BUILD
+  draws, and keeps BUILD's own rows (`ownerRows`, `owner-band.ts`) that
+  belong to the plan: a plan row of it, and a ready pull request whose
+  heist it made (`pr.plan`). Nothing on the page decides afresh what
+  waits (`web/src/lib/plan-for-you.ts`). Answering on the page wakes the
+  stream once.
+- **The head**: the FOR YOU pill (coral with a dot that pulses while a
+  question waits, still under reduced motion; green when only a ready
+  step does), "2 things wait on you in Pantry Pal", and "· 3 more wait on
+  you in BUILD ›" when BUILD holds more.
+- **One row per thing**, folded to one line: its kind (Decision board,
+  Questions, Plan conflict, Build plan, Repository, Merge), BUILD's
+  sentence for it, its age ("waiting 15m", "ready 3m", "checked 2m ago")
+  and its one button. Coral for what only the owner can answer, green for
+  one step from the owner (approve, merge).
+- **Answering in place.** **Review the board** opens the decision board
+  under its row, the same board BUILD and the deck use, at the page's
+  width; **Open the build plan** lends the build plan's waves there with
+  Approve in view and **See the whole build plan ›** (the chapter says
+  "The build plan is open under FOR YOU, at the top of the page." while
+  they are lent). Its button then reads Hide; Escape inside folds it, the
+  focus back on the button. **Answer the questions** and **Open the card**
+  put the deck up (at the conflict's card), and its closing gives the
+  focus back to the row's button. **Open PR ↗** opens the pull request on
+  its host; merging stays the owner's call there. The panes move down
+  while an answer is open; folded, the room fits what the band leaves of
+  the window.
+- **After an answer** given on the page the row turns yellow with what
+  happens next until it is taken on: "You answered 2 cards. Margo reads
+  your answers next." with **Margo is on it** while her turn reads them,
+  or GC's own approval words with **GC is on it** until each heist it
+  handed over has started (an approval starts no Margo turn: owner ruling
+  2026-12-19). The yellow row takes the focus the answer had.
+- **Nothing waiting** is one thin dashed line: "Nothing waits on you in
+  Pantry Pal".
+- **Counts.** The PLAN and BUILD tabs carry a coral count on both pages
+  (PLAN: what waits in plans; BUILD: its whole band), and each plan in
+  the picker says "· 2 for you" or "· nothing waits". None at zero, none
+  before the first snapshot. Answering on the page lowers them at once.
+  A screen reader hears a tab's count with its name, and a change of the
+  band's count once, from a polite status line.
+- **On a phone** (a glance) each row is one short line with a short
+  button ("Answer", "Review", "Open", "PR ↗"), 44 px tall. A decision
+  board opens in the deck, full screen, one option at a time; the build
+  plan opens at its chapter with Approve in view.
 
 ### The Blueprint in six chapters
 
@@ -118,13 +174,15 @@ how it is built), **Decisions** (what was decided, what Margo assumed,
 ideas for later) and **Build plan**. One chapter shows at a time, in a
 card that is the tab's `tabpanel`, named by its tab. The stop on screen
 is yellow and the road walked so far is green; a coral dot marks a stop
-that waits on the owner (a waiting card on one of How it works' steps
-dots that stop, any other waiting card Decisions, where its answer will
-stand; a plan conflict on one of its parts; a Challenge finding still to
-sort on one of its blocks, requirements, assumptions, ideas or heists),
-and a green dot on
-Build plan says it is ready to approve. Each tab reads its name, its
-place ("3 of 6") and, with a dot, "waits on you". Add a note sits beside
+with something the owner does there that FOR YOU does not list: a
+Challenge finding still to sort on one of its blocks (requirements,
+assumptions, ideas or heists), and on Build plan a heist that stopped or
+is held. What FOR YOU lists (cards, a decision board, a plan conflict,
+the build plan to approve, a repository GC could not create, a pull
+request to merge) dots no stop: it has its row and its button there
+(owner ruling 2026-12-19, option A, replacing the Chapters ruling's dots
+for cards and the build plan). Each tab reads its name, its place ("3 of
+6") and, with a dot, "waits on you". Add a note sits beside
 each block's title, and **⤢ Expand** in the chapter's head on How it
 works and Build plan. A chapter the version lacks says so in place of an
 empty card. A phase-1 Blueprint (one text) is not paged.
@@ -156,7 +214,8 @@ empty card. A phase-1 Blueprint (one text) is not paged.
   all that waits is the build's, each thing named with its way there
   ("Approve the build plan." with **Go to Approve**, "Merge Barcode
   scanning." with its pull request, "Live updates stopped." with **Look
-  at it**); other things with **See what waits**; or "Nothing waits on
+  at it**); other things with **See what waits**, which brings FOR YOU
+  into view with the focus on its first button; or "Nothing waits on
   you. Margo carries on with the plan as it is."), how the build plan
   stands ("Build plan · next up." and "It is ready for you to approve.",
   "A minion is building X." or, on a plan with no repository that GC
@@ -164,14 +223,14 @@ empty card. A phase-1 Blueprint (one text) is not paged.
   start.", with **See the build plan**), **‹ Back: Build plan** and **Start again from
   The idea**. Once every heist is merged, the all-merged Archive offer
   stands beside the build plan's state with its own **Archive plan**.
-- **Where it opens.** A plan opens on the first stop with a dot, else on
-  Build plan once it is approved, else on The idea. That is decided once
-  per plan shown, at its first read with a Blueprint (a plan begun from
-  nothing opens version 1 at the stop her cards wait on): a later read
-  leaves the owner where they are. A repository GC could not create dots
-  Build plan as waiting, so FOR YOU's **Open the build plan** lands there.
-  On a phone the first read picks the pane: the Blueprint, or Margo while
-  there is none.
+- **Where it opens.** A plan opens on Build plan once it is approved, else
+  on The idea. A dot no longer picks the chapter: what waits on the owner
+  is FOR YOU's, above the room, whatever chapter shows (owner ruling
+  2026-12-19, option A; this replaces the Chapters ruling's "a tab with a
+  dot first"). That is decided once per plan shown, at its first read with
+  a Blueprint (a plan begun from nothing opens version 1 on The idea): a
+  later read leaves the owner where they are. On a phone the first read
+  picks the pane: the Blueprint, or Margo while there is none.
 - **Links into a chapter** open its tab and flash the spot (a ring for
   1.6 s, a still ring under reduced motion): "R7" in Margo's message, a
   conflict card's "Where it applies", the place in an assumption's
@@ -181,11 +240,11 @@ empty card. A phase-1 Blueprint (one text) is not paged.
   while a plan's parts are drawn; moving to another plan stops the watch
   and puts out a lit spot with its timer.
 - **The focus through a read.** A read draws the requirement or decision
-  a link focused, the end card's rows and the Waiting on you rows again;
-  the focus stays with the twin of what had it (each carries a
-  `data-focus` key). When a read takes that row out, the focus goes to
-  the end card, or to the Waiting on you list's first control (its chip
-  once nothing is listed), never to the page. A focused control that a
+  a link focused and the end card's rows again; the focus stays with the
+  twin of what had it (each carries a `data-focus` key). FOR YOU's rows
+  are drawn again in place, so their buttons keep it. When a read takes
+  that row out, the focus goes to the end card, or to FOR YOU's first
+  button (its headline once nothing is listed), never to the page. A focused control that a
   read pushes out of the chapter card's sight (the card scrolls inside the
   window) is scrolled back into it, if it was in sight before the read.
 - **On a phone** (below 1100 px) one pane shows at a time, by a
@@ -197,10 +256,12 @@ empty card. A phase-1 Blueprint (one text) is not paged.
   keyboard comes up, the window is resized). Her replies that land while
   the Blueprint shows are counted on the Margo switch, as Gru's button
   counts his ("Margo, 2 new replies" to a screen reader), until Margo is
-  shown or the window is wide enough for both panes. Under the
-  header a slim coral line "Waiting on you · N" with **Answer the deck**
-  (none when nothing waits), six coins with "3 of 6 · Requirements" under
-  them, and a big Next with Back beside it.
+  shown or the window is wide enough for both panes. FOR YOU stands over
+  both views, one short line per thing with its one short button
+  ("Answer", "Review", "Open", "PR ↗"), 44 px tall; Margo's view keeps
+  what it leaves of the window, composer on screen. Under the Blueprint's
+  header, six coins with "3 of 6 · Requirements" under them, and a big
+  Next with Back beside it.
 - **Archive plan**, at the right of the header's second row before
   Challenge it, on every plan not archived: a quiet secondary button,
   never the page's main action. It opens a confirm in
@@ -232,8 +293,8 @@ empty card. A phase-1 Blueprint (one text) is not paged.
   offers: nothing archives a plan without the owner's press, and it is
   no FOR YOU row (coral is for questions only the owner can answer).
 
-**Answer the deck** puts the question deck over the page on a solid
-backdrop; nothing outside it, the top bar included, takes the focus until
+FOR YOU's **Answer the questions** (and the end card's **Answer the
+deck**) puts the question deck over the page on a solid backdrop; nothing outside it, the top bar included, takes the focus until
 it closes (Close, Done or Escape). What the owner typed and did not send
 is there again the next time the deck opens, with the lines left on its
 cards (an answer refused after the deck closed says it was not saved). A
@@ -1203,9 +1264,10 @@ merged" in green. Heists that wait for nothing stand side by side.
 
 "Where this stands" agrees with the cards: "ready for you" only when
 there is something to approve (`BuildSummary.approvable`), "1 of 5 merged"
-while the build goes, "all 5 merged" at the end; "Waiting on you" lists
-Approve, each pull request to merge and each heist that stopped or is
-held, each row leading to it. A build view that could not be read says so
+while the build goes, "all 5 merged" at the end. FOR YOU lists the build
+plan to approve and each pull request to merge, as BUILD does; a heist
+that stopped or is held dots Build plan, and the end card names it with
+**Look at it**. A build view that could not be read says so
 over the build plan, with Try again.
 
 Keyboard, screen reader, text at 200%, dark mode, forced colours and
@@ -1814,11 +1876,10 @@ once the limit resets.").
   moment, stamped with how it went and "sorted in another window", its
   buttons held; then the next one comes, held 600 ms more, so the first
   press after that never counts for a card the owner has not seen.
-- **Waiting on you** says "Challenge · 3 to sort", "One at a time, over
-  the Blueprint", and leads to the card. Its count is of what stands under
-  it: each card, the notes' row and the Challenge's row ("4 for you" over
-  three cards and the Challenge). It goes when all are sorted or
-  the plan is archived.
+- **The header's first row** says "Challenge · 3 to sort" (its title "One
+  at a time, over the Blueprint"), and leads to the card. The end card
+  counts it as one thing that waits, beside each card and the notes. It
+  goes when all are sorted or the plan is archived.
 - **In the tray**, a note from the Challenge leads with who found it
   ("The skeptic found: …") and keeps the reader's words: it has **Take
   back** but no **Change**. The owner adds a note of their own to say
@@ -3200,8 +3261,8 @@ started work too, for its follow-up — or moved by a dropped heist), or a
 dropped heist to cancel, with an agreed Blueprint and a managed repository
 (`canApprove`, `src/plans/build-rules.ts`). A stopped heist asks for no
 approval, a take-out is off by default and never ticked by "all", and the
-Blueprint's copy alone calls no one. FOR YOU, "Where this stands", "Waiting on you" and the page read
-this one answer; absent means no.
+Blueprint's copy alone calls no one. FOR YOU (on BUILD and on PLAN),
+"Where this stands" and the page read this one answer; absent means no.
 
 **A plan GC can't read.** One plan whose records GC can't read shows
 "GC can't tell how this build stands: ask Gru to look into it."

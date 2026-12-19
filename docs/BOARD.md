@@ -102,7 +102,10 @@ and — as the last-attached handler — terminates unclaimed upgrade paths
   full-width. The sticky **command bar** — the only sticky chrome above the
   board column at every width (the shortcut strip and band heads pin under
   it) — carries the logo badge and the title, the PLAN and BUILD tabs
-  (#693; a full-width row of their own below 720px), the RADAR and
+  (#693; a full-width row of their own below 720px; each with a coral
+  count of what waits on the owner there, FOR YOU's rows: PLAN those of
+  plans, BUILD all, none at zero, the same on both pages — owner ruling
+  2026-12-19, option A, [PLAN-ROOM.md](./PLAN-ROOM.md#for-you-on-plan)), the RADAR and
   ROUND pills (only where row 1 has room for them whole: ROUND steps aside
   first, then RADAR, except that a lost board socket always shows RADAR),
   the **health pill** (on row 1 where it reads in full there, on one line
