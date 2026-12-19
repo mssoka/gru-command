@@ -531,10 +531,12 @@ check: GC takes her writes only during the turn of the plan they name.
 - **A turn cut off by a service restart leaves no line.** The message or
   answers are still owed: the conversation says how many are (`owed`,
   `owedAnswers`), with the turn `idle`, and a page offers the retry from
-  that. One exception: a turn cut off while owner answers that carry a
-  wake claim were unread starts again on boot, once (its read still says
-  it runs; a turn that ends, well or not, says it does not), so a restart
-  loses no answer's wake. The boot ends the read of every other cut turn,
+  that. One exception: a turn cut off while owner answers whose wake
+  claims it spent as it began were unread starts again on boot, once (its
+  read still says it runs; a turn that ends, well or not, says it does
+  not), so a restart loses no answer's wake. An answer given after the cut
+  turn began still holds its claim, and wakes as an answer does, with its
+  quiet window while cards wait. The boot ends the read of every other cut turn,
   so a read says it runs only while a turn of hers is on, and an answer
   given later wakes as an answer does. A turn cut off by supervision restarting her session (when it hangs)
   is a failed turn: it says "Margo stopped before she finished (…)", and what

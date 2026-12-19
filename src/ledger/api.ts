@@ -15164,9 +15164,9 @@ export class LedgerApi {
   }
 
   /** Whether this plan's last planner turn was cut off by GC's stop (its
-   * read still says it runs) while owner answers that carry a wake claim
-   * are unread: the turn those answers woke never finished, so a boot
-   * starts it again. A turn cut off owing only messages, or answers from
+   * read still says it runs) while owner answers whose wake claims it spent
+   * as it began are unread: the turn those answers woke never finished, so
+   * a boot starts it again. A turn cut off owing only messages, or answers from
    * before wake claims existed, waits for the owner as before. */
   plannerTurnCutWithAnswers(id: string): boolean {
     const plan = this.requirePlan(id);
@@ -15174,8 +15174,15 @@ export class LedgerApi {
     if (selectPlannerReads(this.db, id).read?.running !== true) return false;
     const unread = this.plannerUnreadOwnerAnswers(id);
     if (unread.length === 0) return false;
+    // Only claims the cut turn spent as it began: a claim still pending was
+    // answered after it began, and wakes as an answer does.
     const claimed = selectPlanAnswerWakeIdentities(this.db, id);
-    return unread.some((question) => question.answeredAt !== null && claimed.has(`${question.key}\u0000${question.answeredAt}`));
+    const pending = new Set(selectPendingPlanAnswerWakeClaims(this.db, id).map((claim) => `${claim.key}\u0000${claim.answeredAt}`));
+    return unread.some((question) => {
+      if (question.answeredAt === null) return false;
+      const identity = `${question.key}\u0000${question.answeredAt}`;
+      return claimed.has(identity) && !pending.has(identity);
+    });
   }
 
   /** Planning plans whose newest planner turn still says it runs. Outside

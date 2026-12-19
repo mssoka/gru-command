@@ -1608,6 +1608,33 @@ describe('the planner wakes on owner answers', () => {
     expect(again.session.prompts).toHaveLength(1);
   });
 
+  it('lets an answer given during a turn a stop cut off wait out its quiet window on boot, while a card still waits', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const f = fixture();
+    const id = f.start();
+    f.ledger.askPlanQuestions(id, [openCard('one'), openCard('two')]);
+    const gate = deferred<PromptTurnVerdict>();
+    f.session().script = () => gate.promise;
+    f.planner.say(id, { text: 'A long turn.' });
+    await tick();
+    expect(f.planner.turnOf(id).state).toBe('thinking');
+    // Answered after her turn began: its claim is not spent, and 'two' waits.
+    choose(f, id, 'one', 1);
+    f.planner.dispose(); // GC stops mid-turn
+    gate.resolve(OK);
+    await tick();
+    expect(f.ledger.planAnswerWakeClaims(id)).toHaveLength(1);
+    const booted = bootPlanner(f);
+    booted.planner.wakePendingTurns();
+    await booted.planner.idle();
+    expect([booted.session.prompts.length, booted.planner.turnOf(id).answersWakeAt !== undefined]).toEqual([0, true]);
+    expect(f.ledger.plansWithRunningPlannerRead()).toEqual([]);
+    await vi.advanceTimersByTimeAsync(PLANNER_ANSWER_QUIET_MS);
+    await booted.planner.idle();
+    expect(booted.session.prompts).toHaveLength(1);
+    expect(booted.session.prompts[0]).toContain('- one — What about one?:');
+  });
+
   it('clears the armed quiet window when a turn begins that reads the answers it waited for', async () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
     const f = fixture();
