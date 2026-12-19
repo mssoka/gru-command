@@ -2031,7 +2031,7 @@ export class PlanRoomView {
     let failed: { readonly error: unknown } | null = null;
     const parts = [
       () => this.renderPicker(), () => this.renderPlan(), () => this.renderMessages(), () => this.renderTurn(),
-      () => this.renderBlueprint(), () => this.renderWaiting(), () => this.renderArchive(), () => this.pictures.refreshAll(),
+      () => this.renderBlueprint(), () => this.challenge.holdPlace(() => this.renderWaiting()), () => this.renderArchive(), () => this.pictures.refreshAll(),
     ];
     for (const part of parts) {
       try {

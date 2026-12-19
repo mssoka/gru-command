@@ -193,6 +193,20 @@ export class ChallengePanel {
     this.place = { root, pointer: new PointerPlace(root) };
   }
 
+  /** Runs `change`, a part of the pane drawn after the stage (the
+   * Blueprint's first row, which a first finding brings back under 1100px),
+   * with what the pointer or finger is on kept where it was, as a draw of
+   * the stage keeps it. */
+  holdPlace(change: () => void): void {
+    const place = this.disposed ? null : this.place;
+    const anchor = place === null ? null : anchorIn(place.root, place.pointer.point);
+    try {
+      change();
+    } finally {
+      if (place !== null) keepAnchor(place.root, anchor);
+    }
+  }
+
   /** The plan was read again (or another plan is shown). */
   update(view: ChallengeView | null): void {
     if (view?.plan.id !== this.view?.plan.id) this.reset();

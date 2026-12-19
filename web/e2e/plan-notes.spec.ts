@@ -233,7 +233,8 @@ test('notes by keyboard and by selected words go to the tray with no turn, go to
   await expect(page.locator('#plan-doc-title')).toHaveText('Blueprint · version 2');
   await expect(tray.locator('.plan-note .pp-chip')).toHaveText(['To send', 'Done']);
   await expect(tray.locator('.plan-notes__count')).toHaveText('1 note to send');
-  await expect(waiting).toHaveText('1 note to sendIn Your notes, under each chapter');
+  await expect(waiting).toHaveText('1 note to send');
+  await expect(waiting).toHaveAttribute('title', 'In Your notes, under each chapter');
 });
 
 test('a note being written waits as a draft for another, follows Margo\'s new version, and every write in the tray leaves the focus on the note or the tray\'s title', async ({ page }, testInfo) => {

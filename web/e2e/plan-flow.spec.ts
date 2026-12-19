@@ -40,6 +40,9 @@ async function planWithFlow(page: Page): Promise<void> {
   await expect(forYouRow(page, 'questions')).toContainText('Margo has 2 questions');
   await expect(page.locator('#plan-turn')).toHaveText('ready');
   await blueprintPane(page);
+  // A plan opens on The idea (owner ruling 2026-12-19, option A): the
+  // diagram is in How it works.
+  await page.locator('#plan-tab-flow').click();
   await expect(page.locator('#plan-flow')).toBeVisible();
 }
 
