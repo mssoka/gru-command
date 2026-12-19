@@ -1006,7 +1006,8 @@ gets the minion set. Its final report is collected on both.
   still working, or ended with a result the minion never read itself and
   no wake carried (the ledger's `childResultsOwed`, the one rule the
   waker and every turn end read). This holds for the briefing turn, a
-  fix directive's turn and a wake's turn. GC records no delivery, so no
+  fix directive's turn, a wake's turn and a re-brief's turn (the fresh
+  minion's children). GC records no delivery, so no
   report reaches Gru and no review starts (the branch-idle guard keeps
   an undelivered lane busy), and the job stays `working`. Silas's
   stalled-lane check treats a job with a running child as owned, not
@@ -1018,8 +1019,8 @@ gets the minion set. Its final report is collected on both.
   pull request (the job moved to `in-review`, or for a directive a
   `job.pr` record after its admission) is the delivery, as before; so is
   a current inspection directive (its delivery discharges a named debt).
-- **A directive that waits.** A fix or wake request whose turn ends as a
-  wait passes every check its delivery would (the exact native
+- **A directive that waits.** A fix, wake or re-brief request whose turn
+  ends as a wait passes every check its delivery would (the exact native
   completion, the producer's cessation, the authority and admission
   fences), except that the children it waits for (their sessions and
   records) do not fence it. It then settles with no delivery
@@ -1029,7 +1030,14 @@ gets the minion set. Its final report is collected on both.
   candidate decision, report or gate debt is written for it; those come
   with the delivery that follows the wake. An awaiting phase handoff
   closes as it does for a waiting briefing turn, and the request's
-  recovery debt settles on the wait. The decision is read from the ledger
+  recovery debt settles on the wait. A re-brief still records its
+  `silas.rebrief` event, and its `silas.rebrief-settled` event (null
+  `delivery_seq`, the children named) moves the watermark a review that
+  started before it reads, as a delivery does. A legacy re-brief (its
+  `pending_rebriefs` markers, which no current request writes) and a
+  request from before request kinds were recorded never wait, so no
+  marker or table changes and no migration runs; an old ledger opens and
+  replays as before. The decision is read from the ledger
   alone (the minion's children and its own seen marks), and the write
   re-reads it, so a restart that reconciles a completed turn reaches the
   same answer; once settled there is nothing to reconcile, and the waker

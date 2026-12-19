@@ -647,10 +647,6 @@ export function settleNativeDirective(deps: DirectiveProgressDeps, identity: Dir
   flipJobToWorking(deps.ledger, identity.jobId);
   noteBound();
   check(deps, identity, true);
-  if (childWait.wait) {
-    deps.ledger.recordDirectiveWait(row.requestId);
-    return true;
-  }
   const phase = deps.ledger.findPhaseHandoffByRequest({ jobId: row.jobId, requestId: row.requestId });
   if (row.requestKind === 'rebrief' && deps.ledger.latestJobEventByRequestId(row.jobId, 'silas.rebrief', row.requestId) === null) {
     deps.ledger.appendCustomEventIfCurrentDirective({ kind: 'silas.rebrief', jobId: row.jobId, payload: {
@@ -660,6 +656,11 @@ export function settleNativeDirective(deps: DirectiveProgressDeps, identity: Dir
       ...(row.sourceContext?.sourceRoundId === undefined ? {} : { source_round_id: row.sourceContext.sourceRoundId }),
       ...(row.sourceContext?.source === undefined ? {} : { source: row.sourceContext.source }),
     } }, identity);
+  }
+  // The re-brief was given either way; a turn that waits settles here.
+  if (childWait.wait) {
+    deps.ledger.recordDirectiveWait(row.requestId);
+    return true;
   }
   const delivery = recordFollowUpDelivery({ ledger: {
     appendCustomEvent: (fields) => deps.ledger.appendCustomEventIfCurrentDirective({ kind: fields.kind, jobId: identity.jobId, payload: fields.payload }, identity),

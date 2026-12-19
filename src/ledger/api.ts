@@ -6267,8 +6267,9 @@ export class LedgerApi {
   }
 
   /** Issue #161 later turns: what this admitted directive turn, which has
-   * ended, does about its minion's child workers. Only a fix or wake
-   * request with its exact native admission waits; a turn during which
+   * ended, does about its minion's child workers. Only a fix, wake or
+   * re-brief request with its exact native admission waits (a re-brief's
+   * minion is the fresh one its native binding names); a turn during which
    * the job's pull request was registered, a current inspection (its
    * delivery discharges a named debt) and a job that is not in a working
    * status deliver as before. */
@@ -6276,7 +6277,7 @@ export class LedgerApi {
     const row = this.getDirective(requestId);
     if (row === null) throw new RecordNotFound(`directive request "${requestId}" not found`);
     const deliver = (reason: string): TurnChildWait => ({ wait: false, reason, children: [] });
-    if (row.requestKind !== 'directive') return deliver('only a fix or wake request waits for child workers');
+    if (row.requestKind === null) return deliver('a request from before request kinds were recorded never waits for child workers');
     if (row.nativeBinding === null || row.admissionSeq === null) return deliver('the request has no exact native admission');
     const job = this.getJob(row.jobId);
     if (job === null) throw new RecordNotFound(`job "${row.jobId}" not found`);
@@ -12325,7 +12326,7 @@ export class LedgerApi {
     });
   }
 
-  /** Issue #161 later turns: settle an admitted fix or wake request whose
+  /** Issue #161 later turns: settle an admitted fix, wake or re-brief request whose
    * turn ended while child workers it waits for are owed: no delivery is
    * recorded, so no report goes to Gru and no review starts; the waker
    * wakes the minion with their results and that turn settles in turn.
@@ -12346,6 +12347,10 @@ export class LedgerApi {
       const phase = this.findPhaseHandoffByRequest({ jobId: row.jobId, requestId });
       if (phase !== null && phase.state === 'awaiting') this.closePhaseHandoff({ phaseId: phase.phaseId, reason: `waits for its child workers: ${decision.children.join(', ')}` });
       this.settleDirectiveRecoveryDebt(requestId, settled.seq, 'silas.directive-settled');
+      // A re-brief's settlement is the watermark a review that started before
+      // it reads (the old diff cannot pass); a wait moves it as a delivery does.
+      if (row.requestKind === 'rebrief') this.appendEvent({ kind: 'silas.rebrief-settled', jobId: row.jobId,
+        payload: { request_id: requestId, delivery_seq: null, awaits_children: [...decision.children] } });
       return this.getDirective(requestId) as DirectiveRequestRecord;
     });
   }

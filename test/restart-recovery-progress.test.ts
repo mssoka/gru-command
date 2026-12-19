@@ -4703,8 +4703,9 @@ async function directiveTurnCommissioning(f: Awaited<ReturnType<typeof fixture>>
   f.native.autoFinish = false;
   const turn = executeAcceptedDirective(deps, requestId);
   await vi.waitFor(() => expect(deps.ledger.getDirective(requestId)?.state).toBe('admitted'));
+  const parent = deps.ledger.getDirective(requestId)?.nativeBinding?.agentId ?? FIXTURE_MINION;
   for (const id of childIds) {
-    deps.ledger.admitChildWorker({ id, parentAgentId: FIXTURE_MINION, jobId: 'approved-job', purpose: 'read the lane', authority: 'read-only', task: 'Read src/.', idempotencyKey: `k-${id}` });
+    deps.ledger.admitChildWorker({ id, parentAgentId: parent, jobId: 'approved-job', purpose: 'read the lane', authority: 'read-only', task: 'Read src/.', idempotencyKey: `k-${id}` });
   }
   during?.();
   f.native.autoFinish = true;
@@ -4855,6 +4856,69 @@ it('waits in a row are bounded: after CHILD_WAITS_BEFORE_DELIVERY waits with no 
     await waker.sweep();
     expect(f.native.prompts).toHaveLength(CHILD_WAITS_BEFORE_DELIVERY + 1);
   } finally { waker.dispose(); }
+});
+
+it('a re-brief turn that ends while a child it commissioned still works is a wait: the re-brief is recorded and settled with no delivery, and the fresh minion is woken with the result (#161 later turns)', async () => {
+  const f = await fixture('rebrief');
+  const waker = createChildResultWaker({ ledger: f.ledger, bus: f.bus, batchMs: 0, sweepMs: 0, rollUnderWay: () => false,
+    run: ({ requestId }) => executeAcceptedDirective(f.deps, requestId) });
+  try {
+    await directiveTurnCommissioning(f, f.intent.requestId, ['child-1']);
+    const row = f.ledger.getDirective(f.intent.requestId)!;
+    expect(row).toMatchObject({ state: 'settled', deliverySeq: null });
+    const minion = row.nativeBinding!.agentId;
+    expect(f.ledger.latestJobEvent('approved-job', 'silas.rebrief')?.payload).toMatchObject({ request_id: f.intent.requestId, minion_id: minion });
+    expect(f.ledger.latestJobEvent('approved-job', 'silas.rebrief-settled')?.payload).toEqual({ request_id: f.intent.requestId, delivery_seq: null, awaits_children: ['child-1'] });
+    expect(f.ledger.latestJobEvent('approved-job', 'job.delivered')).toBeNull();
+    endChild(f.ledger, 'child-1');
+    await waker.idle();
+    const wake = f.ledger.getDirective(`child-results:${minion}:1`)!;
+    expect(wake.state).toBe('settled');
+    expect(f.native.prompts.at(-1)).toContain('child-1 reads clean');
+    expect(f.ledger.latestJobEvent('approved-job', 'job.delivered')?.seq).toBe(wake.deliverySeq);
+  } finally { waker.dispose(); }
+});
+
+it('an old ledger opens and replays unchanged: a settled directive and legacy re-brief markers written before this build; no migration runs (#161 later turns)', async () => {
+  const f = await fixture();
+  // What a ledger from before this build holds: a directive settled with its
+  // delivery (the delivery path this build leaves as it was) and a legacy
+  // re-brief's markers (pending_rebriefs, which no current request writes).
+  await executeAcceptedDirective(f.deps, f.intent.requestId);
+  expect(f.ledger.getDirective(f.intent.requestId)).toMatchObject({ state: 'settled', deliverySeq: expect.any(Number) });
+  f.ledger.addJob({ id: 'legacy-job', repo: 'fixture', title: 'legacy', briefing: 'legacy contract' });
+  f.ledger.setJobStatus('legacy-job', 'working');
+  f.ledger.beginPendingRebrief({ jobId: 'legacy-job', note: 'old re-brief', briefing: 'old contract' });
+  const read = (db: LedgerDb) => ({
+    schema: db.handle.prepare('SELECT type, name, sql FROM sqlite_master ORDER BY type, name').all(),
+    directives: db.handle.prepare('SELECT * FROM pending_directives ORDER BY request_id').all(),
+    markers: db.handle.prepare('SELECT * FROM pending_rebriefs ORDER BY id').all(),
+    events: db.handle.prepare('SELECT seq, kind, job_id, payload FROM events ORDER BY seq').all() as { seq: number; kind: string }[],
+  });
+  const before = read(f.db);
+  expect(before.markers).toHaveLength(2);
+  const copy = mkdtempSync(join(tmpdir(), 'gru-old-ledger-'));
+  mkdirSync(join(copy, 'ledger'));
+  f.db.handle.prepare('VACUUM INTO ?').run(join(copy, 'ledger', 'ledger.db'));
+  const db = new LedgerDb(copy);
+  cleanups.push(() => { db.close(); rmSync(copy, { recursive: true, force: true }); });
+  // Opening it migrates nothing: this build adds no table, column or check.
+  expect(read(db)).toEqual(before);
+  const bus = new EventBus({});
+  const ledger = new LedgerApi(db.handle, { bus });
+  const deps = { ...f.deps, ledger, notifications: new NotificationCenter({ ledger, bus }) };
+  const service = new DirectiveProgressService(deps);
+  try { service.reconsider(); await service.settled(); } finally { await service.dispose(); }
+  expect(settleNativeDirective(deps, f.identity)).toBe(true);
+  await reconcilePendingRebriefs(deps);
+  expect(ledger.childWaitsSinceDelivery('approved-job')).toBe(0);
+  const after = read(db);
+  expect(after.schema).toEqual(before.schema);
+  expect(after.directives).toEqual(before.directives);
+  expect(after.markers).toEqual(before.markers);
+  expect(after.events.slice(0, before.events.length)).toEqual(before.events);
+  expect(after.events.slice(before.events.length).map((event) => event.kind).filter((kind) =>
+    ['job.delivered', 'silas.directive-settled', 'silas.rebrief', 'silas.rebrief-settled', 'child.parent-wake'].includes(kind))).toEqual([]);
 });
 
 it('a native directive binding records the tool set its session was spawned with', async () => {
