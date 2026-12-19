@@ -379,6 +379,7 @@ describe('plans: the question deck', () => {
     expect(answers()).toEqual([{
       planId: id, key: 'data', cardRevision: 1, answer: { kind: 'option', optionId: 'shared-account' }, note: 'only if it stays cheap\nand simple', by: 'owner',
       says: 'A shared account', changed: false,
+      wakeClaim: { planId: id, key: 'data', answeredAt: at(3) },
     }]);
     expect(ledger.answerPlanQuestion(id, 'data', body, 'owner', at(4))).toEqual(answered);
     expect(answers()).toHaveLength(1);
@@ -388,6 +389,29 @@ describe('plans: the question deck', () => {
     const changed = ledger.answerPlanQuestion(id, 'data', { answer: { kind: 'option', optionId: 'on-phone' }, cardRevision: 1 });
     expect(changed).toMatchObject({ answer: { kind: 'option', optionId: 'on-phone' }, note: null });
     expect(answers()[2]).toMatchObject({ says: 'On each phone', changed: true, note: null });
+  });
+
+  it('writes an owner-answer wake claim once, never for her own settle or a conflict left as it is, and consumes it once', () => {
+    const { ledger, events, start } = fixture();
+    const id = start();
+    ledger.askPlanQuestions(id, [optionsCard('data'), keepCard('web')]);
+    ledger.addPlanOwnerMessage(id, { text: 'Keep it on the phones.' });
+    ledger.answerPlanQuestion(id, 'data', { answer: { kind: 'option', optionId: 'on-phone' }, note: 'Keep it on the phones.', cardRevision: 1 }, 'planner');
+    expect(ledger.planAnswerWakeClaims(id)).toEqual([]);
+    expect(ledger.plannerUnreadOwnerAnswers(id)).toEqual([]);
+    ledger.answerPlanQuestion(id, 'web', { answer: { kind: 'keep' }, cardRevision: 1 }, 'owner', at(2));
+    expect(ledger.planAnswerWakeClaims(id)).toEqual([{ planId: id, key: 'web', answeredAt: at(2) }]);
+    expect(ledger.plannerUnreadOwnerAnswers(id).map((question) => question.key)).toEqual(['web']);
+    // The same answer again records nothing new; a changed answer is a new claim.
+    ledger.answerPlanQuestion(id, 'web', { answer: { kind: 'keep' }, cardRevision: 1 }, 'owner', at(3));
+    expect(ledger.planAnswerWakeClaims(id)).toHaveLength(1);
+    expect(ledger.claimPlanAnswerWakes(id)).toEqual([{ planId: id, key: 'web', answeredAt: at(2) }]);
+    expect(ledger.planAnswerWakeClaims(id)).toEqual([]);
+    expect(ledger.claimPlanAnswerWakes(id)).toEqual([]);
+    const claims = events.filter((event) => event.kind === 'plan.answer-wake.claimed');
+    expect(claims.map((event) => event.payload)).toEqual([{ planId: id, key: 'web', answeredAt: at(2) }]);
+    ledger.answerPlanQuestion(id, 'web', { answer: { kind: 'change', text: 'A web page.' }, cardRevision: 1 }, 'owner', at(4));
+    expect(ledger.planAnswerWakeClaims(id)).toEqual([{ planId: id, key: 'web', answeredAt: at(4) }]);
   });
 
   it('never asks an answered question twice: the refusal carries the stored answer', () => {

@@ -110,8 +110,8 @@ test('Margo asks: one FOR YOU row for the plan and its stage in PLANS; Open the 
   await expect(strip.locator('[aria-current="step"]')).toHaveText('Shapedrafting');
   await expect(strip.locator('[data-step="decide"]')).toHaveText('Decidenone waiting');
 
-  // Answers start no turn, and the row goes: on the next push in the open
-  // BUILD tab, and on a fresh load.
+  // Answers start one coalesced turn and the row goes: on the next push in
+  // the open BUILD tab, and on a fresh load.
   await control(page, '/__pulse');
   await expect(roomRow).toHaveCount(0);
   await expect(room.locator('#board-plans .board-plan')).toHaveAttribute('data-stage', 'shape');
