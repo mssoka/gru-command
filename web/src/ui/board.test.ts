@@ -6999,6 +6999,8 @@ describe('game test checklist board renderer (#746)', () => {
     const band = (): HTMLElement => document.querySelector<HTMLElement>('#board-owner .board-checklist')!;
     const done = band().querySelector<HTMLButtonElement>('.board-checklist__done')!;
     expect(done.textContent).toBe('Done');
+    // Until there is something to say, the waiver form's status is the row's only one.
+    expect(band().querySelectorAll('.board-checklist__owner [role="status"]')).toHaveLength(1);
     expect(done.getAttribute('aria-label')).toBe('Mark owner check done for this commit: Play the build');
     done.click();
     done.click();
@@ -7025,8 +7027,8 @@ describe('game test checklist board renderer (#746)', () => {
     band().querySelector<HTMLButtonElement>('.board-checklist__done')!.click();
     await Promise.resolve();
     await Promise.resolve();
+    expect(band().querySelectorAll('.board-checklist__owner [role="status"]')).toHaveLength(2);
     const message = band().querySelector<HTMLElement>('.board-checklist__done-message')!;
-    expect(message.hidden).toBe(false);
     expect(message.textContent).toBe('Not recorded — the checklist is still the planned one.');
     expect(band().querySelector<HTMLButtonElement>('.board-checklist__done')!.disabled).toBe(false);
   });

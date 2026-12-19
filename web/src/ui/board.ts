@@ -2176,18 +2176,22 @@ export class BoardView {
         done.dataset.focusKey = `checklist-done:${options.jobId}:${item.id}`;
         done.dataset.ownerFocusKey = `checklist-done:${options.jobId}:${item.id}`;
         done.setAttribute('aria-label', `Mark owner check done for this commit: ${item.label}`);
+        // The tick's own status line joins the row only once there is
+        // something to say, so the waiver form's status stays the row's one.
         const doneMessage = el('span', 'lbl board-checklist__done-message', current.doneMessage ?? '');
         doneMessage.setAttribute('role', 'status');
         doneMessage.setAttribute('aria-live', 'polite');
-        doneMessage.hidden = (current.doneMessage ?? '') === '';
+        const sayDone = (text: string): void => {
+          doneMessage.textContent = text;
+          if (!doneMessage.isConnected) row.append(doneMessage);
+        };
         done.addEventListener('click', () => {
           if (current.busy) return;
           current.busy = true;
           current.doneMessage = 'Recording…';
           done.disabled = true;
           done.textContent = 'Recording…';
-          doneMessage.textContent = current.doneMessage;
-          doneMessage.hidden = false;
+          sayDone(current.doneMessage);
           void client.tickTestChecklist(options.jobId, item.id).then(
             () => {
               current.busy = false;
@@ -2211,8 +2215,7 @@ export class BoardView {
               if (this.checklistWaiverStates.get(key) === current) {
                 done.disabled = false;
                 done.textContent = 'Done';
-                doneMessage.textContent = current.doneMessage;
-                doneMessage.hidden = false;
+                sayDone(current.doneMessage);
               }
             },
           );
@@ -2303,7 +2306,8 @@ export class BoardView {
           );
         });
         form.append(input, confirm, message);
-        row.append(done, button, form, doneMessage);
+        row.append(done, button, form);
+        if ((current.doneMessage ?? '') !== '') row.append(doneMessage);
       }
       owner.append(row);
     }
