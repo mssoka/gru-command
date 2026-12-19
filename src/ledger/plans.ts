@@ -276,6 +276,10 @@ export interface PlanRecord {
   readonly blueprintRevision: number;
   readonly createdAt: string;
   readonly updatedAt: string;
+  /** The owner's "This is a game" switch, set when a plan that has no
+   * repository yet is started (absent: not set). A plan for an existing
+   * repository takes its mode from `[game_dev] repos` instead. */
+  readonly game?: true;
 }
 
 /**
@@ -814,23 +818,28 @@ export function newPlanId(): string {
 export interface PlanCreateInput {
   readonly name: string;
   readonly repo: string | null;
+  readonly game: boolean;
 }
 
 /** Strict parse of a new plan. `isManagedRepo` is the instance's own list:
  * a plan can only be tied to a repository GC already manages. */
 export function parsePlanCreate(value: unknown, isManagedRepo: (name: string) => boolean): PlanCreateInput {
   const raw = record(value, 'plan');
-  onlyKeys(raw, ['name', 'repo'], 'plan');
+  onlyKeys(raw, ['name', 'repo', 'game'], 'plan');
   const name = plainText(raw['name'], 'plan name', PLAN_NAME_MAX_CHARS);
   // As a heist's display name: a name of only zero-width, format or
   // combining characters would show the owner nothing.
   if (!hasVisibleCharacters(name)) refuse('plan name must carry a visible character; give the plan a name the owner can read');
+  const gameValue = raw['game'];
+  if (gameValue !== undefined && typeof gameValue !== 'boolean') refuse('plan game must be true or false');
+  const game = gameValue === true;
   const repo = raw['repo'];
-  if (repo === undefined || repo === null) return { name, repo: null };
+  if (repo === undefined || repo === null) return { name, repo: null, game };
   if (typeof repo !== 'string' || !isManagedRepo(repo)) {
     refuse(`plan repo ${JSON.stringify(repo)} is not one of this instance's managed repositories; leave it out for a project that has no repository yet`);
   }
-  return { name, repo };
+  if (game) refuse('plan game is only for a plan with no repository yet; a repository is a game repository when it is in [game_dev] repos in config.toml');
+  return { name, repo, game: false };
 }
 
 function parseCardOptions(value: unknown, what: string): readonly PlanCardOption[] {
@@ -1454,6 +1463,7 @@ function planFromRow(row: Row): PlanRecord {
     blueprintRevision: Number(row['blueprint_revision']),
     createdAt: text(row['created_at'], 'plans.created_at'),
     updatedAt: text(row['updated_at'], 'plans.updated_at'),
+    ...(Number(row['game']) === 1 ? { game: true as const } : {}),
   };
 }
 
@@ -1567,8 +1577,8 @@ export function selectPlanSummaries(db: DatabaseSync, scope: 'all' | 'in-plannin
 }
 
 export function insertPlan(db: DatabaseSync, plan: PlanRecord): void {
-  db.prepare(`INSERT INTO plans (id, name, repo, status, blueprint_revision, created_at, updated_at)
-    VALUES (?, ?, ?, ?, ?, ?, ?)`).run(plan.id, plan.name, plan.repo, plan.status, plan.blueprintRevision, plan.createdAt, plan.updatedAt);
+  db.prepare(`INSERT INTO plans (id, name, repo, status, blueprint_revision, created_at, updated_at, game)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?)`).run(plan.id, plan.name, plan.repo, plan.status, plan.blueprintRevision, plan.createdAt, plan.updatedAt, plan.game === true ? 1 : 0);
 }
 
 export function touchPlan(db: DatabaseSync, id: string, now: string): void {

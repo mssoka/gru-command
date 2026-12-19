@@ -15007,11 +15007,21 @@ export class LedgerApi {
   createPlan(value: unknown, isManagedRepo: (name: string) => boolean, now = nowIso()): PlanRecord {
     const input = parsePlanCreate(value, isManagedRepo);
     return this.transaction(() => {
-      const plan: PlanRecord = { id: newPlanId(), name: input.name, repo: input.repo, status: 'planning', blueprintRevision: 0, createdAt: now, updatedAt: now };
+      const plan: PlanRecord = {
+        id: newPlanId(), name: input.name, repo: input.repo, status: 'planning', blueprintRevision: 0, createdAt: now, updatedAt: now,
+        ...(input.game ? { game: true as const } : {}),
+      };
       insertPlan(this.db, plan);
-      this.appendEvent({ kind: 'plan.created', payload: { planId: plan.id, name: plan.name, repo: plan.repo } });
+      this.appendEvent({ kind: 'plan.created', payload: { planId: plan.id, name: plan.name, repo: plan.repo, ...(input.game ? { game: true } : {}) } });
       return plan;
     });
+  }
+
+  /** The repositories GC created for plans the owner marked a game, in
+   * name order: game repositories until `[game_dev] repos` lists them. */
+  gamePlanRepos(): readonly string[] {
+    return (this.db.prepare('SELECT DISTINCT repo FROM plans WHERE game = 1 AND repo IS NOT NULL ORDER BY repo').all() as Row[])
+      .map((row) => str(row['repo']));
   }
 
   /** Every plan, newest change first. */

@@ -1,7 +1,7 @@
 import { execFileSync } from 'node:child_process';
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { delimiter, dirname, join } from 'node:path';
+import { basename, delimiter, dirname, join } from 'node:path';
 import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -55,15 +55,15 @@ function ledgerFixture(): LedgerApi {
 }
 
 /** Pantry Pal with its cards answered and `document` written. */
-function plan(ledger: LedgerApi, document: Record<string, unknown>, repo: string | null = null): string {
-  const created = ledger.createPlan({ name: 'Pantry Pal', ...(repo === null ? {} : { repo }) }, (name) => name === 'pantry');
+function plan(ledger: LedgerApi, document: Record<string, unknown>, repo: string | null = null, game = false): string {
+  const created = ledger.createPlan({ name: 'Pantry Pal', ...(repo === null ? {} : { repo }), ...(game ? { game } : {}) }, (name) => name === 'pantry');
   ledger.askPlanQuestions(created.id, [
     { key: 'data-storage', kind: 'open', question: 'Where should the list live?', context: 'One line is enough.' },
     { key: 'sign-in', kind: 'open', question: 'How should you sign in?', context: 'One line is enough.' },
   ]);
   ledger.answerPlanQuestion(created.id, 'data-storage', { answer: { kind: 'text', text: 'On a small server we rent' }, cardRevision: 1 });
   ledger.answerPlanQuestion(created.id, 'sign-in', { answer: { kind: 'text', text: 'An emailed link, no password' }, cardRevision: 1 });
-  ledger.recordPlanBlueprint(created.id, { document });
+  ledger.recordPlanBlueprint(created.id, { document }, undefined, { gameDev: game });
   return created.id;
 }
 
@@ -800,7 +800,7 @@ describe('what GC makes on the host and on disk is its own', () => {
 
 const TOKEN = 'new-repo-test-token';
 
-async function approvalFixture(document: Record<string, unknown> = pantryPalNewRepoDocument(), hosts?: Record<string, FakeSite>) {
+async function approvalFixture(document: Record<string, unknown> = pantryPalNewRepoDocument(), hosts?: Record<string, FakeSite>, game: { readonly listed: boolean } | null = null) {
   const registry = new ManagedRepoRegistry([]);
   const box = sandbox(hosts, {}, registry);
   const dataDir = join(box.root, 'data');
@@ -811,14 +811,28 @@ async function approvalFixture(document: Record<string, unknown> = pantryPalNewR
     dataDir, workspaceRoot: box.workspace, uploadsDir: join(dataDir, 'uploads'),
     managedRepos: createLiveManagedRepoIntakeResolver(box.workspace, registry),
     plans: (planId, revision) => planBuildCapture(ledger.planBuildSource(planId, revision)),
+    ...(game === null ? {} : { isGameRepo: (repoPath: string) => game.listed || ledger.gamePlanRepos().includes(basename(repoPath)) }),
   });
   const approval = new IntakeApprovalService({ intake, ledger, pipeline });
   /** Called at each step, after the hand-off recorded it. */
   const atStep: { run: (step: NewRepoStep) => void | Promise<void> } = { run: () => {} };
   const steps: (string | null)[] = [];
   let build: BuildHandoff | null = null;
-  const planId = plan(ledger, document);
+  const planId = plan(ledger, document, null, game !== null);
   build = createBuildHandoff({
+    // As GC wires it: a game repository is in config, or GC created it for
+    // a plan the owner marked a game.
+    ...(game === null ? {} : {
+      gameDev: {
+        isGameRepo: (repo: string | null) => repo !== null && (game.listed || ledger.gamePlanRepos().includes(repo)),
+        listedInConfig: () => game.listed,
+        profileChoices: [
+          { profile: 'designer', runtime: 'claude-code' as const, model: 'fable', thinkingLevel: 'default' },
+          { profile: 'engineer', runtime: 'claude-code' as const, model: 'opus', thinkingLevel: 'default' },
+          { profile: 'quick', runtime: 'claude-code' as const, model: 'sonnet', thinkingLevel: 'default' },
+        ],
+      },
+    }),
     ledger, intake, approval, pipeline,
     repoPath: (name) => managedRepoPathByName(box.workspace, registry.names(), name),
     busy: () => null,
@@ -890,6 +904,24 @@ async function handoffRefusal(run: Promise<unknown>): Promise<BuildHandoffError>
 }
 
 describe('the owner\'s approval creates the repository, then hands the heists over', () => {
+  it('for a plan marked a game: its heists go with their profiles, and GC proposes adding the new repository to [game_dev] repos', async () => {
+    const document = structuredClone(pantryPalNewRepoDocument());
+    const heists = (document['build'] as { heists: Record<string, unknown>[] }).heists;
+    for (const heist of heists) heist['profile'] = heist['key'] === 'set-up' ? 'engineer' : 'designer';
+    const f = await approvalFixture(document, undefined, { listed: false });
+    const before = f.build.view(f.planId);
+    expect(before).toMatchObject({ repo: null, gameDev: true });
+    expect(before.profiles?.map((choice) => choice.profile)).toEqual(['designer', 'engineer', 'quick']);
+    const approved = await f.approve(['set-up']);
+    expect(approved.words).toContain('GC created pantry-pal for this game. To make it a game repository in config.toml too, add "pantry-pal" to repos under [game_dev] and restart GC. Until then GC treats it as one, because you marked this plan a game.');
+    const setUp = f.ledger.listPipelineEntries().find((row) => row.title === 'Set up the repository')!;
+    expect((JSON.parse(setUp.briefing) as { heist: { profile?: string } }).heist.profile).toBe('engineer');
+    expect(f.build.view(f.planId)).toMatchObject({ repo: 'pantry-pal', gameDev: true });
+    // Listed already (the owner added it ahead): no proposal.
+    const listed = await approvalFixture(document, undefined, { listed: true });
+    expect((await listed.approve(['set-up'])).words).not.toContain('[game_dev]');
+  });
+
   it('the page names GC\'s steps as GC does', () => {
     const said = (steps: typeof NEW_REPO_STEPS | typeof NEW_REPO_STEP_WORDS) => steps.map((entry) => [entry.step, entry.words('GitHub'), entry.words('git.example.org')]);
     expect(said(NEW_REPO_STEP_WORDS)).toEqual(said(NEW_REPO_STEPS));

@@ -45,7 +45,9 @@ game checklist, game lenses or extra reads.
 ## A game plan end to end
 
 1. **Plan in the Plan room (`/plan`).** Start a plan for a managed game
-   repository. Margo uses the game planning template to write the Blueprint:
+   repository, or a new game with no repository yet: pick **No repository
+   yet** and tick **This is a game** on New plan (see "A new game with no
+   repository yet" below). Margo uses the game planning template to write the Blueprint:
    pillars and player experience, content, art and audio, technical limits
    (engine/platform/determinism/replay/save rules where the project states
    them), and a test plan. She asks decisions in the question deck and can use
@@ -117,7 +119,27 @@ repos = ["my-game"]
 
 You only need `[game_dev] repos` when you want the game playbook, game
 planning template, heist profiles, game checklist and game review lenses. A
-game repository not listed here behaves as a software repository.
+game repository not listed here behaves as a software repository, except one
+GC created for a plan you marked a game (below).
+
+#### A new game with no repository yet
+
+New plan shows a **This is a game** switch while **No repository yet** is
+picked; it is saved with the plan. A plan with a repository takes its mode
+from `[game_dev] repos` alone, so the switch is not shown once you pick one.
+A plan marked a game is a game plan from the first message: Margo gets the
+game planning template, the Blueprint's heists carry profiles, and the waves
+show `GAME DEV` and the profile selectors.
+
+When your first approval creates the repository, GC does not edit
+`config.toml`. The approval's words (on the waves, in the plan's notices and
+on the board) propose the line to add: `"<name>"` in `repos` under
+`[game_dev]`, then a restart. Until you add it, GC still treats that
+repository as a game repository because the plan is marked a game: the
+plan's repository link carries the flag, so every heist, review, checklist
+and PR media step of that repository runs in game mode, after a restart too.
+Adding it to `[game_dev] repos` changes nothing you can see, and removing
+the plan's flag is not offered.
 
 ### 2. Repo manifest: `.gru-command/worktree.toml`
 

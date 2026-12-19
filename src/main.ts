@@ -175,7 +175,7 @@ import type { NativeAgentTool, SpawnOptions } from './runtime/types.js';
 import { serviceWorkflowAuthority } from './workflows/session.js';
 import { loadBundledWorkflowRuntime } from './workflows/runtime.js';
 import { REQUIRED_GAME_PLAN_WORKFLOW_FILE } from './workflows/manifest.js';
-import { heistProfileChoices, isGameRepo, persistedTaskProfile, reportGameDevRuntimes, resolveTaskProfile, taskProfileSpawnOptions } from './game-dev.js';
+import { gameRepoLookup, heistProfileChoices, isGameRepo, persistedTaskProfile, reportGameDevRuntimes, resolveTaskProfile, taskProfileSpawnOptions } from './game-dev.js';
 import { runtimeCliBinary, whichBinary } from './runtime/probe.js';
 
 /** The process LISTENING on the configured instance port when it is not us
@@ -229,10 +229,11 @@ async function reviewPreflightCheck(
   registry: RuntimeRegistry,
   repoPath: string,
   repo: string = basename(repoPath),
+  isGame: (repo: string) => boolean = (name) => isGameRepo(config, name),
 ): Promise<Awaited<ReturnType<typeof runRuntimeReviewPreflight>>> {
   let thinking: string | undefined;
   let lensModels: readonly ReviewLensModelProof[] | undefined;
-  const gameReview = isGameRepo(config, repo);
+  const gameReview = isGame(repo);
   const preflight = await runRuntimeReviewPreflight(async () => {
     if (!gameReview) {
       // Software repositories keep today's perkins role resolution exactly.
@@ -530,7 +531,7 @@ async function main(): Promise<number> {
     workflowBuildFor: workflowAuthority.workflowBuildFor,
     workflowAgentFor: workflowAuthority.workflowAgentFor,
     workflowJobScopesFor: workflowAuthority.workflowJobScopesFor,
-    gameDevForRepo: (repoName) => isGameRepo(config, repoName),
+    gameDevForRepo: (repoName) => isGame(repoName),
     taskProfileForJob: (jobId) => persistedTaskProfile(ledger, jobId),
     log: (level, msg, fields) => logger.log(level, msg, fields),
     // #464: review-owner cessation outlives the process that observed it.
@@ -596,6 +597,11 @@ async function main(): Promise<number> {
     onListenerError: (message) => logger.log('error', 'event bus listener failed', { detail: message }),
   });
   const ledger = new LedgerApi(ledgerDb.handle, { bus, log: (level, msg, fields) => logger.log(level, msg, fields) });
+  // Game-dev mode (#744): a repository in [game_dev] repos, or one GC
+  // created for a plan the owner marked a game (owner ruling 2026-12-19:
+  // the plan's own flag, carried by the plan's repository link until
+  // config lists it). Every game check below asks this one lookup.
+  const isGame = gameRepoLookup(config, ledger, bus);
   // A crash between a picture file's write and its event's commit leaves a
   // file no event names: sweep those at boot, before anything serves them.
   const sweptPictures = sweepPlanPictureFiles(config.dataDir, ledger);
@@ -775,14 +781,14 @@ async function main(): Promise<number> {
     repoPath: placeCachedRepoPath(config.workspaceRoot, (name) => managedRepoPathByName(config.workspaceRoot, live.names(), name)),
     recordsPath: placeCachedRepoPath(config.workspaceRoot, (name) => managedRepoPathByName(config.workspaceRoot, [name], name)),
     mergesItself: (jobId, sha, now) => autoMergeHeadUntil(ledger, jobId, sha, now),
-    isGameRepo: (repo) => isGameRepo(config, repo),
+    isGameRepo: (repo) => isGame(repo),
     workflow: () => intake.workflow(),
     log: (level, msg, fields) => logger.log(level, msg, fields),
   });
   const engine = new BoardEngine({
     ledger,
     bus,
-    isGameRepo: (repo) => isGameRepo(config, repo),
+    isGameRepo: (repo) => isGame(repo),
     planBuilds: (plans) => buildStatus.board(plans),
     // PR media (docs/PR-MEDIA.md): FOR YOU ready-PR rows carry the captures
     // bound to their exact head.
@@ -1187,7 +1193,7 @@ async function main(): Promise<number> {
     taskProfileSpawnOptionsFor: (jobId) => {
       if (config.gameDev.repos.length === 0) return {};
       const job = ledger.getJob(jobId);
-      if (job === null || !isGameRepo(config, job.repo)) return {};
+      if (job === null || !isGame(job.repo)) return {};
       const full = ledger.getJobWithBriefing(jobId);
       return full === null ? {} : taskProfileSpawnOptions(ledger, jobId, full.briefing);
     },
@@ -1597,7 +1603,7 @@ async function main(): Promise<number> {
     worktrees: worktreeManager,
     spawner: (role: Role, spawnOptions?: SpawnOptions) => registry.spawn(role, spawnOptions ?? {}),
     resolveTaskProfile: (profileName) => resolveTaskProfile(config, profileName, 'minion'),
-    isGameRepo: (repoName) => isGameRepo(config, repoName),
+    isGameRepo: (repoName) => isGame(repoName),
     workerGate: pacing.gate,
     retrySettlement: (agentId) => supervisorLive.awaitRetrySettlement(agentId),
     stopSignal: serviceStop.signal,
@@ -1757,8 +1763,8 @@ async function main(): Promise<number> {
     bus,
     reviewArtifactRoot: join(config.dataDir, 'reviews'),
     evidenceUploadsDir: join(config.dataDir, 'uploads'),
-    reviewPreflight: (input) => reviewPreflightCheck(config, registry, input.repoPath, input.repo),
-    repoModeFor: (repo) => (isGameRepo(config, repo) ? 'game' : 'software'),
+    reviewPreflight: (input) => reviewPreflightCheck(config, registry, input.repoPath, input.repo, isGame),
+    repoModeFor: (repo) => (isGame(repo) ? 'game' : 'software'),
     fallbackGate: {
       resolveReviewResources: workflowAuthority.resolveReviewResources,
       fixDirectiveSink: (directiveInput) => routeFixDirectiveToMinion({
@@ -2058,7 +2064,7 @@ async function main(): Promise<number> {
     workspaceRoot: config.workspaceRoot,
     managedRepos: resolveIntakeRepos,
     uploadsDir,
-    isGameRepo: (repoPath) => isGameRepo(config, basename(repoPath)),
+    isGameRepo: (repoPath) => isGame(basename(repoPath)),
     // A plan's agreed version, captured for its build's hand-off (#693 phase 3).
     plans: (planId, revision) => planBuildCapture(ledger.planBuildSource(planId, revision)),
   });
@@ -2093,7 +2099,8 @@ async function main(): Promise<number> {
     log: (level, msg, fields) => logger.log(level, msg, fields),
     newRepo,
     gameDev: {
-      isGameRepo: (repo) => repo !== null && isGameRepo(config, repo),
+      isGameRepo: (repo) => isGame(repo),
+      listedInConfig: (repo) => isGameRepo(config, repo),
       profileChoices: heistProfileChoices(config, runtimeInstalled),
     },
     // GC merges by itself only where the repository's own line says
@@ -2336,8 +2343,8 @@ async function main(): Promise<number> {
     ledger,
     bus,
     slot: plannerSlot,
-    gameTemplate: (repo) => {
-      if (repo === null || !isGameRepo(config, repo)) return null;
+    gameTemplate: (plan) => {
+      if (plan.game !== true && !isGame(plan.repo)) return null;
       if (gamePlanTemplate === undefined) {
         const bundle = loadBundledWorkflowRuntime();
         const bytes = bundle.files.get(REQUIRED_GAME_PLAN_WORKFLOW_FILE);
@@ -2432,6 +2439,7 @@ async function main(): Promise<number> {
   const planServer = createPlanServer({
     config,
     isManagedRepo: live.has,
+    isGameRepo: isGame,
     ledger,
     planner,
     helpers: planHelpers,
@@ -2857,7 +2865,7 @@ async function main(): Promise<number> {
         ledger,
         dataDir: config.dataDir,
         config: () => config.prMedia,
-        isGameRepo: (repo) => isGameRepo(config, repo),
+        isGameRepo: (repo) => isGame(repo),
         log: (level, msg, fields) => logger.log(level, msg, fields),
       }),
       log: (level, msg, fields) => logger.log(level, msg, fields),

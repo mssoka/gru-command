@@ -65,7 +65,13 @@ export type BuildStatusLedger = Pick<LedgerApi,
   | 'listRounds' | 'latestRoundEvent' | 'workRevisionState' | 'latestJobEvent' | 'listPlans' | 'planRepoCreationsOf'>;
 
 /** A plan as the reader needs it. */
-export type BuildStatusPlan = Pick<PlanRecord, 'id' | 'name' | 'repo' | 'blueprintRevision'>;
+export type BuildStatusPlan = Pick<PlanRecord, 'id' | 'name' | 'repo' | 'blueprintRevision' | 'game'>;
+
+/** A game plan: the owner marked it a game, or its repository is a game
+ * repository. */
+function isGamePlan(plan: BuildStatusPlan, isGameRepo: ((repo: string) => boolean) | undefined): boolean {
+  return plan.game === true || (plan.repo !== null && isGameRepo?.(plan.repo) === true);
+}
 
 export interface BuildStatusReaderOptions {
   readonly ledger: BuildStatusLedger;
@@ -465,7 +471,7 @@ export function createBuildStatusReader(options: BuildStatusReaderOptions): Buil
    * answers and the started work a change builds on: the cards' holds and
    * the version's limits, kept per plan. */
   function rulesFor(plan: BuildStatusPlan, newest: Version, path: string, cards: readonly BuildCardRef[], context: LimitContext): Rules {
-    const gameDev = plan.repo !== null && options.isGameRepo?.(plan.repo) === true;
+    const gameDev = isGamePlan(plan, options.isGameRepo);
     const bases = [...context.builtBefore?.entries() ?? []].map(([key, briefing]) => `${key}=${briefing.length}`).join(',');
     const signature = `${newest.revision}\u0000${newest.answers}\u0000${newest.overridesKey}\u0000${path}\u0000${context.approvalId ?? ''}\u0000${bases}\u0000${(context.takeOuts ?? []).map((item) => item.key).join(',')}\u0000${gameDev ? 'game' : 'software'}`;
     const cached = rulesCache.get(plan.id);
@@ -839,7 +845,7 @@ export function createBuildStatusReader(options: BuildStatusReaderOptions): Buil
       for (const plan of plans) {
         const { status, handed, jobs: keys } = statuses.get(plan.id)!;
         const document = versionCache.get(plan.id)?.document ?? null;
-        const game = plan.repo !== null && options.isGameRepo?.(plan.repo) === true;
+        const game = isGamePlan(plan, options.isGameRepo);
         const planned = new Map((document?.build?.heists ?? []).map((heist) => [heist.key, heist]));
         // Each job finds its plan through its own entry, whichever approval
         // made it: the work as approved and a change beside it alike.

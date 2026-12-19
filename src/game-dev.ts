@@ -132,6 +132,25 @@ export function heistProfileChoices(
   });
 }
 
+/**
+ * The service's one game-repository lookup: a repository in `[game_dev]
+ * repos`, or one GC created for a plan the owner marked a game (the plan's
+ * own flag, carried by the plan's repository link until config lists it).
+ * Read from the ledger once, then kept by the `plan.repo-created` event;
+ * a software repository costs no query.
+ */
+export function gameRepoLookup(
+  config: Pick<GruCommandConfig, 'gameDev'>,
+  ledger: Pick<LedgerApi, 'gamePlanRepos'>,
+  bus: { subscribe(listener: (event: { readonly kind: string }) => void): () => void },
+): (repo: string | null | undefined) => boolean {
+  let planRepos = new Set(ledger.gamePlanRepos());
+  bus.subscribe((event) => {
+    if (event.kind === 'plan.repo-created') planRepos = new Set(ledger.gamePlanRepos());
+  });
+  return (repo) => repo !== null && repo !== undefined && (isGameRepo(config, repo) || planRepos.has(repo));
+}
+
 /** The owner notice for task profiles whose runtime CLI is not installed. */
 export const GAME_DEV_RUNTIME_MISSING_KIND = 'game-dev.runtime-missing';
 

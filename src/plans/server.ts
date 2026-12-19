@@ -117,6 +117,10 @@ export interface PlanServerOptions {
    * asked per request, so one GC created for a plan counts at once. Falls
    * back to the boot list when a caller has no live registry. */
   readonly isManagedRepo?: (name: string) => boolean;
+  /** Whether a repository is a game repository: `[game_dev] repos`, or one
+   * GC created for a plan the owner marked a game (gameRepoLookup). Falls
+   * back to the config list alone. */
+  readonly isGameRepo?: (repo: string) => boolean;
   readonly ledger: PlanServerLedger;
   /** The planner's conversation turns and their live events. */
   readonly planner: Pick<Planner, 'say' | 'sendNotes' | 'retry' | 'turnOf' | 'subscribe' | 'busy'>;
@@ -199,7 +203,12 @@ export function createPlanServer(options: PlanServerOptions): PlanServer {
   const streams = new Set<() => void>();
   let closing = false;
   const isManagedRepo = options.isManagedRepo ?? ((name: string): boolean => (options.config.managedRepos ?? []).includes(name));
-  const gameOf = (repo: string | null): boolean => repo !== null && isGameRepo(options.config, repo);
+  // A game plan: the owner's switch on a plan begun with no repository, or
+  // a repository that is a game repository (config, or one GC created for
+  // a game plan).
+  const gameRepo = options.isGameRepo ?? ((repo: string): boolean => isGameRepo(options.config, repo));
+  const gameOf = (plan: { readonly repo: string | null; readonly game?: true }): boolean =>
+    plan.game === true || (plan.repo !== null && gameRepo(plan.repo));
 
   function json(res: ServerResponse, status: number, body: unknown): void {
     const text = JSON.stringify(body);
@@ -465,12 +474,12 @@ export function createPlanServer(options: PlanServerOptions): PlanServer {
       if (method === 'GET') {
         const plans = ledger.listPlans();
         const builds = options.status?.summaries(plans);
-        json(res, 200, { plans: plans.map((plan) => ({ ...plan, build: builds?.get(plan.id) ?? null, ...(gameOf(plan.repo) ? { gameDev: true } : {}) })) });
+        json(res, 200, { plans: plans.map((plan) => ({ ...plan, build: builds?.get(plan.id) ?? null, ...(gameOf(plan) ? { gameDev: true } : {}) })) });
         return;
       }
       const plan = ledger.createPlan(body, isManagedRepo);
-      log('info', 'plan created', { plan_id: plan.id, repo: plan.repo });
-      json(res, 201, { plan });
+      log('info', 'plan created', { plan_id: plan.id, repo: plan.repo, ...(plan.game === true ? { game: true } : {}) });
+      json(res, 201, { plan: { ...plan, ...(gameOf(plan) ? { gameDev: true } : {}) } });
       return;
     }
 
@@ -485,7 +494,7 @@ export function createPlanServer(options: PlanServerOptions): PlanServer {
         const view = ledger.getPlanView(planId);
         json(res, 200, {
           ...view,
-          plan: { ...view.plan, ...(gameOf(view.plan.repo) ? { gameDev: true } : {}) },
+          plan: { ...view.plan, ...(gameOf(view.plan) ? { gameDev: true } : {}) },
           researchSearch: options.helpers.searchAvailable,
           turn: planner.turnOf(planId),
         });
@@ -663,7 +672,7 @@ export function createPlanServer(options: PlanServerOptions): PlanServer {
     }
     if (segments.length === 2 && segments[1] === 'blueprint') {
       duringItsTurn(planId);
-      const blueprint = ledger.recordPlanBlueprint(planId, body, undefined, { gameDev: gameOf(ledger.getPlanView(planId).plan.repo) });
+      const blueprint = ledger.recordPlanBlueprint(planId, body, undefined, { gameDev: gameOf(ledger.getPlanView(planId).plan) });
       // What GC can't hand to the minions as written, so she fixes it now.
       json(res, 200, { blueprint, ...(options.build === undefined ? {} : { buildLimits: options.build.limits(planId) }) });
       return;

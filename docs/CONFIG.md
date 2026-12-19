@@ -263,14 +263,19 @@ repos = ["my-game"]
 ```
 
 An unknown name (not in `managed_repos`) or a duplicate fails at startup with
-the field named. Game mode adds a `GAME DEV` marker in the Plan room and on
+the field named. The one other way in is the owner's: a plan started with no
+repository and **This is a game** ticked on New plan is a game plan, and the
+repository GC creates for it counts as a game repository until you list it
+here (GC proposes the line when it creates it and never edits this file;
+docs/GAME-DEV.md, "A new game with no repository yet"). Game mode adds a `GAME DEV` marker in the Plan room and on
 the board, the game-dev build playbook for its build minions, Margo's game
 planning template and game build-plan heist profiles, the game test checklist
 (planned at job handoff, frozen with the review, shown on the job/FOR YOU/PR
 body) and the game review lenses in Perkins (with `reviewer` as the default
 lens model). A software repository gets none of those instructions, checklist
-items, lenses or extra reads, and the mode lookup is cached from the loaded
-config, so software paths do no extra queries or disk reads.
+items, lenses or extra reads, and the mode lookup is held in memory (the loaded
+config, plus the game plans' repositories read once at startup and kept as
+GC creates them), so software paths do no extra queries or disk reads.
 
 Task profiles are config-driven bindings under `[game_dev.profiles.<name>]`,
 each a complete runtime/model/thinking binding. They are game-dev only: the

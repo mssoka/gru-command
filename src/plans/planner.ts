@@ -116,7 +116,10 @@ export interface PlannerOptions {
   readonly dataDir?: string;
   /** The game planning template for a game-dev repository, or null for a
    * software plan; absent leaves every prompt unchanged. */
-  readonly gameTemplate?: (repo: string | null) => string | null;
+  /** The game planning template for a game plan (its repository is a game
+   * repository, or the owner marked a plan with no repository a game);
+   * null for a software plan. */
+  readonly gameTemplate?: (plan: Pick<PlanRecord, 'repo' | 'game'>) => string | null;
   readonly log?: Log;
 }
 
@@ -502,8 +505,10 @@ export function buildPlannerPrompt(input: PlannerPromptInput): string {
     ...(input.gameTemplate === undefined || input.gameTemplate === null || input.gameTemplate.trim() === ''
       ? []
       : input.gameTemplateGiven === true
-        ? ['This repository is in game-development mode: keep to the game planning template GC gave you earlier in this session.']
-        : ['', 'This repository is in game-development mode. Use this game planning template:', '', input.gameTemplate.trim()]),
+        ? [`${plan.repo === null ? 'This project is a game' : 'This repository is in game-development mode'}: keep to the game planning template GC gave you earlier in this session.`]
+        : ['', plan.repo === null
+          ? 'This project is a game: the owner marked it one when starting the plan. Use this game planning template:'
+          : 'This repository is in game-development mode. Use this game planning template:', '', input.gameTemplate.trim()]),
     `This turn is about this plan only: every call you make uses ${plan.id}. GC refuses your writes to any other plan.`,
     '',
     `GC is at ${ops.baseUrl}. Its token is the [auth] token in the config file. Read it into a variable at the start of every command that calls GC (a variable does not last from one command to the next), and never print it:`,
@@ -953,7 +958,7 @@ export function createPlanner(options: PlannerOptions): Planner {
     }
     // The game template goes whole once per session (and after a
     // compaction); later turns only name it.
-    const gameTemplate = options.gameTemplate === undefined ? undefined : options.gameTemplate(read.view.plan.repo);
+    const gameTemplate = options.gameTemplate === undefined ? undefined : options.gameTemplate(read.view.plan);
     const gameTemplateGiven = !fresh && served?.gameTemplate === true;
     const prompt = buildPlannerPrompt({
       plan: read.view.plan,

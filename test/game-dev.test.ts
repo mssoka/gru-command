@@ -11,7 +11,7 @@ import {
   type RuntimeId,
 } from '../src/config.js';
 import {
-  GAME_DEV_RUNTIME_MISSING_KIND, JOB_TASK_PROFILE_EVENT, TaskProfileError, heistProfileChoices, isGameRepo, persistedTaskProfile, reportGameDevRuntimes,
+  GAME_DEV_RUNTIME_MISSING_KIND, JOB_TASK_PROFILE_EVENT, gameRepoLookup, TaskProfileError, heistProfileChoices, isGameRepo, persistedTaskProfile, reportGameDevRuntimes,
   profileFromBriefing, repoModeOf, resolveTaskProfile, taskProfileEventPayload, taskProfileSpawnOptions,
 } from '../src/game-dev.js';
 import { parseBlueprintDocument, type BlueprintDocument } from '../src/plans/blueprint-doc.js';
@@ -569,6 +569,65 @@ function withProfiles(doc: Record<string, unknown>, profileOf: (key: string) => 
   };
 }
 
+describe('a new game with no repository yet (the "This is a game" switch)', () => {
+  const created = (planId: string, name: string) => ({
+    planId, approvalId: `approval-${name}`, name, host: 'github.com', account: 'mona', url: `https://github.com/mona/${name}.git`, commit: 'c'.repeat(40), backup: null, ci: null,
+  });
+
+  it('saves the switch with a plan that has no repository yet, and refuses it with one', () => {
+    const { ledger } = tempLedger();
+    const game = ledger.createPlan({ name: 'Moon Base', game: true }, () => true);
+    expect(game.game).toBe(true);
+    expect(ledger.getPlanView(game.id).plan.game).toBe(true);
+    expect(ledger.listPlans().find((plan) => plan.id === game.id)?.game).toBe(true);
+    expect(ledger.listEventsAfter(0, { kinds: ['plan.created'], limit: 5 }).map((event) => event.payload)).toEqual([
+      expect.objectContaining({ planId: game.id, game: true }),
+    ]);
+    const app = ledger.createPlan({ name: 'An app', game: false }, () => true);
+    expect(app).not.toHaveProperty('game');
+    expect(() => ledger.createPlan({ name: 'In a repo', repo: 'game-fixture', game: true }, () => true))
+      .toThrow(/game is only for a plan with no repository yet/u);
+    expect(() => ledger.createPlan({ name: 'Maybe', game: 'yes' }, () => true)).toThrow(/plan game must be true or false/u);
+    // Its repository, once GC creates it, is a game plan's.
+    expect(ledger.gamePlanRepos()).toEqual([]);
+    ledger.recordPlanRepoCreated(created(game.id, 'moon-base'));
+    ledger.recordPlanRepoCreated(created(app.id, 'an-app'));
+    expect(ledger.gamePlanRepos()).toEqual(['moon-base']);
+    expect(ledger.getPlanView(game.id).plan).toMatchObject({ repo: 'moon-base', game: true });
+  });
+
+  it('counts the repository GC creates for a game plan as a game repository until config lists it', () => {
+    const bus = new EventBus();
+    const db = new LedgerDb(tempDir());
+    runs.push(() => db.close());
+    const ledger = new LedgerApi(db.handle, { bus });
+    const game = ledger.createPlan({ name: 'Moon Base', game: true }, () => true);
+    const app = ledger.createPlan({ name: 'An app' }, () => true);
+    const isGame = gameRepoLookup(configWith('managed_repos = ["game-fixture"]\n[game_dev]\nrepos = ["game-fixture"]\n'), ledger, bus);
+    expect([isGame('game-fixture'), isGame('moon-base'), isGame('an-app')]).toEqual([true, false, false]);
+    ledger.recordPlanRepoCreated(created(game.id, 'moon-base'));
+    ledger.recordPlanRepoCreated(created(app.id, 'an-app'));
+    expect([isGame('game-fixture'), isGame('moon-base'), isGame('an-app')]).toEqual([true, true, false]);
+    // A restart reads it from the ledger.
+    expect(gameRepoLookup(configWith(''), ledger, new EventBus())('moon-base')).toBe(true);
+  });
+
+  it('is a game plan from the first message: GAME DEV, profiles in the Blueprint and on the waves, and Margo\'s template', async () => {
+    const h = await handoffFixture({ gameDev: { repos: [], profileChoices: heistProfileChoices(configWith('[runtimes]\ndefault = "claude-code"\n')) } });
+    const made = await h.call('POST', '/api/plans', { name: 'Moon Base', game: true });
+    expect(made.status).toBe(201);
+    const planId = (made.body['plan'] as { id: string; game?: boolean }).id;
+    expect(made.body['plan']).toMatchObject({ game: true, gameDev: true });
+    const read = await h.call('GET', `/api/plans/${planId}`);
+    expect((read.body['plan'] as { gameDev?: boolean }).gameDev).toBe(true);
+    const listed = await h.call('GET', '/api/plans');
+    expect((listed.body['plans'] as { id: string; gameDev?: boolean }[]).find((plan) => plan.id === planId)?.gameDev).toBe(true);
+    // A software plan with no repository stays software.
+    const app = await h.call('POST', '/api/plans', { name: 'An app' });
+    expect(app.body['plan']).not.toHaveProperty('gameDev');
+  });
+});
+
 describe('a repository turned game-dev with a plan in flight', () => {
   it('needs a profile only on heists the approval hands over for the first time', async () => {
     const gameRepos: string[] = [];
@@ -1032,7 +1091,7 @@ describe('planner game template wiring', () => {
       ledger, bus, dataDir: tempDir(),
       slot: { ensure: async () => session as unknown as AgentHandle },
       ops: () => ({ baseUrl: 'http://127.0.0.1:1', configPath: '/tmp/gc-config.toml' }),
-      gameTemplate: (repo) => repo === 'game-fixture' ? template : null,
+      gameTemplate: (plan) => (plan.game === true || plan.repo === 'game-fixture' ? template : null),
     });
     runs.push(() => planner.dispose());
     planner.say(planGame.id, { text: 'Start the game.' });
@@ -1044,6 +1103,12 @@ describe('planner game template wiring', () => {
     expect(prompts[0]).toContain('This repository is in game-development mode.');
     expect(prompts[1]).not.toContain(template);
     expect(prompts[1]).not.toContain('game-development mode');
+    // A plan marked a game with no repository yet gets it from her first turn.
+    const newGame = ledger.createPlan({ name: 'Moon Base', game: true }, () => true);
+    planner.say(newGame.id, { text: 'A game about a moon base.' });
+    await planner.idle();
+    expect(prompts[2]).toContain(template);
+    expect(prompts[2]).toContain('This project is a game: the owner marked it one when starting the plan. Use this game planning template:');
   });
 });
 
@@ -1078,7 +1143,7 @@ describe('planner game template once per session', () => {
       ledger, bus, dataDir: tempDir(),
       slot: { ensure: async () => session as unknown as AgentHandle },
       ops: () => ({ baseUrl: 'http://127.0.0.1:1', configPath: '/tmp/gc-config.toml' }),
-      gameTemplate: (repo) => (repo !== null && gameRepos.has(repo) ? template : null),
+      gameTemplate: (plan) => (plan.repo !== null && gameRepos.has(plan.repo) ? template : null),
     });
     runs.push(() => planner.dispose());
     const turn = async (planId: string, text: string): Promise<string> => {
