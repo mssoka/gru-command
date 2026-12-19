@@ -468,7 +468,7 @@ const PINS: Record<string, number> = {
   'spec-rulings-drift.test.ts': 5,
   'specialist-dispose-bounded.test.ts': 2,
   'stall-context.test.ts': 9,
-  'static.test.ts': 11,
+  'static.test.ts': 12,
   'stub-runtime.test.ts': 14,
   'suite-shape.test.ts': 7,
   'supervisor.test.ts': 323,

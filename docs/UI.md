@@ -627,7 +627,9 @@ Two section-truth rules keep the bands honest (2026-09-29):
   back online, is shown again, is expanded, or gets a later snapshot (no
   sooner than 30 s after the last try), at most 3 calls per card; a
   refused key or an answer with no usable GIF is not retried. The card shows “Powered by GIPHY”
-  and the GIF credit link; with no key, an API failure, or reduced-motion
+  and the GIF credit link (the board's pages send `Referrer-Policy:
+  same-origin`, so GIPHY's media hosts never learn the board's address);
+  with no key, an API failure, or reduced-motion
   it shows the lesson alone or GIPHY's still rendition. `breakRoom` is
   optional in the snapshot, so an older server hides the card. A malformed
   block hides the card, never the board: the server cuts the lesson to
