@@ -45,7 +45,7 @@ import { PlanPictureShelf } from './plan-pictures.js';
 import { mountPlanStageStrip, planStageRows, type PlanStageStrip } from './plan-stage-strip.js';
 import { PlanChapters, chapterOfPlace, openingChapter, type ChapterDot, type ChapterKey } from './plan-chapters.js';
 import { PlanForYouBand } from './plan-for-you.js';
-import { approvalAnswerWords, pickerCountWords, planOwnerRows, roomCounts, type RoomCounts } from '../lib/plan-for-you.js';
+import { approvalAnswerWords, approvalLeavesSome, pickerCountWords, planOwnerRows, roomCounts, type RoomCounts } from '../lib/plan-for-you.js';
 import type { OwnerRow } from '../lib/owner-band.js';
 import { confirmModal } from './modal.js';
 import { ChatTimeline } from './chat-timeline.js';
@@ -147,6 +147,10 @@ export interface PlanRoomOptions {
   /** The card the address asked to open at (`?card=<key>`, FOR YOU's
    * conflict row): the deck opens at it after the first read. */
   readonly cardAsked?: string | null;
+  /** The address asked for the build plan (`?build=1`, BUILD's "Open the
+   * build plan"): once the plan and BUILD's rows are read, its FOR YOU row
+   * opens under it, else the Build plan chapter. */
+  readonly buildAsked?: boolean;
   /** FOR YOU's band, above the room at the page's width (owner ruling
    * 2026-12-19, option A); made just before the room when absent. */
   readonly forYouRoot?: HTMLElement;
@@ -476,6 +480,7 @@ export class PlanRoomView {
   private readonly outside = new AbortController();
   /** The plan whose deck the address asked for, until its first read. */
   private deckFor: string | null;
+  private buildFor: string | null;
   private readonly cardFor: string | null;
   /** What waits besides FOR YOU's rows, for the end card's count. */
   private endCount = 0;
@@ -611,6 +616,7 @@ export class PlanRoomView {
     this.stuckReadMs = options.stuckReadMs ?? STUCK_READ_MS;
     this.cardFor = options.cardAsked ?? null;
     this.deckFor = options.deckAsked === true || this.cardFor !== null ? this.router.current() : null;
+    this.buildFor = options.buildAsked === true ? this.router.current() : null;
     this.onCounts = options.onCounts ?? null;
 
     // ── Top bar: the picker and "New plan".
@@ -1088,6 +1094,7 @@ export class PlanRoomView {
     const generation = ++this.generation;
     // The deck the address asked for is that plan's only.
     if (planId !== this.deckFor) this.deckFor = null;
+    if (planId !== this.buildFor) this.buildFor = null;
     this.endStream();
     this.stopReread();
     this.closeDeck();
@@ -2470,13 +2477,17 @@ export class PlanRoomView {
           this.creatingFor = planId;
           this.watchCreation(planId);
         }
+        // With heists left to approve, FOR YOU's row stays open: the waves
+        // say what was approved, and Approve the rest.
+        const standing = this.view !== null ? this.buildStanding(this.view) : null;
+        const leaves = standing !== null && approvalLeavesSome(standing.doc.build, standing.build, input.selected);
         try {
           await this.cardWrite(planId, async () => {
             approved = await this.client.approveBuild(planId, input);
             this.tellAnswered();
-            // FOR YOU's build plan row turns yellow with GC's words, the
+            // Else FOR YOU's build plan row turns yellow with GC's words, the
             // waves lent to it back on their chapter.
-            if (planId === this.planId) {
+            if (planId === this.planId && !leaves) {
               const done: Awaited<ReturnType<PlanRoomClient['approveBuild']>> = approved;
               this.forYou.answeredLine((line) => line.kind === 'build' || line.kind === 'repository', {
                 who: 'GC', words: done.words, handed: done.handedOver.map((entry) => entry.key), at: new Date().toISOString(),
@@ -2584,6 +2595,13 @@ export class PlanRoomView {
       notStarted: (keys) => this.notStarted(keys),
     });
     if (rows === null) return;
+    if (planId !== null && planId === this.buildFor) {
+      this.buildFor = null;
+      if (!this.forYou.openKind(['build', 'repository'])) {
+        this.showPane('doc');
+        this.chapters.show('build', { focus: 'heading' });
+      }
+    }
     const counts = roomCounts(rows, this.forYou.answeredIds());
     const said = JSON.stringify([counts.plan, counts.build, [...counts.byPlan]]);
     if (said === this.countsSaid) return;

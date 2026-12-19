@@ -29,6 +29,7 @@ function band(options: { phone?: boolean; lend?: boolean } = {}) {
   const root = document.createElement('section');
   document.body.append(root);
   const lent: (HTMLElement | null)[] = [];
+  let lends = options.lend !== false;
   const hooks = {
     openDeck: vi.fn<PlanForYouHooks['openDeck']>(),
     mountBoard: vi.fn<PlanForYouHooks['mountBoard']>((host) => {
@@ -42,7 +43,7 @@ function band(options: { phone?: boolean; lend?: boolean } = {}) {
     }),
     lendBuild: vi.fn<PlanForYouHooks['lendBuild']>((host) => {
       lent.push(host);
-      if (host === null || options.lend === false) return false;
+      if (host === null || !lends) return false;
       const approve = document.createElement('button');
       approve.textContent = 'Approve';
       host.append(approve);
@@ -60,6 +61,7 @@ function band(options: { phone?: boolean; lend?: boolean } = {}) {
   const act = (kind: string): HTMLButtonElement => row(kind)!.querySelector<HTMLButtonElement>('.plan-fy__act')!;
   return {
     root, view, hooks, lent, update, row, act,
+    setLend: (value: boolean) => { lends = value; },
     setMargoBusy: (value: boolean) => { margoBusy = value; },
     setNotStarted: (value: number) => { notStarted = value; },
     said: (): string => root.querySelector('.plan-fy__said')!.textContent ?? '',
@@ -164,6 +166,25 @@ describe('FOR YOU on PLAN: the band', () => {
     none.update(readyBuild());
     none.act('build').click();
     expect(none.root.querySelector('#plan-fy-open-build .plan-fy__reading')?.textContent).toBe('The build plan is not drawn yet.');
+    // Drawn by the next read: lent then, once.
+    none.setLend(true);
+    none.update(readyBuild());
+    expect([none.root.querySelector('#plan-fy-open-build .plan-fy__reading'), none.root.querySelector('#plan-fy-open-build .plan-fy__build button')?.textContent]).toEqual([null, 'Approve']);
+    const calls = none.lent.length;
+    none.update(readyBuild());
+    expect(none.lent.length).toBe(calls);
+  });
+
+  it('opens the first row of a kind as its button does, and says when none is on the band', () => {
+    const h = band();
+    h.update(ownerPlanRows([pantry()]));
+    expect([h.view.openKind(['build', 'repository']), h.lent]).toEqual([false, []]);
+    h.update(readyBuild());
+    expect(h.view.openKind(['build', 'repository'])).toBe(true);
+    const panel = h.root.querySelector<HTMLElement>('#plan-fy-open-build')!;
+    expect([h.lent, h.act('build').getAttribute('aria-expanded')]).toEqual([[panel.querySelector('.plan-fy__build')], 'true']);
+    // Asked again, it stays open.
+    expect([h.view.openKind(['build']), h.root.querySelector('#plan-fy-open-build')]).toEqual([true, panel]);
   });
 
   it('sends the questions to the deck, and the focus back to their button when it closes', () => {

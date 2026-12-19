@@ -94,7 +94,12 @@ test('FOR YOU says the build plan is ready; Approve says what GC does, ticks hol
   await row.getByRole('link', { name: 'Open the build plan' }).click();
   await expect(page).toHaveURL(new RegExp(`${path}$`, 'u'));
 
-  const approve = page.locator('#plan-build .plan-waves__approve');
+  // It opens under its FOR YOU row, at the page's width (owner ruling
+  // 2026-12-19, option A); the address drops ?build=1.
+  await expect(forYouAct(page, 'build')).toHaveAttribute('aria-expanded', 'true');
+  const lent = page.locator('#plan-fy-open-build');
+  const approve = lent.locator('.plan-waves__approve');
+  const lentCard = (key: string) => lent.locator(`.plan-waves__card[data-key="${key}"]`);
   await expect(approve).toHaveClass(/is-ready/u);
   await expect(approve.locator('.plan-waves__lead')).toHaveText('Approve the build plan');
   await expect(approve.locator('.plan-waves__sentence')).toHaveText('GC hands Shared list and Barcode scanning to the minions now. Each comes back as a pull request for you to merge. Quick add and 2 more go to the minions once what they wait for is merged. GC also puts this version of the Blueprint in pantry-pal.');
@@ -102,41 +107,47 @@ test('FOR YOU says the build plan is ready; Approve says what GC does, ticks hol
   // Five heists in three columns fit at 1440: the frame that scrolls does
   // not scroll, and the hint for columns out of sight is hidden.
   await expect(approve.locator('.plan-waves__sentence b')).toHaveText(['Shared list', 'Barcode scanning', 'Quick add']);
-  const frame = page.locator('#plan-build .plan-waves__frame');
+  const frame = lent.locator('.plan-waves__frame');
   expect(await frame.evaluate((node) => node.scrollWidth <= node.clientWidth + 1)).toBe(true);
-  await expect(page.locator('#plan-build .plan-waves__more')).toBeHidden();
+  await expect(lent.locator('.plan-waves__more')).toBeHidden();
   await expect(approve.locator('.plan-waves__copy-box')).toBeChecked();
   await expect(approve.locator('.plan-waves__path')).toHaveText(`at ${COPY}, for the minions and for you to read there. Anyone who can see the repository can read it.`);
 
   // "Build it", never "now": Quick add waits, and its column and reason say when.
-  await expect(card(page, 'quick-add').locator('.plan-waves__tick')).toHaveText('Build it');
+  await expect(lentCard('quick-add').locator('.plan-waves__tick')).toHaveText('Build it');
   // Leaving one out leaves out what waits on it, said before the owner presses.
-  await card(page, 'live-updates').getByRole('checkbox').uncheck();
-  await expect(card(page, 'offline-ticks').getByRole('checkbox')).not.toBeChecked();
+  await lentCard('live-updates').getByRole('checkbox').uncheck();
+  await expect(lentCard('offline-ticks').getByRole('checkbox')).not.toBeChecked();
   await expect(approve.locator('.plan-waves__left li')).toHaveText(['Live updates waits for a later approval, and so does Offline ticks: it waits for it.']);
   await expect(approve.locator('.plan-waves__go')).toHaveText('Approve 3 of 5');
   await approve.locator('.plan-waves__go').click();
+  // Two are left to approve: the row stays, open, the waves saying what was
+  // approved and Approve the rest.
   await expect(approve.locator('.plan-waves__approved')).toHaveText('The build plan for Pantry Pal was approved. GC queued 3 heists: 2 can start now, 1 waits for others. A copy of the plan goes into the repository.');
   await expect(approve.locator('.plan-waves__lead')).toHaveText('Approve the rest of the build plan');
-  await expect(card(page, 'shared-list').locator('.plan-waves__row')).toHaveText(QUEUED);
-  await expect(card(page, 'quick-add').locator('.plan-waves__row')).toHaveText('Waiting on Shared list and Barcode scanning');
+  await expect(forYouAct(page, 'build')).toHaveAttribute('aria-expanded', 'true');
+  await expect(page.locator('#plan-for-you .plan-fy__row[data-kind="answered"]')).toHaveCount(0);
+  await expect(lentCard('shared-list').locator('.plan-waves__row')).toHaveText(QUEUED);
+  await expect(lentCard('quick-add').locator('.plan-waves__row')).toHaveText('Waiting on Shared list and Barcode scanning');
   // Said whole in the narrow column, not cut off.
-  const cut = await card(page, 'quick-add').locator('.plan-waves__row > *').evaluate((node) => node.scrollHeight > node.clientHeight + 1);
+  const cut = await lentCard('quick-add').locator('.plan-waves__row > *').evaluate((node) => node.scrollHeight > node.clientHeight + 1);
   expect(cut).toBe(false);
-  await expect(card(page, 'live-updates').getByRole('checkbox')).toBeChecked();
+  await expect(lentCard('live-updates').getByRole('checkbox')).toBeChecked();
 
-  // Ready for the owner: the card leads to the pull request. "Approved" was for
-  // the moment after the press and goes; what is under the pointer stays put.
-  const under = (await card(page, 'offline-ticks').boundingBox())!;
+  // Ready for the owner: the card leads to the pull request, and FOR YOU
+  // gains its row above. "Approved" was for the moment after the press and
+  // goes; what is under the pointer stays put.
+  const under = (await lentCard('offline-ticks').boundingBox())!;
   await page.mouse.move(under.x + under.width / 2, under.y + 12);
-  const before = await card(page, 'offline-ticks').boundingBox();
+  const before = await lentCard('offline-ticks').boundingBox();
   await control(page, '/__plan-build-state?key=shared-list&state=ready-to-merge');
-  const pr = card(page, 'shared-list').getByRole('link', { name: 'Ready for you to merge: open the pull request for Shared list' });
+  const pr = lentCard('shared-list').getByRole('link', { name: 'Ready for you to merge: open the pull request for Shared list' });
   await expect(pr).toHaveAttribute('href', 'https://example.com/pantry-pal/pull/1');
-  await expect(card(page, 'quick-add').locator('.plan-waves__row')).toHaveText('Waiting for you to merge Shared list, and on Barcode scanning');
-  await expect(card(page, 'shared-list')).toHaveAttribute('data-tone', 'you');
+  await expect(forYouRow(page, 'pr')).toBeVisible();
+  await expect(lentCard('quick-add').locator('.plan-waves__row')).toHaveText('Waiting for you to merge Shared list, and on Barcode scanning');
+  await expect(lentCard('shared-list')).toHaveAttribute('data-tone', 'you');
   await expect(approve.locator('.plan-waves__approved')).toHaveCount(0);
-  expect(await card(page, 'offline-ticks').boundingBox()).toEqual(before);
+  await expect.poll(() => lentCard('offline-ticks').boundingBox()).toEqual(before);
 
   // Something is left to approve (Live updates and Offline ticks): FOR YOU
   // still offers the build plan, the same answer the page's Approve reads.
@@ -414,7 +425,7 @@ test('on a phone the waves are one column read top to bottom, nothing scrolls si
   // FOR YOU's build plan row is a thumb's target too, its short word on a
   // phone (owner ruling 2026-12-19, option A).
   const open = forYouAct(page, 'build');
-  await expect(open).toHaveText('Open');
+  await expect.poll(() => open.evaluate((button) => (button as HTMLElement).innerText)).toBe('Open');
   expect((await open.boundingBox())!.height).toBeGreaterThanOrEqual(44);
   for (const selector of ['#plan-build .plan-waves__tick', '#plan-build .plan-waves__copy-tick', '#plan-build .plan-waves__go', '#plan-build .plan-waves__card']) {
     expect((await heights(selector)).every((height) => height >= 44), selector).toBe(true);

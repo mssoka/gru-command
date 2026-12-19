@@ -1267,14 +1267,20 @@ const server = new WebSocketServer({ noServer: true });
 const boardClients = new Set<WebSocket>();
 
 // A plan changed: push the board as GC does on a bus event, a burst
-// coalesced into one push.
+// coalesced into one push, and none when what BUILD shows of plans is
+// as it was (a redraw for nothing moves what a test holds).
 let planPush: ReturnType<typeof setTimeout> | null = null;
+let planPushed = '';
 onPlanChange(() => {
   if (planPush !== null) return;
   planPush = setTimeout(() => {
     planPush = null;
+    const snapshot = sampleSnapshot() as { readonly plans?: unknown; readonly ownerPrs?: unknown };
+    const said = JSON.stringify([snapshot.plans ?? null, snapshot.ownerPrs ?? null]);
+    if (said === planPushed) return;
+    planPushed = said;
     for (const client of boardClients) {
-      if (client.readyState === WebSocket.OPEN) client.send(JSON.stringify({ type: 'board', snapshot: sampleSnapshot() }));
+      if (client.readyState === WebSocket.OPEN) client.send(JSON.stringify({ type: 'board', snapshot }));
     }
   }, 25);
 });

@@ -11,6 +11,8 @@
  * words BUILD's rows use.
  */
 
+import type { BuildPlan } from '../../../src/plans/blueprint-doc.js';
+import { buildFactsOf, firstTicks, type BuildViewFacts } from '../../../src/plans/build-rules.js';
 import { formatAge } from './board-time.js';
 import {
   PLAN_BOARD_ROW_CONSEQUENCE,
@@ -241,6 +243,13 @@ export function answerStays(answer: BandAnswer, facts: AnswerFacts): boolean {
 /** The yellow row's words for a deck sitting with answers. */
 export function deckAnswerWords(count: number): string {
   return `You answered ${count === 1 ? 'a card' : `${count} cards`}. Margo reads your answers next.`;
+}
+
+/** True when approving `selected` leaves heists Approve offers now
+ * (`firstTicks`, the build rules' own): the owner approves the rest later,
+ * so FOR YOU's build plan row stays open for it rather than turning yellow. */
+export function approvalLeavesSome(build: BuildPlan, view: BuildViewFacts, selected: readonly string[]): boolean {
+  return [...firstTicks(buildFactsOf(build, view, true))].some((key) => !selected.includes(key));
 }
 
 /** The yellow row's words for an approval: the choice, then GC's words. */

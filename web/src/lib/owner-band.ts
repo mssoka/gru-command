@@ -33,7 +33,7 @@ import { LESSONS_PROPOSAL_KIND, type BoardSnapshot, type NotificationDecisionVie
 import type { PlanBoardSummary } from '../../../src/plans/board.js';
 // The planner's working name lives in one place, the deck's state module.
 import { PLANNER_NAME } from './plan-deck.js';
-import { planBoardHref, planConflictHref, planNameInText, planRoomHref, questionCount } from './plan-stage.js';
+import { planBoardHref, planBuildHref, planConflictHref, planNameInText, planRoomHref, questionCount } from './plan-stage.js';
 
 /** What the owner must actually do for a notice-only kind — structured copy,
  * never parsed out of notification prose (prose is display data, not
@@ -244,7 +244,7 @@ export function ownerPlanRows(plans: readonly PlanBoardView[] | null | undefined
         ts: plan.repoFailure.failedAt,
         plan,
         headline: `GC couldn't create ${plan.repoFailure.name} for ${planNameInText(plan.name)}`,
-        href: planRoomHref(plan.id),
+        href: planBuildHref(plan.id),
         // A command GC names is run from the Plan page, where it stands with Copy.
         words: `${plan.repoFailure.words.replace(/`[^`]*`/gu, 'the line on the Plan page')} Nothing was handed over.`,
       }];
@@ -260,7 +260,7 @@ export function ownerPlanRows(plans: readonly PlanBoardView[] | null | undefined
         headline: change === null
           ? `The build plan for ${planNameInText(plan.name)} is ready`
           : `Version ${change.revision} is ready: approve ${change.heistTitle}'s change`,
-        href: planRoomHref(plan.id),
+        href: planBuildHref(plan.id),
       });
     }
     return rows;

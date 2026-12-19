@@ -13,7 +13,7 @@ import { safeStorage } from './lib/chat-storage.js';
 import { ownerRows } from './lib/owner-band.js';
 import { PAIRING_TOKEN_KEY } from './lib/pairing-token.js';
 import { PlanClient } from './lib/plan-client.js';
-import { boardAsked, cardAsked, deckAsked, PLAN_BOARD_PARAM, PLAN_CARD_PARAM, PLAN_DECK_PARAM } from './lib/plan-stage.js';
+import { boardAsked, buildAsked, cardAsked, deckAsked, PLAN_BOARD_PARAM, PLAN_BUILD_PARAM, PLAN_CARD_PARAM, PLAN_DECK_PARAM } from './lib/plan-stage.js';
 import { applyTheme, getTheme, setTheme } from './theme.js';
 import { watchChromeHeight } from './ui/chrome-height.js';
 import { mustGet } from './ui/dom.js';
@@ -67,11 +67,13 @@ if (token === null || token === '') {
   const openDeck = deckAsked(location.search);
   const openCard = cardAsked(location.search);
   const openBoard = boardAsked(location.search);
-  if (openDeck || openCard !== null || openBoard) {
+  const openBuild = buildAsked(location.search);
+  if (openDeck || openCard !== null || openBoard || openBuild) {
     const address = new URL(location.href);
     address.searchParams.delete(PLAN_DECK_PARAM);
     address.searchParams.delete(PLAN_CARD_PARAM);
     address.searchParams.delete(PLAN_BOARD_PARAM);
+    address.searchParams.delete(PLAN_BUILD_PARAM);
     history.replaceState(history.state, '', `${address.pathname}${address.search}${address.hash}`);
   }
   const view = new PlanRoomView({
@@ -83,6 +85,7 @@ if (token === null || token === '') {
     mountDeck: mountPlanDeck,
     onUnauthorized: showPairing,
     deckAsked: openDeck,
+    buildAsked: openBuild,
     ...(openCard === null ? {} : { cardAsked: openCard }),
     forYouRoot: mustGet('plan-for-you'),
     onCounts: (counts) => {

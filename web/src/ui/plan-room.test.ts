@@ -151,7 +151,7 @@ interface OpenStream {
   readonly fail: (error: unknown) => void;
 }
 
-function harness(options: { path?: string | null; mountDeck?: PlanDeckMount; stored?: string; reconnectDelaysMs?: readonly number[]; stuckReadMs?: number; blueprintParts?: PlanBlueprintParts; cardAsked?: string | null; deckAsked?: boolean } = {}) {
+function harness(options: { path?: string | null; mountDeck?: PlanDeckMount; stored?: string; reconnectDelaysMs?: readonly number[]; stuckReadMs?: number; blueprintParts?: PlanBlueprintParts; cardAsked?: string | null; deckAsked?: boolean; buildAsked?: boolean } = {}) {
   const views = new Map<string, PlanViewJson>([
     [PLAN, {
       plan: { ...summary(PLAN, 'Pantry Pal'), blueprintRevision: 3 },
@@ -362,6 +362,7 @@ function harness(options: { path?: string | null; mountDeck?: PlanDeckMount; sto
     ...(options.blueprintParts === undefined ? {} : { blueprintParts: options.blueprintParts }),
     ...(options.cardAsked === undefined ? {} : { cardAsked: options.cardAsked }),
     ...(options.deckAsked === undefined ? {} : { deckAsked: options.deckAsked }),
+    ...(options.buildAsked === undefined ? {} : { buildAsked: options.buildAsked }),
   });
   madeRooms.push(view);
   const $ = <T extends HTMLElement = HTMLElement>(selector: string): T => root.querySelector<T>(selector) ?? pickerRoot.querySelector<T>(selector) ?? forYouRoot.querySelector<T>(selector)!;
@@ -2894,6 +2895,39 @@ describe('the build in the Plan room', () => {
     return { drawn, parts: { sections } };
   };
 
+  it('turns FOR YOU\'s build plan row yellow with GC\'s words when an approval leaves nothing to approve; with heists left, the row stays to approve the rest', async () => {
+    const ready = { total: 5, merged: 0, ready: 0, failed: 0, held: 0, started: false, unreadable: false, approvable: true };
+    const approvedOf = (keys: readonly string[]): PlanBuildApprovedJson => ({
+      approval: { approvalId: 'v3-1', planId: PLAN, revision: 3, sha256: 'b'.repeat(64), selected: [...keys], moved: [], cancelled: [], blueprintFile: true, repo: 'pantry-pal', after: null, approvedAt: 't' },
+      handedOver: keys.map((key) => ({ key, title: key, entryId: `e-${key}`, state: 'queued' as const })),
+      cancelled: [], again: false, words: `GC queued ${keys.length} heists.`,
+    });
+    /** GC's build view with `keys` handed over, the rest never approved. */
+    const handed = (keys: readonly string[], approvable: boolean): PlanBuildJson => {
+      const read = buildRead({}, PLAN, approvable);
+      return { ...read, heists: read.heists.filter((heist) => keys.includes(heist.key)), approvals: keys.length === 0 ? [] : [{ ...read.approvals[0]!, selected: [...keys] }] };
+    };
+    const { drawn, parts } = drawing();
+    const h = harness({ blueprintParts: parts });
+    withAgreed(h);
+    h.views.set(PLAN, { ...h.views.get(PLAN)!, questions: [] });
+    h.client.build.mockResolvedValue(handed([], true));
+    await h.view.start();
+    h.forYou(ownerRowsOf(boardPlanOf(h.views.get(PLAN)!, { build: ready })));
+    expect(h.fyRow('build')).not.toBeNull();
+    // Three of five: two are left to approve.
+    h.client.approveBuild.mockResolvedValueOnce(approvedOf(KEYS.slice(0, 3)));
+    h.client.build.mockResolvedValue(handed(KEYS.slice(0, 3), true));
+    await drawn.at(-1)!.actions.approveBuild!({ revision: 3, sha256: 'b'.repeat(64), selected: KEYS.slice(0, 3), blueprintFile: true });
+    expect([h.fyRow('build') !== null, h.fyRow('answered')]).toEqual([true, null]);
+    // The rest: nothing is left (the build rules' own ticks say so before
+    // it goes), and the row turns yellow with GC's words.
+    h.client.approveBuild.mockResolvedValueOnce(approvedOf(KEYS.slice(3)));
+    h.client.build.mockResolvedValue(handed(KEYS, false));
+    await drawn.at(-1)!.actions.approveBuild!({ revision: 3, sha256: 'b'.repeat(64), selected: KEYS.slice(3), blueprintFile: true });
+    expect([h.fyRow('build'), h.fyRow('answered')?.querySelector('.plan-fy__title')?.textContent]).toEqual([null, 'GC queued 2 heists.']);
+  });
+
   it('counts what the build waits on for the end card, dots Build plan only for a heist that stopped (FOR YOU lists Approve and the merge), and says where it stands as the cards do', async () => {
     const h = harness();
     withAgreed(h);
@@ -3608,6 +3642,31 @@ describe('the Blueprint as six chapters in the room (owner ruling 2026-12-19, lo
     blueprintFile: { path: '.gru-command/plans/pantry-pal-00000000.md', current: true },
     approvals: [{ approvalId: 'v3-1', planId, revision: 3, sha256: 'b'.repeat(64), selected: [], moved: [], cancelled: [], blueprintFile: true, repo: 'pantry-pal', after: null, approvedAt: 't' }],
     mergedBy: 'owner', notesWaiting: [],
+  });
+
+  it('opens BUILD\'s "Open the build plan" (?build=1) under its FOR YOU row once the plan and BUILD\'s rows are read, once; with no such row, at the Build plan chapter', async () => {
+    const ready = { total: 5, merged: 0, ready: 0, failed: 0, held: 0, started: false, unreadable: false, approvable: true };
+    const h = harness({ buildAsked: true });
+    agreedPlan(h, []);
+    await h.view.start();
+    // Not before BUILD's rows are read.
+    expect([onScreen(h), h.forYouRoot.querySelector('#plan-fy-open-build')]).toEqual(['idea', null]);
+    const rows = () => ownerRowsOf(boardPlanOf(h.views.get(PLAN)!, { build: ready }));
+    h.forYou(rows());
+    const panel = h.forYouRoot.querySelector<HTMLElement>('#plan-fy-open-build')!;
+    expect([h.fyRow('build')!.querySelector('.plan-fy__act')!.getAttribute('aria-expanded'), panel.querySelector('.plan-fy__build')!.childElementCount > 0, panel.querySelector('.plan-fy__reading')]).toEqual(['true', true, null]);
+    // Once: folded, a later snapshot leaves it folded.
+    h.fyRow('build')!.querySelector<HTMLButtonElement>('.plan-fy__act')!.click();
+    h.forYou(rows());
+    expect(h.forYouRoot.querySelector('#plan-fy-open-build')).toBeNull();
+    document.body.replaceChildren();
+
+    // Nothing to approve: the Build plan chapter.
+    const none = harness({ buildAsked: true });
+    agreedPlan(none, []);
+    await none.view.start();
+    none.forYou();
+    expect(onScreen(none)).toBe('build');
   });
 
   it('opens a plan on Build plan once it is approved, else on The idea: a waiting card neither picks the chapter nor dots its stop (FOR YOU lists it)', async () => {

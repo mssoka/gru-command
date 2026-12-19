@@ -31,6 +31,7 @@ import {
   forYouHeadline,
   type AnswerFacts,
   type BandAnswer,
+  type BandKind,
   type BandLine,
 } from '../lib/plan-for-you.js';
 import type { OwnerPlanRow, OwnerPrRow } from '../lib/owner-band.js';
@@ -92,7 +93,9 @@ export class PlanForYouBand {
   private readonly parts = new Map<string, RowParts>();
   private input: PlanForYouInput | null = null;
   /** The row whose answer is open under it, and its panel. */
-  private open: { readonly actionId: string; readonly panel: HTMLElement; readonly kind: BandLine['kind'] } | null = null;
+  /** The answer open under its row; `waiting` holds the build plan's place
+   * while it is not drawn yet (it is lent on the next draw that can). */
+  private open: { readonly actionId: string; readonly panel: HTMLElement; readonly kind: BandLine['kind']; waiting: HTMLElement | null } | null = null;
   /** Answers given on this page, by the row they answered, for the plan. */
   private answers = new Map<string, BandAnswer & { readonly rowTs: string | null }>();
   private answersFor: string | null = null;
@@ -237,6 +240,15 @@ export class PlanForYouBand {
     return true;
   }
 
+  /** Opens the first row of these kinds as its button does (BUILD's "Open
+   * the build plan" arriving); false when none is on the band. */
+  openKind(kinds: readonly BandKind[]): boolean {
+    const line = this.lines().find((candidate) => kinds.includes(candidate.kind));
+    if (line === undefined) return false;
+    if (this.open?.actionId !== line.actionId) this.press(line.actionId);
+    return true;
+  }
+
   /** The plan changed or the page leaves it: a lent build plan goes back. */
   close(): void {
     if (this.open !== null) this.fold(false);
@@ -250,8 +262,27 @@ export class PlanForYouBand {
       this.answersFor = input.planId;
     }
     this.input = input;
+    const held = this.open?.panel.isConnected === true ? { panel: this.open.panel, top: this.open.panel.getBoundingClientRect().top } : null;
     this.prune();
     this.draw();
+    this.lendWaiting();
+    // A row coming or going above the open answer leaves the answer where
+    // it stood, as the build plan keeps what the pointer is on (#693).
+    if (held !== null && this.open?.panel === held.panel && held.panel.isConnected) {
+      const moved = held.panel.getBoundingClientRect().top - held.top;
+      if (Math.abs(moved) >= 1) this.root.ownerDocument.defaultView?.scrollBy(0, moved);
+    }
+  }
+
+  /** A build plan not drawn when its row opened (BUILD's link arriving
+   * before the plan was read) is lent once it is. */
+  private lendWaiting(): void {
+    const open = this.open;
+    const host = open?.waiting ?? null;
+    if (open == null || host === null || !this.hooks.lendBuild(host)) return;
+    host.querySelector(':scope > .plan-fy__reading')?.remove();
+    open.waiting = null;
+    this.measure();
   }
 
   dispose(): void {
@@ -477,7 +508,7 @@ export class PlanForYouBand {
     const panel = el('div', 'plan-fy__open');
     panel.id = `plan-fy-open-${line.kind}`;
     panel.dataset['kind'] = line.kind;
-    this.open = { actionId: line.actionId, panel, kind: line.kind };
+    this.open = { actionId: line.actionId, panel, kind: line.kind, waiting: null };
     if (line.kind === 'board' && line.cardKey !== null) {
       const host = el('div', 'plan-fy__board');
       panel.append(host);
@@ -493,7 +524,10 @@ export class PlanForYouBand {
       bar.append(whole);
       const host = el('div', 'plan-fy__build');
       panel.append(bar, host);
-      if (!this.hooks.lendBuild(host)) host.append(el('p', 'plan-fy__reading', 'The build plan is not drawn yet.'));
+      if (!this.hooks.lendBuild(host)) {
+        host.append(el('p', 'plan-fy__reading', 'The build plan is not drawn yet.'));
+        this.open.waiting = host;
+      }
     }
     this.draw();
     // Approve, or the board, in view under the row, clear of the sticky bar
