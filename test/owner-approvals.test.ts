@@ -186,7 +186,7 @@ async function boot(options: BootOptions = {}): Promise<Harness> {
   };
 
   service.current = makeService();
-  const jevStatus = jevOffStatus(cfg.decisions.jev, new Date().toISOString(), 'owner-approvals-test');
+  const jevStatus = jevOffStatus({ model: '~typesafe/jev-latest', endpoint: 'https://openrouter.ai/api/alpha/decisions' }, new Date().toISOString(), 'owner-approvals-test');
   const board = createBoardServer({
     config: cfg,
     engine: new BoardEngine({ ledger, bus }),

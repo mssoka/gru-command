@@ -11,6 +11,7 @@ import {
   loadConfig,
   resolveModelRefreshPolicy,
   resolveSpawnPolicy,
+  retiredSectionsNotice,
 } from '../src/config.js';
 
 import { GruAwareness } from '../src/chat/awareness.js';
@@ -97,70 +98,52 @@ describe('config defaults', () => {
   });
 });
 
-describe('decision config', () => {
-  it('is strictly default-off with the verified endpoint and risk-class defaults', () => {
+describe('retired [decisions] section (Jev removed, owner ruling 2026-12-19)', () => {
+  it('a config without it names no retired section and carries no decisions settings', () => {
     const config = loadConfig({ GRU_COMMAND_HOME: tmpHome() }, '/home/tester');
-    expect(config.decisions).toEqual({
-      jev: {
-        enabled: false,
-        model: '~typesafe/jev-latest',
-        endpoint: 'https://openrouter.ai/api/alpha/decisions',
-        timeoutMs: 5_000,
-      },
-      providers: {},
-      surfaces: {},
-      thresholds: {
-        read_only: { act: 0.6, confirm: 0.4, requireConfirmOnAct: false },
-        operational: { act: 0.75, confirm: 0.55, requireConfirmOnAct: false },
-        destructive: { act: 0.85, confirm: 0.7, requireConfirmOnAct: true },
-      },
-    });
+    expect(config.retiredSections).toEqual([]);
+    expect('decisions' in config).toBe(false);
+    expect(retiredSectionsNotice(config.retiredSections)).toBeNull();
   });
 
-  it('loads explicit Jev transport and all three threshold tables', () => {
+  it('loads every form the old section took, reads none of it, and names it once', () => {
+    const forms = [
+      // The block a generated config carried, as written.
+      '[decisions.jev]\nenabled = true\nmodel = "typesafe/jev-1.13-20260917"\ntimeout_ms = 2500\n\n' +
+        '[decisions.surfaces.event_triage]\nprovider = "openrouter-jev"\nmode = "enforce"\n\n' +
+        '[decisions.providers.local]\nprotocol = "systemone"\nendpoint = "http://127.0.0.1:9/v1"\nmodel = "m"\n\n' +
+        '[decisions.thresholds.operational]\nact = 0.82\nconfirm = 0.62\nrequire_confirm_on_act = false\n',
+      // What the old loader refused: a typo, inverted bands, a destructive
+      // class without confirmation, an unknown surface.
+      '[decisions.jev]\nenabeld = true\n',
+      '[decisions.thresholds.operational]\nact = 0.5\nconfirm = 0.5\n',
+      '[decisions.thresholds.destructive]\nrequire_confirm_on_act = false\n',
+      '[decisions.surfaces]\nnot_a_surface = "local"\n',
+      // Forms a by-hand edit may leave: an empty table, dotted keys, an inline table.
+      '[decisions]\n',
+      'decisions.jev.enabled = true\n',
+      'decisions = { jev = { enabled = true } }\n',
+    ];
+    for (const form of forms) {
+      const home = tmpHome();
+      writeConfig(home, form);
+      const config = loadConfig({ GRU_COMMAND_HOME: home }, '/home/tester');
+      expect(config.retiredSections, form).toEqual(['decisions']);
+      expect('decisions' in config, form).toBe(false);
+    }
+  });
+
+  it('the notice is one plain line naming the section, and says it is ignored', () => {
+    const notice = retiredSectionsNotice(['decisions']);
+    expect(notice).toBe('config.toml still has [decisions], the settings of Jev, the decision helper GC no longer has. ' +
+      'GC ignores them; you can delete them.');
+    expect(notice).not.toContain('\n');
+  });
+
+  it('a decisions value that is not a table still loads, ignored the same way', () => {
     const home = tmpHome();
-    writeConfig(home, `
-[decisions.jev]
-enabled = true
-model = "typesafe/jev-1.13-20260917"
-endpoint = "https://openrouter.ai/api/alpha/decisions"
-timeout_ms = 2500
-
-[decisions.thresholds.read_only]
-act = 0.72
-confirm = 0.42
-require_confirm_on_act = false
-
-[decisions.thresholds.operational]
-act = 0.82
-confirm = 0.62
-require_confirm_on_act = false
-
-[decisions.thresholds.destructive]
-act = 0.92
-confirm = 0.82
-require_confirm_on_act = true
-`);
-    const decisions = loadConfig({ GRU_COMMAND_HOME: home }).decisions;
-    expect(decisions.jev).toMatchObject({ enabled: true, timeoutMs: 2_500 });
-    expect(decisions.thresholds.operational).toEqual({ act: 0.82, confirm: 0.62, requireConfirmOnAct: false });
-    expect(decisions.thresholds.destructive.requireConfirmOnAct).toBe(true);
-  });
-
-  it('rejects unknown decision keys and inverted thresholds', () => {
-    const unknownHome = tmpHome();
-    writeConfig(unknownHome, '[decisions.jev]\nenabeld = true\n');
-    expect(() => loadConfig({ GRU_COMMAND_HOME: unknownHome })).toThrow(/unknown key `enabeld`/);
-
-    const invertedHome = tmpHome();
-    writeConfig(invertedHome, '[decisions.thresholds.operational]\nact = 0.5\nconfirm = 0.5\n');
-    expect(() => loadConfig({ GRU_COMMAND_HOME: invertedHome })).toThrow(/must be less than/);
-  });
-
-  it('will not allow destructive confirmation to be configured away', () => {
-    const home = tmpHome();
-    writeConfig(home, '[decisions.thresholds.destructive]\nrequire_confirm_on_act = false\n');
-    expect(() => loadConfig({ GRU_COMMAND_HOME: home })).toThrow(/must be true/);
+    writeConfig(home, 'decisions = "off"\n');
+    expect(loadConfig({ GRU_COMMAND_HOME: home }, '/home/tester').retiredSections).toEqual(['decisions']);
   });
 });
 
@@ -773,13 +756,7 @@ describe('docs/example.config.toml', () => {
     expect(config.thinking.default).toBe('default');
     expect(config.runtimes.policies['pi']?.roles).toEqual({});
     expect(config.onboarding.mode).toBe('proposed');
-    expect(config.decisions.jev.enabled).toBe(false);
-    expect(config.decisions.surfaces).toEqual({
-      event_triage: { provider: 'openrouter-jev', mode: 'shadow' },
-      supervision_guidance: { provider: 'openrouter-jev', mode: 'shadow' },
-      escalation_triage: { provider: 'openrouter-jev', mode: 'shadow' },
-      same_blocker: { provider: 'openrouter-jev', mode: 'shadow' },
-    });
+    expect(config.retiredSections).toEqual([]);
   });
 
   it('loads its commented game-dev block when uncommented as written', () => {

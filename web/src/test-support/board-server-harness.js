@@ -23,7 +23,7 @@ export async function startBoardServerHarness(token = 'board-client-integration-
   const api = new LedgerApi(db.handle, { bus });
   const engine = new BoardEngine({ ledger: api, bus });
   const notifications = new NotificationCenter({ ledger: api, bus });
-  const jevStatus = jevOffStatus(cfg.decisions.jev, new Date().toISOString(), 'board-harness');
+  const jevStatus = jevOffStatus({ model: '~typesafe/jev-latest', endpoint: 'https://openrouter.ai/api/alpha/decisions' }, new Date().toISOString(), 'board-harness');
   const board = createBoardServer({
     config: cfg,
     engine,

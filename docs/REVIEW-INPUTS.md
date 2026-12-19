@@ -773,9 +773,8 @@ incompatible mode/lens pack or lens model lineage so a fresh review can run
 while refusing a mode/lens pack or lens model change since freeze with
 "mode/lens pack changed since freeze — a new review is required". Lenses
 without a `[game_dev] lens_profiles` override inherit the `reviewer` default
-binding at freeze; task profiles live under `[game_dev.profiles.<name>]` and
-are unrelated to the decision provider profiles under
-`[decisions.providers.<name>]`. Software repositories freeze no game fields and run the
+binding at freeze; task profiles live under `[game_dev.profiles.<name>]`.
+Software repositories freeze no game fields and run the
 unchanged software catalog, prompts and snapshot bytes. The host-owned PR
 description section (`<!-- gc-test-checklist:begin/end -->`) is spliced and
 repaired idempotently while `[pr_media]` allows autonomous writes, and

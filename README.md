@@ -128,8 +128,7 @@ What it adds for that repository:
   technical limits and a test plan.
 - **Task profiles** — configurable runtime/model/thinking bindings for the
   work. Task profiles are game-dev only and live under
-  `[game_dev.profiles.<name>]`; they are unrelated to the decision provider
-  profiles under `[decisions.providers.<name>]`. Built-in defaults: `designer`
+  `[game_dev.profiles.<name>]`. Built-in defaults: `designer`
   (`claude-code` / `fable`), `engineer` (`claude-code` / `opus`), `reviewer`
   (`claude-code` / `opus`) and `quick` (`claude-code` / `sonnet`). Any
   profile can be overridden or added — for example a designer model served
