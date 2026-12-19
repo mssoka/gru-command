@@ -27,6 +27,7 @@ import type { PlanBoardHistoryEntryJson } from '../lib/plan-client.js';
 import type { PlanBuildApproveInput, PlanBuildApprovedJson, PlanBuildJson } from '../lib/plan-client.js';
 import type { PlanCardJson, PlanCardOptionJson, PlanQuestionJson } from '../lib/plan-deck.js';
 import { approvalEffect, blockedTicks, buildFactsOf, tickKind } from '../../../src/plans/build-rules.js';
+import { DEFAULT_BUILD_HEIST_PROFILE } from '../../../src/plans/profile-names.js';
 import { APPROVE_BOARD_LABEL, boardReleases, boardOptionOrder, boardWait } from '../lib/plan-board.js';
 import { el } from './dom.js';
 import type { PictureTile } from './plan-pictures.js';
@@ -71,6 +72,9 @@ export interface PlanBoardOptions {
    * snapshot re-render restores focus to the control the owner was on). */
   readonly focusPrefix?: string;
   readonly pictures: PlanBoardPictures;
+  /** In a game plan, the task profile the owner picked on the waves for a
+   * heist, if any (the Plan room's waves; FOR YOU has none). */
+  readonly profileFor?: (key: string) => string | undefined;
   /** Approve the choice and its released heists in one request. */
   onApprove(input: PlanBuildApproveInput): Promise<PlanBuildApprovedJson>;
   /** Send a message about this card without answering it. */
@@ -397,6 +401,9 @@ export function mountPlanBoard(root: HTMLElement, options: PlanBoardOptions): Pl
   interface Computed {
     readonly wait: string | null;
     readonly ticks: readonly string[];
+    /** In a game plan, the profile each released heist handed over for the
+     * first time goes with, as the waves would send it. */
+    readonly profiles?: Readonly<Record<string, string>>;
     readonly copy: boolean;
     readonly refused: string | null;
     /** Released heists the approval hands over again carrying the choice. */
@@ -505,7 +512,19 @@ export function mountPlanBoard(root: HTMLElement, options: PlanBoardOptions): Pl
       refusal: refused,
       releases: tickable.length,
     });
-    return { wait, ticks: tickable, copy, refused, again: goesAgain(build, released) };
+    // A game plan: each heist handed over for the first time goes with a
+    // profile, as the waves send it (the owner's pick there, else the
+    // Blueprint's, else GC's default); GC refuses one with none.
+    const profiles: Record<string, string> = {};
+    if (build.gameDev === true) {
+      for (const key of tickable) {
+        if (tickKind(facts, key) !== 'build') continue;
+        const own = buildPlan.heists.find((heist) => heist.key === key)?.profile;
+        const chosen = current.profileFor?.(key) ?? own ?? DEFAULT_BUILD_HEIST_PROFILE;
+        if (chosen !== own) profiles[key] = chosen;
+      }
+    }
+    return { wait, ticks: tickable, copy, refused, again: goesAgain(build, released), ...(build.gameDev === true ? { profiles } : {}) };
   }
 
   function setRefusal(message: string | null): void {
@@ -561,6 +580,7 @@ export function mountPlanBoard(root: HTMLElement, options: PlanBoardOptions): Pl
         sha256: current.build.sha256,
         selected: state.ticks,
         blueprintFile: state.copy,
+        ...(state.profiles === undefined ? {} : { profiles: state.profiles }),
         decision: {
           key: question.key,
           optionId: selected,

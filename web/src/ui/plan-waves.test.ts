@@ -16,7 +16,7 @@ import {
 } from '../lib/plan-client.js';
 import type { BlueprintActions, BlueprintPartHandle, BlueprintView } from './plan-blueprint.js';
 import { holdNoteForm, type NoteForm } from './plan-notes.js';
-import { forgetWavesChoices, wavesPart } from './plan-waves.js';
+import { forgetWavesChoices, spendWavesProfileChoices, wavesProfileChoice, wavesPart } from './plan-waves.js';
 
 /**
  * The waves view (#693 phase 3): the build plan as columns of heists,
@@ -1434,6 +1434,21 @@ describe('GAME DEV profile controls', () => {
       revision: 3, sha256: 'a'.repeat(64), selected: KEYS, blueprintFile: true,
       profiles: { 'shared-list': 'engineer' },
     });
+  });
+
+  it('lends a board approval the profile picked here, while the heist reads as it did, and forgets it once spent', () => {
+    const r = rig();
+    r.draw({ plan: { ...plan, gameDev: true }, blueprint: revision(3, gameDoc), build: gameView() });
+    const select = r.$<HTMLSelectElement>('.plan-waves__card[data-key="shared-list"] .plan-waves__profile-select');
+    select.value = 'quick';
+    select.dispatchEvent(new Event('change', { bubbles: true }));
+    expect(wavesProfileChoice(plan.id, gameDoc, 'shared-list')).toBe('quick');
+    expect(wavesProfileChoice(plan.id, gameDoc, 'offline-ticks')).toBeUndefined();
+    // A pick made on a heist Margo has since changed holds no more.
+    const changed = { ...gameDoc, build: { heists: gameDoc.build!.heists.map((heist) => (heist.key === 'shared-list' ? { ...heist, goal: `${heist.goal} Now with photos.` } : heist)) } } as typeof gameDoc;
+    expect(wavesProfileChoice(plan.id, changed, 'shared-list')).toBeUndefined();
+    spendWavesProfileChoices(plan.id, ['shared-list']);
+    expect(wavesProfileChoice(plan.id, gameDoc, 'shared-list')).toBeUndefined();
   });
 
   it('shows the effective profile read-only once the heists are handed over', () => {

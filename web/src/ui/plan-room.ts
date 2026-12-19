@@ -34,7 +34,7 @@ import { BLUEPRINT_SHOWN_EVENT, blueprintPaneTitle, blueprintSections, mountPlan
 import { ChallengePanel, type ChallengeActions } from './plan-challenge.js';
 import { ResearchPanel, type ResearchActions } from './plan-research.js';
 import { flowPart } from './plan-flow.js';
-import { wavesPart } from './plan-waves.js';
+import { spendWavesProfileChoices, wavesProfileChoice, wavesPart } from './plan-waves.js';
 import { jobHref } from '../lib/plan-waves.js';
 import type { BlueprintDocument, BuildPlan } from '../../../src/plans/blueprint-doc.js';
 import { PICTURE_FILE_MAX_BYTES, type OwnerMediaKind, type OwnerMediaType } from '../../../src/plans/pictures.js';
@@ -1734,6 +1734,9 @@ export class PlanRoomView {
       archived: view.plan.status === 'archived',
       embedded: true,
       readOnlyReason: older ? 'You are reading an older Blueprint version: return to the latest version to approve this board.' : null,
+      // A game plan: a profile picked on the waves goes with the board's
+      // approval of that heist.
+      ...(document === null ? {} : { profileFor: (key: string) => wavesProfileChoice(planId, document, key) }),
       ...(question.status === 'open' && this.boardDrafts.has(slot) ? { draft: this.boardDrafts.get(slot)! } : {}),
       onDraft: (draft) => { this.boardDrafts.set(slot, draft); },
       initialError: this.boardErrors.get(slot) ?? null,
@@ -1745,6 +1748,7 @@ export class PlanRoomView {
       onApprove: async (input) => {
         try {
           const result = await this.client.approveBuild(planId, input);
+          spendWavesProfileChoices(planId, result.handedOver.map((entry) => entry.key));
           this.boardDrafts.delete(slot);
           this.boardErrors.delete(slot);
           if (planId === this.planId) await this.refresh();

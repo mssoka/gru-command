@@ -167,6 +167,22 @@ function choicesFor(planId: string): PlanChoices {
   return kept;
 }
 
+/** The task profile the owner picked here for a heist, while the heist
+ * reads as it did when picked: a board approved from its own card sends it
+ * as the waves would (a game plan). */
+export function wavesProfileChoice(planId: string, doc: Pick<BlueprintDocument, 'requirements' | 'flow'> & { readonly build: BuildPlan | null }, key: string): string | undefined {
+  const kept = choicesByPlan.get(planId)?.profiles.get(key);
+  const heist = doc.build?.heists.find((entry) => entry.key === key);
+  return kept === undefined || heist === undefined || profileReading(doc, heist) !== kept.reading ? undefined : kept.profile;
+}
+
+/** The picks of heists an approval handed over: spent, as the waves' own
+ * approval spends them. */
+export function spendWavesProfileChoices(planId: string, keys: readonly string[]): void {
+  const kept = choicesByPlan.get(planId);
+  for (const key of keys) kept?.profiles.delete(key);
+}
+
 /** Forget every plan's choices: for tests, as a page load does. */
 export function forgetWavesChoices(): void {
   choicesByPlan.clear();

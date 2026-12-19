@@ -294,6 +294,11 @@ How a profile is chosen and kept:
   changing it, so nothing is handed over again.
 - A profile you pick for a heist you leave unticked stays picked for the
   next approval, until Margo rewrites that heist.
+- A decision board's approval hands its released heists over too: for each
+  one handed over for the first time it sends the profile you picked on the
+  waves, else the Blueprint's, else `engineer`, as Approve on the waves
+  does. FOR YOU's board has no waves, so it sends the Blueprint's or
+  `engineer`.
 - On dispatch, GC resolves the profile's runtime, model and thinking level
   once and records them with the job. Resume, retry, fix directives and
   supervisor restarts reuse that exact assignment.

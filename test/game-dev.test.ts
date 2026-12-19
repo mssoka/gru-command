@@ -647,6 +647,30 @@ describe('a repository turned game-dev with a plan in flight', () => {
     expect(String(none.body['detail'])).not.toContain('Shared list');
   });
 
+  it('takes a board approval that releases a heist with no profile only with the profile the board sends', async () => {
+    const gameRepos: string[] = [];
+    const h = await handoffFixture({ gameDev: { repos: gameRepos, profileChoices: heistProfileChoices(configWith('')) } });
+    const planId = h.agreedPlan('pantry', pantryPalAgreedDocument(), [], false);
+    expect((await h.approve(planId, ['shared-list'])).status).toBe(200);
+    h.ledger.askPlanQuestions(planId, [{
+      key: 'board-layout', kind: 'options', question: 'How should the pantry look?', context: 'The shared list is where you check what you have.',
+      recommendation: 'A list reads quickest in the shop.', recommendedOption: 'list', board: { releases: ['barcode-scanning'] },
+      options: ['list', 'grid'].map((id) => ({ id, label: id, consequence: `Choosing ${id} means this.`, tradeoffs: 'You give this up.' })),
+    }]);
+    gameRepos.push('pantry');
+    const view = await h.buildView(planId);
+    const decide = (extra: Record<string, unknown>) => h.call('POST', `/api/plans/${planId}/build/approve`, {
+      surface: 'plan-room', revision: view.revision, sha256: view.sha256, selected: ['barcode-scanning'], blueprintFile: false,
+      decision: { key: 'board-layout', optionId: 'grid', note: null, cardRevision: 1 }, ...extra,
+    });
+    const bare = await decide({});
+    expect(bare.status).toBe(409);
+    expect(String(bare.body['detail'])).toContain('Barcode scanning has none');
+    const sent = await decide({ profiles: { 'barcode-scanning': 'engineer' } });
+    expect(sent.status, JSON.stringify(sent.body)).toBe(200);
+    expect((JSON.parse(entriesByHeist(h).get('barcode-scanning')!.briefing) as { heist: { profile?: string } }).heist.profile).toBe('engineer');
+  });
+
   it('lets Margo leave the heists handed over before without a profile', async () => {
     const gameRepos: string[] = [];
     const h = await handoffFixture({ gameDev: { repos: gameRepos, profileChoices: heistProfileChoices(configWith('')) } });
