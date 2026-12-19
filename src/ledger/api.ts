@@ -16472,8 +16472,12 @@ export class LedgerApi {
    * the note's words must all appear, whole and in order, in one message the
    * owner wrote in this plan (case, punctuation and quote marks aside), and
    * it never replaces an answer the owner gave on the card.
+   * `options.wake: false` records the owner's answer without a wake claim:
+   * the board approval passes it, since the approval itself records the
+   * choice under an agreed Blueprint and starts no Margo turn (owner ruling
+   * 2026-12-19). Every other owner answer claims a wake as before.
    */
-  answerPlanQuestion(id: string, key: string, value: unknown, by: PlanAnswerer = 'owner', now = nowIso()): PlanQuestion {
+  answerPlanQuestion(id: string, key: string, value: unknown, by: PlanAnswerer = 'owner', now = nowIso(), options: { readonly wake?: boolean } = {}): PlanQuestion {
     return this.transaction(() => {
       this.requireOpenPlan(id);
       const question = this.requirePlanQuestion(id, key);
@@ -16519,7 +16523,7 @@ export class LedgerApi {
         payload: {
           planId: id, key, cardRevision: input.cardRevision, answer: input.answer, note: input.note, by,
           says: answerWords, changed: question.status === 'answered',
-          ...(by === 'owner' && !quietConflict ? { wakeClaim: { planId: id, key, answeredAt: now } } : {}),
+          ...(by === 'owner' && !quietConflict && options.wake !== false ? { wakeClaim: { planId: id, key, answeredAt: now } } : {}),
         },
       });
       // An answered conflict leaves a place in the deck for one that waits,

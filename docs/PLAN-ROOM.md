@@ -500,8 +500,13 @@ check: GC takes her writes only during the turn of the plan they name.
   event, so a replay, retry or restart never wakes twice; answers from
   before wake claims existed wake nobody on boot. An owner answer resets
   the follow-up limit, as a message does. A keep or star, a conflict card
-  answered "Leave the plan as it is", and anything on an archived plan
-  start no turn.
+  answered "Leave the plan as it is", a decision board's choice recorded by
+  its approval, and anything on an archived plan start no turn. The board
+  approval (always under an agreed Blueprint) records the choice and hands
+  the heists over itself, so its answer writes no wake claim (owner ruling
+  2026-12-19); Margo reads the choice at her next turn. What asks for a
+  change still wakes her: **Ask for another take** and chat are messages,
+  and a board answered on its own outside the approval keeps its claim.
 - **Her reply is what she says after her last tool call.** What she says
   while she works is shown live and not kept. A reply to a turn that answered
   only one card's question carries that card's key.

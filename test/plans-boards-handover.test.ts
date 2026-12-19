@@ -305,3 +305,31 @@ describe('a board\'s spent pictures leave the plan\'s picture budget (#745 revie
     expect(counted(h, planId)).toBe(48);
   });
 });
+
+describe('a board approval starts no Margo turn (owner ruling 2026-12-19)', () => {
+  it('records the board choice with no wake claim, while a deck answer and a board answered on its own still claim', async () => {
+    const h = await handoffFixture();
+    const planId = h.agreedPlan();
+    const answered = (key: string): readonly Record<string, unknown>[] => h.ledger.listEvents({ limit: 500 })
+      .filter((event) => event.kind === 'plan.question.answered' && (event.payload as { key?: unknown }).key === key)
+      .map((event) => event.payload as Record<string, unknown>);
+    const claimed = (key: string, plan = planId): boolean => h.ledger.planAnswerWakeClaims(plan).some((claim) => claim.key === key);
+    askBoard(h, planId, ['shared-list']);
+    const approved = await approveBoard(h, planId, ['shared-list']);
+    expect(approved.status, JSON.stringify(approved.body)).toBe(200);
+    expect(answered('board-layout')).toHaveLength(1);
+    expect(answered('board-layout')[0]!['wakeClaim']).toBeUndefined();
+    expect(claimed('board-layout')).toBe(false);
+    // A board answered on its own, outside the approval, still wakes her.
+    h.ledger.askPlanQuestions(planId, [{ ...BOARD_BODY, key: 'board-colour', kind: 'options', board: { releases: [] } }]);
+    const own = await h.call('POST', `/api/plans/${planId}/questions/board-colour/answer`, { answer: { kind: 'option', optionId: 'list' }, note: null, cardRevision: 1 });
+    expect(own.status, JSON.stringify(own.body)).toBe(200);
+    expect(claimed('board-colour')).toBe(true);
+    // So does an ordinary card answered in the deck (a plan still drafting).
+    const drafting = h.ledger.createPlan({ name: 'Weekly shop', repo: null }, () => false).id;
+    h.ledger.askPlanQuestions(drafting, [{ ...BOARD_BODY, key: 'shop-day', kind: 'options' }]);
+    const deck = await h.call('POST', `/api/plans/${drafting}/questions/shop-day/answer`, { answer: { kind: 'option', optionId: 'grid' }, note: null, cardRevision: 1 });
+    expect(deck.status, JSON.stringify(deck.body)).toBe(200);
+    expect(claimed('shop-day', drafting)).toBe(true);
+  });
+});

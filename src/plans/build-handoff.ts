@@ -1299,7 +1299,7 @@ export function createBuildHandoff(options: BuildHandoffOptions): BuildHandoff {
             answer: { kind: 'option', optionId: boardDecisionInput.optionId },
             note: boardDecisionInput.note,
             cardRevision: boardDecisionInput.cardRevision,
-          }, 'owner');
+          }, 'owner', undefined, { wake: false });
         }
         const afterAnswer = boardDecisionInput === undefined ? fresh : stillAsRead(planId, latest);
         const currentQuestions = afterAnswer.questions;
