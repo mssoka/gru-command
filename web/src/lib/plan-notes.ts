@@ -316,33 +316,39 @@ export function barSpot(
 }
 
 /** Where the bar for selected words goes on a touch screen. The selected
- * words stay clear, always; then the controls. At the bottom of the
- * screen, out of the way of the system's own menu by the words, unless it
- * would cover the words or a control there (a note's buttons, say); then
- * placed from the top (`top`, in the window), in the part's column
- * (`column`, across): at the top or just under a control that stands
- * there (on a phone, the app's own header) or under the words, in the top
- * half of the screen first, then lower down. With no spot clear of both,
- * one clear of the words, over a control; with none clear of the words
- * (a short screen, the words filling it), no bar (`none`): the block's
- * own Add a note does it. */
+ * words stay clear, always, and so does what is `taken` (a chapter's Back
+ * and Next, which hold the bottom of a phone's screen), as the screen's
+ * edge is; then the controls. At the bottom of the screen, out of the way
+ * of the system's own menu by the words, unless it would cover the words,
+ * what is taken or a control there (a note's buttons, say); then placed
+ * from the top (`top`, in the window), in the part's column (`column`,
+ * across): at the top or just under a control that stands there (on a
+ * phone, the app's own header) or under the words, in the top half of the
+ * screen first, then lower down. With no spot clear of the controls and
+ * its margin, one clear of the controls themselves (a gap that holds the
+ * bar but not its margins); then one over a control; with none clear of
+ * the words (a short screen, the words filling it), no bar (`none`): the
+ * block's own Add a note does it. */
 export function touchBarSpot(
   words: WindowBox,
   barHeight: number,
   screenHeight: number,
   column: WindowBox,
   controls: readonly WindowBox[],
+  taken: readonly WindowBox[] = [],
 ): { readonly edge: 'bottom' } | { readonly edge: 'top'; readonly top: number } | { readonly edge: 'none' } {
   const band = (top: number): WindowBox => ({ left: column.left, top: top - BAR_GAP, width: column.width, height: barHeight + 2 * BAR_GAP });
+  const own = (top: number): WindowBox => ({ left: column.left, top, width: column.width, height: barHeight });
   const meets = (a: WindowBox, b: WindowBox): boolean => a.top < b.top + b.height && b.top < a.top + a.height && a.left < b.left + b.width && b.left < a.left + a.width;
-  const clearOfWords = (top: number): boolean => !meets(band(top), words);
+  const clearOfWords = (top: number): boolean => !meets(band(top), words) && taken.every((box) => !meets(band(top), box));
   const clear = (top: number): boolean => clearOfWords(top) && controls.every((box) => !meets(band(top), box));
+  const clearOfControls = (top: number): boolean => clearOfWords(top) && controls.every((box) => !meets(own(top), box));
   const bottom = screenHeight - barHeight - BAR_GAP;
-  const tops = [BAR_GAP, ...[...controls, words].map((box) => box.top + box.height + BAR_GAP)]
+  const tops = [BAR_GAP, ...[...controls, ...taken, words].map((box) => box.top + box.height + BAR_GAP)]
     .filter((candidate) => candidate >= BAR_GAP && candidate <= bottom)
     .sort((a, b) => a - b);
   const upper = tops.filter((candidate) => candidate + barHeight <= screenHeight / 2);
-  for (const fits of [clear, clearOfWords]) {
+  for (const fits of [clear, clearOfControls, clearOfWords]) {
     if (fits(bottom)) return { edge: 'bottom' };
     const top = upper.find(fits) ?? tops.find(fits);
     if (top !== undefined) return { edge: 'top', top };

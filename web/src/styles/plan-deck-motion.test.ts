@@ -179,8 +179,16 @@ function movingUnderReduce(css: string): { readonly moving: readonly string[]; r
 describe('the question deck and the Plan room move without fading (#693)', () => {
   it('have no keyframes that change opacity or filter', () => {
     expect(keyframes(DECK).map((frame) => frame.name)).toEqual(expect.arrayContaining(['plan-deck-card-in', 'plan-deck-stamp', 'plan-deck-fly']));
-    expect(keyframes(ROOM).map((frame) => frame.name)).toEqual(['plan-pulse']);
+    expect(keyframes(ROOM).map((frame) => frame.name)).toEqual(['plan-pulse', 'plan-chapter-next', 'plan-chapter-back', 'plan-chapter-flash']);
     for (const frame of [...keyframes(DECK), ...keyframes(ROOM)]) expect(frame.body, `@keyframes ${frame.name}`).not.toMatch(/opacity|filter/u);
+  });
+
+  it('slide a Blueprint chapter on by transform only, and light a spot by its shadow (owner ruling 2026-12-19)', () => {
+    const body = new Map(keyframes(ROOM).map((frame) => [frame.name, frame.body]));
+    const properties = (name: string): readonly string[] => [...new Set([...(body.get(name) ?? '').matchAll(/([a-z-]+)\s*:/gu)].map((match) => match[1]!))];
+    expect(properties('plan-chapter-next')).toEqual(['transform']);
+    expect(properties('plan-chapter-back')).toEqual(['transform']);
+    expect(properties('plan-chapter-flash')).toEqual(['box-shadow']);
   });
 
   it('transition transform and shadow only, never opacity, filter, a background or all', () => {
@@ -217,7 +225,8 @@ describe('the question deck and the Plan room move without fading (#693)', () =>
     // dots and confetti all move when motion is on.
     expect(deck.moving.length).toBeGreaterThanOrEqual(10);
     expect(deck.loose).toEqual([]);
-    // The room's one animation, her working dot, runs only when motion is on.
+    // The room's animations — her working dot, a chapter sliding on, a spot
+    // lit by a link — run only when motion is on.
     expect(movingUnderReduce(ROOM)).toEqual({ moving: [], loose: [] });
   });
 });

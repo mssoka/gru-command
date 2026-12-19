@@ -853,6 +853,9 @@ export interface NoNote {
 
 /** What the bar never covers: anything the owner can press or type in. */
 const BAR_CONTROLS = 'button, a[href], input, select, textarea, summary, [role="button"], [tabindex]:not([tabindex="-1"])';
+/** Areas the bar never covers on a touch screen, as the screen's edge (a
+ * chapter's Back and Next, `data-keep-clear`). */
+const BAR_KEEP_CLEAR = '[data-keep-clear]';
 
 /**
  * Offers Add a note while the owner has words selected in one part of the
@@ -977,8 +980,9 @@ export class SelectionBar {
   /** With a mouse, above the words and clear of every control, in the
    * column of the part they are in (`barSpot`); on a touch screen at the
    * bottom of the screen, or placed from the top of the part's column when
-   * the words or a control are under it, and not at all when no spot is
-   * clear of the words (`touchBarSpot`). */
+   * the words, a control or an area kept clear (a chapter's Back and Next)
+   * are under it, and not at all when no spot is clear of the words
+   * (`touchBarSpot`). */
   private place(range: Range, part: HTMLElement): void {
     const rect = typeof range.getBoundingClientRect === 'function' ? range.getBoundingClientRect() : null;
     if (rect === null) return;
@@ -1006,7 +1010,11 @@ export class SelectionBar {
       const topHeight = this.root.offsetHeight;
       this.root.classList.remove('plan-note-bar--top');
       const bottomHeight = this.root.offsetHeight;
-      const spot = touchBarSpot(rect, Math.max(topHeight, bottomHeight), window.innerHeight, column, controls);
+      const taken = [...document.querySelectorAll<HTMLElement>(BAR_KEEP_CLEAR)]
+        .filter((area) => !this.root.contains(area))
+        .map((area) => area.getBoundingClientRect())
+        .filter((box) => box.width > 0 && box.height > 0);
+      const spot = touchBarSpot(rect, Math.max(topHeight, bottomHeight), window.innerHeight, column, controls, taken);
       // Never over the words: with no room, the block's own Add a note does it.
       if (spot.edge === 'none') {
         this.root.hidden = true;

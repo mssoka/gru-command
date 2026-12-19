@@ -21,6 +21,8 @@ async function control(page: Page, route: string): Promise<void> {
 }
 
 async function say(page: Page, text: string, version: number): Promise<void> {
+  // Below 1100px one pane shows at a time: Margo's, to talk to her.
+  if (await page.locator('#plan-show-talk').isVisible()) await page.locator('#plan-show-talk').click();
   await page.locator('#plan-input').fill(text);
   await page.locator('#plan-send').click();
   await expect(page.locator('#plan-doc-title')).toHaveText(`Blueprint · version ${version}`);
@@ -39,6 +41,7 @@ async function agreedPlan(page: Page): Promise<string> {
   await expect(page).toHaveURL(/\/plan\/plan-[0-9a-f]{12}$/u);
   await say(page, 'A household app that knows what is in the pantry.', 1);
   await say(page, 'Go on: slice it into pieces.', 2);
+  if (await page.locator('#plan-show-doc').isVisible()) await page.locator('#plan-show-doc').click();
   await page.locator('#plan-deck-open').click();
   const layer = page.locator('#plan-deck-layer');
   await layer.getByRole('button', { name: 'Lock it in' }).click();
@@ -50,6 +53,11 @@ async function agreedPlan(page: Page): Promise<string> {
   await expect(page.locator('#plan-doc-title')).toHaveText('Blueprint · version 3');
   await expect(page.locator('#plan-turn')).toHaveText('ready');
   await say(page, 'Yes, I agree with all of it.', 4);
+  // The Blueprint at its Build plan chapter, where Approve is (owner ruling
+  // 2026-12-19, look C): a later read leaves the owner where they were.
+  if (await page.locator('#plan-show-doc').isVisible()) await page.locator('#plan-show-doc').click();
+  await page.locator('#plan-tab-build').click();
+  await expect(page.locator('#plan-tab-build')).toHaveAttribute('aria-selected', 'true');
   return new URL(page.url()).pathname;
 }
 

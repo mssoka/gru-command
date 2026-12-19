@@ -338,8 +338,11 @@ test('read-only boards: an answered board, an archived plan and an older Bluepri
   const archive = await request.post(`${MOCK_BASE}/api/plans/${planId}/archive`, { headers: AUTH });
   expect(archive.status()).toBe(200);
   await page.goto(`/plan/${planId}`);
-  await expect(page.locator('.plan-q--decided .plan-q__part-link')).toHaveText('Open board');
-  await page.locator('.plan-q--decided .plan-q__part-link').click();
+  // What was decided is the Decisions chapter (owner ruling 2026-12-19, look C).
+  await page.locator('#plan-tab-decisions').click();
+  const reopen = page.locator('[data-block="decisions"] .plan-bp__dec-board');
+  await expect(reopen).toHaveText('Open board');
+  await reopen.click();
   board = page.locator('#plan-deck-layer .plan-board');
   await expect(board).toBeVisible();
   await expect(board.locator('.plan-board__wait')).toContainText('This plan is archived');

@@ -45,18 +45,24 @@ uses the same pairing as BUILD and calls the page's routes below; the
 details are in [UI.md](./UI.md#the-plan-room-page).
 
 The page shows, for the plan picked in the top bar (or a new one started
-there, with or without a managed repository):
+there, with or without a managed repository), two panes side by side
+(owner ruling 2026-12-19, look C "Chapters" of
+`.lavish/plan-interface/plan-interface.html`): Margo (about 380 px) and the
+Blueprint (the rest, about 1000 px at 1440). The room fits the window: the
+page does not scroll, the conversation's log and a long chapter scroll
+inside their panes, and the composer, the road and Next stay on screen.
 
 - **Margo's conversation**: the messages, a composer, her words live while
   she thinks (read from the stream), and **Ask her again** when messages or
   owner card answers are owed and no turn is running or armed; while a quiet
   window is armed the page says "Margo reads your answers when the deck is
   done, or in about a minute." instead. A line says the conversation is about
-  this plan only; factory alerts and the Gru chat stay in BUILD. At 1100px
-  and wider the pane is pinned under the top bar while the Blueprint
-  scrolls: the log is its own scroll box and the composer stays at its
-  foot. Below that the page is one column, the conversation first.
-- **The Blueprint**: the current revision, as a formatted page. The pane
+  this plan only; factory alerts and the Gru chat stay in BUILD. A
+  requirement she names that the Blueprint has ("R7") is a link: it opens
+  Requirements at that requirement ([The Blueprint in six
+  chapters](#the-blueprint-in-six-chapters)).
+- **The Blueprint**: the current revision, as a formatted page in six
+  chapters ([below](#the-blueprint-in-six-chapters)). The pane
   holds two mounts (`web/src/ui/plan-blueprint.ts`): **How it works**
   (`#plan-flow`, the flow diagram, below; hidden while the revision has no
   flow) and the sections (`#plan-sections`). Each is drawn by a part, made once for
@@ -70,20 +76,85 @@ there, with or without a managed repository):
   step or assumption, add, change, take back, send and reopen a note
   (each followed by a read of the plan, refused or not), the revision
   list and one revision, and the deck opened at a step's card.
-- **Waiting on you**: the unanswered cards with her pick or assumption,
-  **Answer the deck**, a row such as "2 notes to send" while the owner's
-  [notes](#notes) wait in the tray (it leads to the first of them, at the
-  latest version), and **Decided**: every answered card with its
-  answer and note, and a line when Margo recorded it from the
-  conversation. An archived plan's open cards are listed without the
-  coral "for you": nothing there can be answered.
-- **Where this stands**, at the top of that column (#693 phase 2): Shape,
-  Decide and Build plan, each with a dot (passed green, in motion yellow,
-  ahead empty) and a chip. It draws the same table as the board's PLANS
-  band, from the same facts, so the two read alike
-  ([On the board](#on-the-board)).
-- **Archive plan**, under Where this stands on every plan not archived: a
-  secondary button, never the page's main action. It opens a confirm in
+- **The header's first row**: **Where this stands** (#693 phase 2): Shape,
+  Decide and Build plan as chips (passed green, in motion yellow, ahead
+  dashed). It draws the same table as the board's PLANS band, from the
+  same facts, so the two read alike ([On the board](#on-the-board)). Then
+  the coral **Waiting on you · N** chip and **Answer the deck**. The chip
+  opens the list of what waits: the unanswered cards with her pick or
+  assumption, **Answer the deck** again, a row such as "2 notes to send"
+  while the owner's [notes](#notes) wait in the tray ("In Your notes,
+  under each chapter"; it leads to the first of them, at the latest
+  version), and the Challenge's findings to sort. Escape (the focus back
+  on the chip), a press outside it or a row closes the list. With nothing
+  waiting the chip is dashed, reads "Nothing waits on you" and opens
+  nothing. On an archived plan it reads "N left open", without the coral:
+  nothing there can be answered.
+- **The header's second row**: the version picker ("Blueprint · version"),
+  What changed?, the profile chip, and **Challenge it** at the right,
+  with **Archive plan** before it as a quiet secondary button.
+- **Decided** is the Decisions chapter: every answered card with its
+  answer and note, a line when Margo recorded it from the conversation
+  ("Margo recorded it from what you said"), and **Open board** for a
+  decision board.
+
+### The Blueprint in six chapters
+
+The Blueprint is six numbered stops on a road (`web/src/ui/plan-chapters.ts`,
+a `role="tablist"` named "Blueprint sections"): **The idea** (what it is,
+who it is for, done looks like, in and out), **How it works** (the flow
+diagram), **Requirements**, **How it's built** (what is there today and
+how it is built), **Decisions** (what was decided, what Margo assumed,
+ideas for later) and **Build plan**. One chapter shows at a time, in a
+card that is the tab's `tabpanel`, named by its tab. The stop on screen
+is yellow and the road walked so far is green; a coral dot marks a stop
+that waits on the owner, and a green dot on Build plan says it is ready
+to approve. Each tab reads its name, its place ("3 of 6") and, with a
+dot, "waits on you". Add a note sits beside each block's title, and
+**⤢ Expand** in the chapter's head on How it works and Build plan. A
+chapter the version lacks says so in place of an empty card. A phase-1
+Blueprint (one text) and What changed? are not paged.
+
+- **Moving.** Under the card, **‹ Back: <previous>**, "N of 6" and a big
+  yellow **Next: <next> ›** (Back is not shown on the first chapter). The
+  card slides the way it moves, by transform only; under reduced motion it
+  is simply there. Next and Back put the focus on the chapter's heading.
+  Tab reaches the chosen stop once; ← and → move round the ends and show
+  each stop, Home and End jump to the first and last.
+- **The end card.** At Build plan, Next reads **Finish** and shows the end
+  card, which takes the focus: what waits ("3 questions wait on you." with
+  **Answer the deck**; one question by its words; other things with
+  **See what waits**; or "Nothing waits on you. Margo carries on with the
+  plan as it is."), how the build plan stands ("Build plan · next up." and
+  "It is ready for you to approve." or "A minion is building X.", with
+  **See the build plan**), **‹ Back: Build plan** and **Start again from
+  The idea**. Once every heist is merged, the all-merged Archive offer
+  stands beside the build plan's state with its own **Archive plan**.
+- **Where it opens.** A plan opens on the first stop with a dot, else on
+  Build plan once it is approved, else on The idea. That is decided once
+  per plan shown, at its first read with a Blueprint (a plan begun from
+  nothing opens version 1 at the stop her cards wait on): a later read
+  leaves the owner where they are. A repository GC could not create dots
+  Build plan as waiting, so FOR YOU's **Open the build plan** lands there.
+  On a phone the first read picks the pane: the Blueprint, or Margo while
+  there is none.
+- **Links into a chapter** open its tab and flash the spot (a ring for
+  1.6 s, a still ring under reduced motion): "R7" in Margo's message, a
+  conflict card's "Where it applies", the place in an assumption's
+  "Where it shows, in “In and out”", and the build plan's **See your
+  answer** on "Your answer to … is newer than this version", which shows
+  the answer in Decisions. The chapters watch the Blueprint's mounts only
+  while a plan's parts are drawn; moving to another plan stops the watch
+  and puts out a lit spot with its timer.
+- **On a phone** (below 1100 px) one pane shows at a time, by a
+  **Margo | Blueprint** switch: the Blueprint, or Margo while the plan has
+  none. A link from her words into the Blueprint shows it. Under the
+  header a slim coral line "Waiting on you · N" with **Answer the deck**
+  (none when nothing waits), six coins with "3 of 6 · Requirements" under
+  them, and a big Next with Back beside it.
+- **Archive plan**, at the right of the header's second row before
+  Challenge it, on every plan not archived: a quiet secondary button,
+  never the page's main action. It opens a confirm in
   GC's themed dialog (never the browser's own) that says what archiving
   does to this plan now, from what the page already holds: it closes the
   plan for good (it takes no more changes, Margo stops working on it, and
@@ -98,12 +169,14 @@ there, with or without a managed repository):
   Escape, ✕ and the scrim change nothing. Archived, the page shows the
   plan as it shows any archived plan (the notice, the quiet "archived"
   chip, the composer disabled) and the button goes, with the focus left
-  on its column. A refusal says GC's words in the page's notice ("Pantry
+  on the Blueprint pane. A refusal says GC's words in the page's notice ("Pantry
   Pal was not archived. …") and the button can be pressed again.
 - **The all-merged offer.** Once the build has heists and every one is
-  merged (the Build plan step's "all 5 merged"), one quiet line beside
-  the same button says "All 5 heists merged. Archive this plan to take it
-  off PLANS." ("Its one heist is merged." for one) in muted text. It only
+  merged (the Build plan step's "all 5 merged"), one quiet line at the
+  top of the Build plan chapter says "All 5 heists merged. Archive this
+  plan to take it off PLANS." ("Its one heist is merged." for one) in
+  muted text, and the end card says it again under the build plan's
+  state, with its own **Archive plan**. It only
   offers: nothing archives a plan without the owner's press, and it is
   no FOR YOU row (coral is for questions only the owner can answer).
 
@@ -1225,13 +1298,16 @@ archived plan show none, and the tray shows only under the latest.
   there is no room above. It never covers a button, a link, a field or
   Margo's yellow words: it slides along the row past one, or goes a row
   further off. It stays beside the words, within the column of the part
-  they are in. On a touch screen it never covers the selected words,
-  and then no control. It sits at the bottom of the screen, clear of the
-  system's own selection menu; when the words, or a control such as a
-  note's buttons, are under it there, it goes across the part's column
-  just under the controls that stand at the top (on a phone, the app's
-  own header) or under the words: in the top half first, then lower down.
-  When nothing is clear of both, it goes over a control rather than the
+  they are in. On a touch screen it never covers the selected words or
+  a chapter's Back and Next (they hold the bottom of a phone's screen, so
+  they count as its edge), and then no control. It sits at the bottom of
+  the screen, clear of the system's own selection menu; when the words,
+  Back and Next, or a control such as a note's buttons, are under it
+  there, it goes across the part's column just under the controls that
+  stand at the top (on a phone, the app's own header) or under the words:
+  in the top half first, then lower down. A gap between controls that
+  holds the bar but not its margins comes next; when nothing is clear of
+  both, it goes over a control rather than the
   words; when nothing is clear of the words (a short screen, the keyboard
   open, the words filling it), it does not show, and the block's own Add
   a note does it. Wherever words

@@ -239,6 +239,9 @@ test('Archive on the plan page: its confirm says what archiving does now, the al
   await expect(archive).toBeVisible();
   await expect(archive).toHaveText('Archive plan');
   await expect(archive).toHaveClass(/\bpp-btn--secondary\b/u);
+  // Quiet: no larger than Challenge it beside it (owner ruling 2026-12-19, look C).
+  const [archiveBox, challengeBox] = [(await archive.boundingBox())!, (await room.locator('#plan-challenge-go').boundingBox())!];
+  expect([Math.abs(archiveBox.height - challengeBox.height) <= 1, Math.abs(archiveBox.y - challengeBox.y) <= 1]).toEqual([true, true]);
   await expect(room.locator('#plan-stage [data-step="build"] .plan-stage__chip')).toHaveText('2 of 5 merged');
   await expect(room.locator('#plan-archive-offer')).toBeHidden();
 
@@ -341,6 +344,12 @@ test('Archive on a phone in the dark theme: the all-merged line and the button f
   for (const key of HEISTS) await control(request, `/__plan-build-state?key=${key}&state=merged`);
   const offer = room.locator('#plan-archive-offer');
   await expect(offer).toHaveText('All 5 heists merged. Archive this plan to take it off PLANS.');
+  // The phone opened on Margo (the plan began with no Blueprint): Archive
+  // is in the Blueprint's header and the offer opens its Build plan
+  // chapter (owner ruling 2026-12-19, look C).
+  await room.locator('#plan-show-doc').click();
+  await room.locator('#plan-tab-build').click();
+  await expect(offer).toBeVisible();
   const archive = room.locator('#plan-archive-open');
   await archive.scrollIntoViewIfNeeded();
   await whole(room, '#plan-archive', 390);
