@@ -112,4 +112,10 @@ describe('docs contracts: game development mode', () => {
     }
     expect(readme).toContain('`[[setup]]`');
   });
+
+  it('CONFIG.md and GAME-DEV.md say built-in task profiles follow a role that runs on pi', () => {
+    for (const name of ['CONFIG.md', 'GAME-DEV.md']) {
+      expect(doc(name), name).toContain('A built-in profile applies only where its role (minion for `designer`, `engineer` and `quick`; perkins for `reviewer`) runs on claude-code. Where that role runs on pi, a built-in profile you have not set under `[game_dev.profiles.<name>]` uses that role\'s runtime, model and thinking level. A profile you set always wins.');
+    }
+  });
 });

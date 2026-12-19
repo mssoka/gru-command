@@ -235,8 +235,12 @@ model = "opus"
 When you need profiles:
 
 - **No config needed** if the built-in defaults match the CLIs/models you have
-  configured (Claude Code with `fable`, `opus`, `sonnet`). The built-ins are
-  active by default.
+  configured (Claude Code with `fable`, `opus`, `sonnet`), or if your roles
+  run on Pi. A built-in profile applies only where its role (minion for
+  `designer`, `engineer` and `quick`; perkins for `reviewer`) runs on
+  claude-code. Where that role runs on pi, a built-in profile you have not
+  set under `[game_dev.profiles.<name>]` uses that role's runtime, model and
+  thinking level. A profile you set always wins.
 - **Override `designer`** when design/model building should use a different
   model, another runtime (for example Pi), or a different thinking level.
 - **Override `engineer`/`quick`** to use different coding or small-task
@@ -268,8 +272,9 @@ How a profile is chosen and kept:
 - If a profile, runtime or model cannot resolve, the job fails loud with the
   profile name and does not silently fall back to another model or the role
   default.
-- At startup, with any repository in game mode, GC checks that each
-  profile's runtime CLI (`claude`, `pi`) is on `PATH`. A missing one is a
+- At startup, with any repository in game mode, GC checks that the runtime
+  CLI (`claude`, `pi`) of each profile you set under
+  `[game_dev.profiles.<name>]` is on `PATH`. A missing one is a
   warning, never a refusal: an owner notice names the profiles and the CLI,
   and the waves show "not installed" beside those profiles. Install the CLI
   and restart, or point the profile at an installed runtime; the notice
@@ -475,7 +480,7 @@ untrusted spec/convention/checklist evidence, never as instruction.
 | `game_dev.repos must not contain duplicate repository names` | List each game repo once. |
 | `unknown key ... in [game_dev]` / `[game_dev.profiles.<name>]` | Remove the unsupported key; valid `[game_dev]` keys are `repos`, `profiles` and `lens_profiles`; profile keys are `runtime`, `model`, `thinking_level`. |
 | `top-level [profiles] is not a valid config section` | Move each game-dev task profile under `[game_dev.profiles.<name>]` (for example `[game_dev.profiles.designer]`). The decision provider profiles under `[decisions.providers.<name>]` are unrelated and stay as they are. |
-| "A game task profile names a runtime that is not installed" | A `[game_dev.profiles.<name>]` (or built-in) profile names a runtime whose CLI is not on `PATH`. Install it and `gru restart`, or set the profile's `runtime` to an installed one. Other profiles keep working. |
+| "A game task profile names a runtime that is not installed" | A profile you set under `[game_dev.profiles.<name>]` names a runtime whose CLI is not on `PATH`. Install it and `gru restart`, or set the profile's `runtime` to an installed one. Other profiles keep working. |
 | `task profile "..." ...` / profile/model fails at spawn | The named profile's runtime or model could not resolve. Check the `[game_dev.profiles.<name>]` table, the runtime CLI authentication (for `pi`, a `provider/model` the Pi setup serves; for `claude-code`, a CLI model name) and valid `thinking_level`. GC never falls back to another model. |
 | `game_dev.lens_profiles.<lens>` names an unknown lens or missing profile | Use one of the 12 game lens ids and a built-in or `[game_dev.profiles.<name>]` profile. |
 | `worktree manifest <file> test_check[...] ...` / `GameChecklistConfigError` | Fix `.gru-command/worktree.toml`: unique id matching `^[a-z0-9][a-z0-9-]{0,31}$`, 1–120 char label, 1–16 repo-relative globs, 1–64 items, valid evidence, and no `owner_only = true` with verify evidence. |

@@ -1,10 +1,12 @@
-import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   BUILTIN_TASK_PROFILES,
+  configPathFor,
   loadConfig,
+  resolveSpawnPolicy,
   type GruCommandConfig,
   type RuntimeId,
 } from '../src/config.js';
@@ -31,6 +33,7 @@ import type { Role } from '../src/config.js';
 import { SessionStore } from '../src/sessions/store.js';
 import { EventBus } from '../src/events/bus.js';
 import { NotificationCenter } from '../src/notifications/center.js';
+import { renderReferenceConfig } from '../src/config-reference.js';
 import { BoardEngine } from '../src/board/engine.js';
 import { createBuildStatusReader } from '../src/plans/build-status-reader.js';
 import { NO_REVIEW_OWNER_LEDGER } from './helpers/no-review-owner-ledger.js';
@@ -184,8 +187,11 @@ model = "default"
 
 describe('task profile resolution', () => {
   it('resolves built-ins, owner overrides, and "default" inheriting runtime/role config', () => {
+    // The builders run on claude-code here, so the unset built-ins apply.
     const config = configWith(`
 managed_repos = ["game-fixture"]
+[runtimes]
+default = "claude-code"
 [game_dev]
 repos = ["game-fixture"]
 [models]
@@ -246,6 +252,60 @@ thinking_level = "low"
     // A malformed recorded event is refused, never treated as no profile.
     ledger.appendCustomEvent({ kind: JOB_TASK_PROFILE_EVENT, jobId: 'job-no-event', payload: { profile: 'designer', runtime: 'pi' } });
     expect(() => persistedTaskProfile(ledger, 'job-no-event')).toThrow(/malformed task-profile record/u);
+  });
+});
+
+describe('task profiles follow the owner\'s roles on Pi', () => {
+  const roles = `
+[models.roles]
+minion = "my-provider/minion-model"
+perkins = "my-provider/review-model"
+[thinking.roles]
+minion = "high"
+perkins = "low"
+`;
+
+  it('resolves every built-in profile to the pi role binding on a Pi-only config', () => {
+    const config = configWith(`[runtimes]\ndefault = "pi"\n${roles}`);
+    const minion = resolveSpawnPolicy(config, 'pi', 'minion');
+    const perkins = resolveSpawnPolicy(config, 'pi', 'perkins');
+    expect(minion).toMatchObject({ model: 'my-provider/minion-model', thinkingLevel: 'high' });
+    for (const name of ['designer', 'engineer', 'quick']) {
+      expect(resolveTaskProfile(config, name, 'minion')).toEqual({ profile: name, runtime: 'pi', model: minion.model, thinkingLevel: minion.thinkingLevel });
+    }
+    expect(resolveTaskProfile(config, 'reviewer', 'perkins')).toEqual({ profile: 'reviewer', runtime: 'pi', model: perkins.model, thinkingLevel: perkins.thinkingLevel });
+    expect(heistProfileChoices(config).map((choice) => `${choice.profile}:${choice.runtime}/${choice.model}`)).toEqual([
+      'designer:pi/my-provider/minion-model', 'engineer:pi/my-provider/minion-model', 'quick:pi/my-provider/minion-model',
+    ]);
+  });
+
+  it('keeps the built-ins where the matching role runs on claude-code, per role', () => {
+    const claude = configWith('[runtimes]\ndefault = "claude-code"\n');
+    expect(['designer', 'engineer', 'quick', 'reviewer'].map((name) => {
+      const resolved = resolveTaskProfile(claude, name, name === 'reviewer' ? 'perkins' : 'minion');
+      return `${name}:${resolved.runtime}/${resolved.model}`;
+    })).toEqual(['designer:claude-code/fable', 'engineer:claude-code/opus', 'quick:claude-code/sonnet', 'reviewer:claude-code/opus']);
+    // Builders on Pi, Perkins on claude-code: only the reviewer keeps its built-in.
+    const mixed = configWith(`[runtimes]\ndefault = "claude-code"\n[runtimes.roles]\nminion = "pi"\n${roles}`);
+    expect(resolveTaskProfile(mixed, 'engineer', 'minion')).toMatchObject({ runtime: 'pi', model: 'my-provider/minion-model', thinkingLevel: 'high' });
+    expect(resolveTaskProfile(mixed, 'reviewer', 'perkins')).toMatchObject({ runtime: 'claude-code', model: 'opus' });
+  });
+
+  it('lets a profile the owner configured win, even one written with the built-in values, and keeps it on regeneration', () => {
+    const toml = `managed_repos = ["game-fixture"]\n[runtimes]\ndefault = "pi"\n${roles}[game_dev]\nrepos = ["game-fixture"]\n[game_dev.profiles.designer]\nruntime = "claude-code"\nmodel = "fable"\n`;
+    const config = configWith(toml);
+    expect(resolveTaskProfile(config, 'designer', 'minion')).toMatchObject({ runtime: 'claude-code', model: 'fable' });
+    expect(resolveTaskProfile(config, 'engineer', 'minion')).toMatchObject({ runtime: 'pi', model: 'my-provider/minion-model' });
+    const dir = tempDir();
+    const values = { instanceDir: dir, workspaceRoot: join(dir, 'code'), managedRepos: ['game-fixture'], host: '127.0.0.1', port: 7665, token: 'token-example',
+      runtime: 'pi' as const, model: 'provider/model-a', thinkingLevel: 'medium', roles: {}, home: dir };
+    const regenerated = renderReferenceConfig(values, config);
+    expect(regenerated).toContain('[game_dev.profiles.designer]\nruntime = "claude-code"\nmodel = "fable"\n');
+    writeFileSync(configPathFor(dir), regenerated, 'utf-8');
+    expect(resolveTaskProfile(loadConfig({ GRU_COMMAND_HOME: dir }, dir), 'designer', 'minion')).toMatchObject({ runtime: 'claude-code', model: 'fable' });
+    // The reference says how a built-in resolves.
+    const fresh = renderReferenceConfig(values).replace(/\n# /gu, ' ');
+    expect(fresh).toContain('A built-in applies only where its role (minion for designer, engineer and quick; perkins for reviewer) runs on claude-code; where that role runs on pi, a built-in you have not set here uses that role\'s runtime, model and thinking.');
   });
 });
 
@@ -583,8 +643,11 @@ describe('a repository turned game-dev with a plan in flight', () => {
 
 describe('dispatch and runtime spawn honour task profiles', () => {
   it('resolves the profile once at dispatch, persists it, passes it to the spawner, and leaves software dispatch unchanged', async () => {
+    // Builders on claude-code: the unset engineer built-in applies.
     const config = loadConfig({ GRU_COMMAND_HOME: tempDir() }, '/home/tester', `
 managed_repos = ["game-fixture"]
+[runtimes]
+default = "claude-code"
 [game_dev]
 repos = ["game-fixture"]
 [game_dev.profiles.designer]

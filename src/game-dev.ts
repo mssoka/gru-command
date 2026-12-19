@@ -1,4 +1,5 @@
 import {
+  BUILTIN_PROFILE_ROLES,
   RUNTIME_IDS,
   resolveSpawnPolicy,
   type GameDevConfig,
@@ -77,11 +78,18 @@ function profileOf(config: Pick<GruCommandConfig, 'profiles'>, profileName: stri
  * and thinking level. A profile field of "default" inherits the role/runtime
  * default exactly like an omitted profile field. */
 export function resolveTaskProfile(
-  config: Pick<GruCommandConfig, 'profiles' | 'runtimes' | 'models' | 'thinking'>,
+  config: Pick<GruCommandConfig, 'gameDev' | 'profiles' | 'runtimes' | 'models' | 'thinking'>,
   profileName: string,
   role: Role = 'minion',
 ): ResolvedTaskProfile {
   const profile = profileOf(config, profileName);
+  // A built-in the owner has not set follows its role off claude-code: the
+  // role's own runtime, model and thinking, as the role runs today.
+  const follows = roleFollowedBy(config, profileName);
+  if (follows !== null) {
+    const policy = resolveSpawnPolicy(config as GruCommandConfig, follows.runtime, follows.role);
+    return { profile: profileName, runtime: follows.runtime, model: policy.model, thinkingLevel: policy.thinkingLevel };
+  }
   const overrides: { model?: string; thinkingLevel?: string } = {};
   if (profile.model !== '' && profile.model !== 'default') overrides.model = profile.model;
   if (profile.thinkingLevel !== undefined && profile.thinkingLevel !== '' && profile.thinkingLevel !== 'default') {
@@ -96,15 +104,31 @@ export function resolveTaskProfile(
   };
 }
 
+/** Whether the owner set `profileName` under `[game_dev.profiles.<name>]`. */
+export function isConfiguredProfile(config: Pick<GruCommandConfig, 'gameDev'>, profileName: string): boolean {
+  return config.gameDev.configuredProfiles?.includes(profileName) === true;
+}
+
+/** The role a built-in profile the owner has not set follows, when that
+ * role runs on a runtime other than claude-code (the built-in values are
+ * claude-code models); null when the built-in applies or the owner set it. */
+function roleFollowedBy(config: Pick<GruCommandConfig, 'gameDev' | 'runtimes'>, profileName: string): { readonly role: Role; readonly runtime: RuntimeId } | null {
+  if (!Object.hasOwn(BUILTIN_PROFILE_ROLES, profileName) || isConfiguredProfile(config, profileName)) return null;
+  const role = BUILTIN_PROFILE_ROLES[profileName]!;
+  const runtime = config.runtimes.roles[role] ?? config.runtimes.default;
+  return runtime === 'claude-code' ? null : { role, runtime };
+}
+
 /** The heist profiles a game plan can choose, with their resolved runtime and
  * model for the plan page. */
 export function heistProfileChoices(
-  config: Pick<GruCommandConfig, 'profiles' | 'runtimes' | 'models' | 'thinking'>,
+  config: Pick<GruCommandConfig, 'gameDev' | 'profiles' | 'runtimes' | 'models' | 'thinking'>,
   installed: (runtime: RuntimeId) => boolean = () => true,
 ): readonly TaskProfileChoice[] {
+  // Only a profile the owner set can name a runtime the roles do not use.
   return BUILD_HEIST_PROFILES.map((name) => {
     const resolved = resolveTaskProfile(config, name, 'minion');
-    return installed(resolved.runtime) ? resolved : { ...resolved, installed: false as const };
+    return !isConfiguredProfile(config, name) || installed(resolved.runtime) ? resolved : { ...resolved, installed: false as const };
   });
 }
 
@@ -135,7 +159,10 @@ export function reportGameDevRuntimes(input: {
 }): readonly MissingProfileRuntime[] {
   const byRuntime = new Map<RuntimeId, string[]>();
   if (input.config.gameDev.repos.length > 0) {
-    for (const name of Object.keys(input.config.profiles).sort()) {
+    // A profile the owner has not set runs on its role's runtime (or is a
+    // claude-code built-in for a claude-code role): only set ones can name
+    // a runtime the roles do not use.
+    for (const name of input.config.gameDev.configuredProfiles ?? []) {
       const runtime = input.config.profiles[name]!.runtime;
       byRuntime.set(runtime, [...(byRuntime.get(runtime) ?? []), name]);
     }
