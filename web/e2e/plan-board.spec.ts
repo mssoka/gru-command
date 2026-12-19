@@ -160,6 +160,18 @@ test('desktop Plan room: recommendation first side by side, Ask for another take
 });
 
 /** Four options compared: their boxes, picture tops and the words on them. */
+/** A close-up of one tall element: its pictures loaded and the sticky
+ * chrome (command bar, strip, band heading) unstuck for the shot only, so
+ * the bar is not stitched into the middle of the picture. */
+async function closeUp(page: Page, target: Locator, path: string): Promise<void> {
+  for (const stage of await target.locator('.plan-fig__stage').all()) await stage.scrollIntoViewIfNeeded();
+  await expect.poll(() => target.locator('img.plan-fig__img').evaluateAll((nodes) => nodes.every((node) => (node as HTMLImageElement).complete && (node as HTMLImageElement).naturalWidth > 0))).toBe(true);
+  const style = await page.addStyleTag({ content: '.command-bar, .board-nav, .board-band__head { position: static !important; }' });
+  await settle(page);
+  await target.screenshot({ path });
+  await style.evaluate((node) => (node as HTMLElement).remove());
+}
+
 async function fourOptions(board: Locator): Promise<{ readonly columns: number[]; readonly optionTops: number[]; readonly pictureTops: number[]; readonly states: string[]; readonly larger: string[] }> {
   await expect(board.locator('.plan-board__option')).toHaveCount(4);
   // A board's pictures are fetched once on screen.
@@ -238,18 +250,19 @@ for (const size of [{ width: 1440, height: 900 }, { width: 2000, height: 1240 }]
     await row.getByRole('button', { name: 'Review the board' }).click();
     const inline = row.locator('.plan-board');
     await expect(inline).toBeVisible();
-    // The inline board keeps its width, wrapping four options into rows in
-    // the band; in each row of options the pictures sit on one line.
+    // The inline board keeps its width: four options sit four across when
+    // each gets 220 px, else two rows of two, never three and a lone one
+    // (it reads as a lesser option); in each row the pictures sit on one line.
     const before = await fourOptions(inline);
+    const perRow = [...new Set(before.optionTops)].map((top) => before.optionTops.filter((other) => other === top).length);
+    expect(perRow, JSON.stringify(before)).toEqual(perRow.length === 1 ? [4] : [2, 2]);
     for (const top of new Set(before.optionTops)) {
       const inRow = before.pictureTops.filter((_picture, index) => before.optionTops[index] === top);
       expect(Math.max(...inRow) - Math.min(...inRow), JSON.stringify(before)).toBeLessThanOrEqual(1);
     }
     await inline.locator('.plan-board__option[data-option="grid"] button.plan-board__pick').click();
     await inline.locator('.plan-board__note').fill('Grid for Sam.');
-    await inline.scrollIntoViewIfNeeded();
-    await settle(page);
-    await inline.screenshot({ path: testInfo.outputPath(`board-inline-${size.width}-light.png`) });
+    await closeUp(page, inline, testInfo.outputPath(`board-inline-${size.width}-light.png`));
     for (const dark of [false, true]) {
       if (dark) {
         await page.locator('#theme-toggle').click();
@@ -284,7 +297,7 @@ for (const size of [{ width: 1440, height: 900 }, { width: 2000, height: 1240 }]
   });
 }
 
-test('FOR YOU: one board row from the metadata summary, lazy board on expand, approve from the inline board; dark and light differ', async ({ page, request }) => {
+test('FOR YOU: one board row from the metadata summary, lazy board on expand, approve from the inline board; dark and light differ', async ({ page, request }, testInfo) => {
   await page.setViewportSize({ width: 1440, height: 900 });
   await pair(page);
   const planId = await withBoard(page, request);
@@ -307,6 +320,11 @@ test('FOR YOU: one board row from the metadata summary, lazy board on expand, ap
   const inline = page.locator('#board-owner .board-owner__row--plan-board .plan-board');
   await expect(inline).toBeVisible();
   await expect(inline.locator('.plan-board__recommend')).toContainText('Margo recommends: A list');
+  // Three options sit three across or in one column, never two and a lone one.
+  const tops = await inline.locator('.plan-board__option').evaluateAll((nodes) => nodes.map((node) => Math.round(node.getBoundingClientRect().top)));
+  expect(tops).toHaveLength(3);
+  expect(new Set(tops).size === 1 || new Set(tops).size === 3, JSON.stringify(tops)).toBe(true);
+  await closeUp(page, inline, testInfo.outputPath('board-inline-three-1440-light.png'));
   expect(requests.some((url) => url.endsWith(`/api/plans/${planId}`))).toBe(true);
   expect(requests.some((url) => url.endsWith(`/api/plans/${planId}/build`))).toBe(true);
   // Light and dark both draw the board with different tokens.

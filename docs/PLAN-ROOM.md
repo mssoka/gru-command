@@ -2266,7 +2266,10 @@ show as changed on the waves until an approval hands them over again.
 board and the inline board in FOR YOU share `web/src/ui/plan-board.ts`:
 
 - Desktop compares the 2 to 4 options side by side, each at least 220 px
-  wide (a narrower place wraps the rest onto the next row). In the Plan
+  wide, in even rows set by the board's own width (a container query, not
+  the window): two side by side or stacked; three across or in one column;
+  four across, else two rows of two. A lone option under the rest would
+  read as a lesser one, so none is ever left alone on a row. In the Plan
   room the deck card for a board grows with the window: about 96vw, up to
   1800 px, as many ~440 px columns as it has options, so lines stay
   readable and the pictures grow with their column (four columns of about

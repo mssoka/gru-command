@@ -5,6 +5,10 @@
    forced-colors, and motion is off under reduced motion. */
 
 .plan-board {
+  /* The options' columns follow the board's own width (a container query),
+     not the window's: the same board is narrow in FOR YOU, wide in the
+     deck and in BUILD's wide view. */
+  container: plan-board / inline-size;
   display: grid;
   gap: 12px;
   min-width: 0;
@@ -34,13 +38,26 @@
   display: grid;
   gap: 12px;
   /* Each option at least 220px, so its picture can be compared (#745
-     review); a narrower place wraps the rest onto the next row. */
-  grid-template-columns: repeat(auto-fit, minmax(min(100%, 220px), 1fr));
+     review). Rows stay even: two options side by side or stacked; three
+     across or in one column; four across, else two rows of two. Never a
+     lone option under the rest, which reads as a lesser one. */
+  grid-template-columns: minmax(0, 1fr);
   align-items: start;
   min-width: 0;
 }
 .plan-board__options[data-count='2'] { grid-template-columns: repeat(auto-fit, minmax(min(100%, 260px), 1fr)); }
-.plan-board__options[data-count='1'] { grid-template-columns: minmax(0, 1fr); }
+/* 2 × 220 + 12 gap */
+@container plan-board (min-width: 452px) {
+  .plan-board__options[data-count='4'] { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+/* 3 × 220 + 2 × 12 */
+@container plan-board (min-width: 684px) {
+  .plan-board__options[data-count='3'] { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+}
+/* 4 × 220 + 3 × 12 */
+@container plan-board (min-width: 916px) {
+  .plan-board__options[data-count='4'] { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+}
 
 .plan-board__option {
   display: grid;
@@ -337,7 +354,9 @@
 }
 .board-owner__board-link { font-weight: 700; }
 .board-owner__board-link:focus-visible { outline: 3px solid var(--work, var(--ink)); outline-offset: 2px; }
-.board-owner__board { min-width: 0; }
+/* The board takes the row's whole line: it sizes its columns from its own
+   width (a container), so it must never be sized from its content. */
+.board-owner__board { flex: 1 0 100%; min-width: 0; }
 .board-owner__board[hidden] { display: none; }
 .board-owner__board-loading,
 .board-owner__board-error { margin: 8px 0 0; font-weight: 600; color: var(--muted); }
