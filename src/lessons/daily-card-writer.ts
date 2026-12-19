@@ -212,7 +212,7 @@ export class DailyCardWriter {
     const timer = setTimeout(stop, this.deps.timeoutMs ?? DAILY_CARD_TIMEOUT_MS);
     const banned = bannedWords(lesson, this.deps.names?.() ?? []);
     const answer: { written: WrittenCard | null; refusals: number; problem: string | null } = { written: null, refusals: 0, problem: null };
-    const tool = submitTool(banned, this.deps.wantPhrases, answer);
+    const tool = submitTool(lesson, banned, this.deps.wantPhrases, answer);
     let handle: AgentHandle | null = null;
     let verdict: { readonly ok: boolean; readonly error: string | null } = { ok: false, error: null };
     try {
@@ -254,6 +254,7 @@ function reasonOf(error: unknown): string {
 /** The session's one tool: the answer, checked in code. A refusal says
  * what to fix; the second ends the session. */
 function submitTool(
+  lesson: DailyLessonView,
   banned: ReadonlySet<string>,
   wantPhrases: boolean,
   answer: { written: WrittenCard | null; refusals: number; problem: string | null },
@@ -274,7 +275,7 @@ function submitTool(
       if (answer.written !== null) return { text: 'GC already has the card. Thank you.', terminate: true };
       const record = typeof input === 'object' && input !== null ? (input as Record<string, unknown>) : {};
       const phrases = wantPhrases ? record['phrases'] : undefined;
-      const problem = adageProblem(record['adage'], banned) ?? phrasesProblem(phrases, banned);
+      const problem = adageProblem(record['adage'], banned) ?? phrasesProblem(phrases, banned, lesson);
       if (problem === null) {
         answer.written = {
           adage: String(record['adage']).trim(),

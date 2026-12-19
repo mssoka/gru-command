@@ -1,7 +1,7 @@
 /**
  * The Break Room's daily card (owner rulings 2026-12-19): one sentence of
  * plain wisdom that stands for the day's Book of Lessons entry, written in
- * Gru's voice by one small isolated session on Bob's role, and the GIF
+ * Gru's voice by one small isolated session on Bob's model, and the GIF
  * moods the browser searches GIPHY with ("minions <mood>").
  *
  * Pure: the prompt, the checks every answer passes in code (never only in
@@ -46,6 +46,35 @@ export const CODE_WORDS: ReadonlySet<string> = new Set([
   'url', 'urls', 'vite', 'vitest', 'yaml', 'claude', 'anthropic', 'openai', 'giphy', 'jev', 'perkins', 'silas', 'margo',
 ]);
 
+/** Everyday words no card is ever refused for, whatever the lesson does
+ * with them: function words, the emphasis words lessons shout (NEVER,
+ * ONLY), and the plain words code names are built from (a `run_test_job`
+ * names a test job, not a stranger's thing). A real name or a code word is
+ * never one of these, so it stays banned. */
+export const EVERYDAY_WORDS: ReadonlySet<string> = new Set([
+  // Function and emphasis words.
+  'about', 'above', 'across', 'after', 'again', 'against', 'all', 'almost', 'alone', 'along', 'already', 'also', 'always',
+  'among', 'and', 'another', 'any', 'anyone', 'anything', 'are', 'around', 'away', 'back', 'because', 'been', 'before',
+  'behind', 'being', 'below', 'between', 'both', 'but', 'can', 'cannot', 'could', 'did', 'does', 'doing', 'done', 'down',
+  'during', 'each', 'either', 'else', 'enough', 'even', 'ever', 'every', 'everyone', 'everything', 'few', 'first', 'for',
+  'from', 'had', 'has', 'have', 'having', 'her', 'here', 'him', 'his', 'how', 'into', 'its', 'just', 'last', 'least',
+  'less', 'like', 'many', 'may', 'maybe', 'might', 'more', 'most', 'much', 'must', 'neither', 'never', 'next', 'nobody',
+  'none', 'nor', 'not', 'nothing', 'now', 'off', 'often', 'once', 'one', 'only', 'onto', 'other', 'others', 'our', 'out',
+  'over', 'own', 'same', 'she', 'should', 'since', 'some', 'someone', 'something', 'soon', 'still', 'such', 'than',
+  'that', 'the', 'their', 'them', 'then', 'there', 'these', 'they', 'thing', 'things', 'this', 'those', 'though',
+  'three', 'through', 'too', 'twice', 'two', 'under', 'until', 'upon', 'very', 'was', 'way', 'were', 'what', 'when',
+  'where', 'whether', 'which', 'while', 'who', 'whole', 'why', 'will', 'with', 'within', 'without', 'would', 'yet',
+  'you', 'your',
+  // Plain words code names are made of.
+  'add', 'ask', 'bad', 'big', 'break', 'build', 'call', 'cause', 'change', 'check', 'clean', 'clear', 'close', 'count',
+  'day', 'days', 'end', 'fail', 'fall', 'fast', 'file', 'find', 'fire', 'fix', 'full', 'get', 'give', 'good', 'guard',
+  'hand', 'help', 'hold', 'home', 'job', 'keep', 'know', 'label', 'late', 'launch', 'let', 'list', 'live', 'lock',
+  'long', 'look', 'lost', 'make', 'mark', 'need', 'new', 'note', 'old', 'open', 'order', 'part', 'pass', 'plan', 'put',
+  'read', 'ready', 'real', 'right', 'rule', 'run', 'safe', 'save', 'say', 'see', 'send', 'set', 'show', 'side', 'slow',
+  'small', 'start', 'state', 'step', 'stop', 'sure', 'take', 'task', 'tell', 'test', 'time', 'today', 'true', 'trust',
+  'try', 'turn', 'use', 'wait', 'want', 'watch', 'week', 'well', 'work', 'write', 'wrong',
+]);
+
 export const MOODS = ['oops', 'waiting', 'thinking', 'celebrate', 'confused', 'panic'] as const;
 export type Mood = (typeof MOODS)[number];
 
@@ -76,9 +105,9 @@ export function moodOf(text: string): Mood {
 }
 
 /** The card's words when no adage was written for the lesson (the writer
- * is off, has not run yet, or failed): plain wisdom per mood, reviewed by
- * the owner, picked by the lesson's mood and the day. Not a summary of the
- * lesson, which stays one click away. */
+ * is off, has not run yet, or failed): plain wisdom per mood, picked by
+ * the lesson's mood and the day. Not a summary of the lesson, which stays
+ * one click away. */
 export const FALLBACK_ADAGES: Readonly<Record<Mood, readonly [string, string, string]>> = {
   oops: [
     'Every mistake is cheaper to find before the launch than after it.',
@@ -159,12 +188,20 @@ export function dailyCardKey(day: string, lesson: DailyLessonView): string {
   return `${day}|${lesson.chapter}/${lesson.slug}|${digest}`;
 }
 
+/** A list, heading or quote marker at a line's start (`-`, `*`, `+`, `•`,
+ * `>`, `#`, `1.`, `2)`): what follows opens a sentence. */
+const LINE_MARKER = /^\s*(?:[-*+•>]+|#{1,6}|\d{1,3}[.)])\s+/u;
+/** A quote mark before a word: the quote opens a sentence. */
+const OPENING_QUOTE = /^["'“‘«(]/u;
+
 /** Lowercased words a card may never carry: the fixed code words, every
- * name in the lesson (a
- * capitalised word after a sentence's first, a mixed-case or all-caps
- * word), every part of a technical token (a path, a file, a code word: a
- * digit, `_`, `/`, `\`, `.`, `:`, `@`, `#`, `` ` ``, `=` or `(` inside it),
- * and every part of the extra names given (the managed repositories). */
+ * name in the lesson (a capitalised word inside a sentence, a mixed-case
+ * or all-caps word), every part of a technical token (a path, a file, a
+ * code word: a digit, `_`, `/`, `\`, `.`, `:`, `@`, `#`, `` ` ``, `=` or `(`
+ * inside it), and every part of the extra names given (the managed
+ * repositories). A sentence opens at a line start (after a list or heading
+ * marker), after `.`, `!`, `?` or `:`, and at a quote mark. The crew and
+ * the everyday words (with their `-s` and `-es` forms) are never banned. */
 export function bannedWords(lesson: DailyLessonView, names: readonly string[] = []): ReadonlySet<string> {
   const banned = new Set<string>(CODE_WORDS);
   const addParts = (token: string): void => {
@@ -174,20 +211,40 @@ export function bannedWords(lesson: DailyLessonView, names: readonly string[] = 
   };
   for (const name of names) addParts(name);
   for (const source of [lesson.text, lesson.chapterTitle]) {
-    let sentenceStart = true;
-    for (const raw of source.split(/\s+/u)) {
-      if (raw === '') continue;
-      const token = raw.replace(/^[^\p{L}\p{N}_`]+|[^\p{L}\p{N}_`)]+$/gu, '');
-      const technical = /[\p{N}_/\\.:@#`=(]/u.test(token);
-      const letters = token.replace(/[^\p{L}]/gu, '');
-      const mixed = /\p{Ll}\p{Lu}/u.test(token) || (letters.length >= 2 && letters === letters.toUpperCase() && letters !== letters.toLowerCase());
-      const capitalised = !sentenceStart && /^\p{Lu}/u.test(token) && !CREW_NAMES.has(token.toLowerCase());
-      if (technical || mixed || capitalised) addParts(token);
-      sentenceStart = /[.!?]["'”’)]*$/u.test(raw);
+    for (const line of source.split(/\r?\n/u)) {
+      let sentenceStart = true;
+      for (const raw of line.replace(LINE_MARKER, '').split(/\s+/u)) {
+        if (raw === '') continue;
+        const token = raw.replace(/^[^\p{L}\p{N}_`]+|[^\p{L}\p{N}_`)]+$/gu, '');
+        const opens = sentenceStart || OPENING_QUOTE.test(raw);
+        const technical = /[\p{N}_/\\.:@#`=(]/u.test(token);
+        const letters = token.replace(/[^\p{L}]/gu, '');
+        const mixed = /\p{Ll}\p{Lu}/u.test(token) || (letters.length >= 2 && letters === letters.toUpperCase() && letters !== letters.toLowerCase());
+        const capitalised = !opens && /^\p{Lu}/u.test(token) && !CREW_NAMES.has(token.toLowerCase());
+        if (technical || mixed || capitalised) addParts(token);
+        sentenceStart = /[.!?:]["'”’)]*$/u.test(raw);
+      }
     }
   }
-  for (const crew of CREW_NAMES) banned.delete(crew);
+  for (const word of banned) {
+    // An everyday word's plain forms too: `jobs`, `gets`, `fixes`.
+    if ([word, word.replace(/s$/u, ''), word.replace(/es$/u, '')].some((form) => EVERYDAY_WORDS.has(form) || CREW_NAMES.has(form))) {
+      banned.delete(word);
+    }
+  }
   return banned;
+}
+
+/** Every word in the lesson and its chapter title, lowercased, each part
+ * of a compound or code word on its own. */
+export function lessonWords(lesson: DailyLessonView): ReadonlySet<string> {
+  const words = new Set<string>();
+  for (const source of [lesson.text, lesson.chapterTitle]) {
+    for (const part of source.split(/[^\p{L}]+/u)) {
+      if (part !== '') words.add(part.toLowerCase());
+    }
+  }
+  return words;
 }
 
 function plainForm(word: string): string {
@@ -211,7 +268,7 @@ export function adageProblem(value: unknown, banned: ReadonlySet<string>): strin
     for (const part of word.split('-')) {
       if (part.length > ADAGE_WORD_MAX_CHARS) return `“${part}” is too long for a plain word`;
       if (/\p{Ll}\p{Lu}/u.test(part)) return `“${part}” looks like a code word`;
-      if (index > 0 && /^\p{Lu}/u.test(part) && !CREW_NAMES.has(part.toLowerCase())) {
+      if (index > 0 && /^\p{Lu}/u.test(part) && !CREW_NAMES.has(part.toLowerCase()) && !EVERYDAY_WORDS.has(part.toLowerCase())) {
         return `“${part}” looks like a name; only Gru, Bob and the minions may be named`;
       }
       const plain = plainForm(part);
@@ -221,8 +278,20 @@ export function adageProblem(value: unknown, banned: ReadonlySet<string>): strin
   return null;
 }
 
+/** Reaction words a mood may always be, whether or not the lesson uses
+ * them: the moods, the prompt's examples and more. A mood outside them
+ * goes to GIPHY only when the lesson never uses it, so a name written in
+ * lowercase never leaves GC. */
+export const REACTION_WORDS: ReadonlySet<string> = new Set([
+  ...MOODS,
+  'angry', 'applause', 'bored', 'cheer', 'cheering', 'clap', 'cry', 'crying', 'dance', 'dancing', 'excited', 'facepalm',
+  'focus', 'happy', 'hug', 'laugh', 'laughing', 'nervous', 'party', 'proud', 'relieved', 'sad', 'scared', 'shocked',
+  'shrug', 'sigh', 'sleepy', 'smile', 'surprised', 'teamwork', 'tired', 'victory', 'wave', 'whoops', 'worried', 'wow',
+  'yay', 'yawn',
+]);
+
 /** Why the GIF moods are refused, or null. */
-export function phrasesProblem(value: unknown, banned: ReadonlySet<string>): string | null {
+export function phrasesProblem(value: unknown, banned: ReadonlySet<string>, lesson: DailyLessonView): string | null {
   if (value === undefined) return null;
   if (!Array.isArray(value)) return 'phrases must be a list';
   if (value.length > GIF_PHRASES_MAX) return `send at most ${GIF_PHRASES_MAX} phrases`;
@@ -232,7 +301,12 @@ export function phrasesProblem(value: unknown, banned: ReadonlySet<string>): str
     }
     if (phrase.startsWith('minion')) return 'leave out "minions": GC adds it';
     if (`${GIF_QUERY_PREFIX}${phrase}`.length > GIPHY_QUERY_MAX_CHARS) return `“${phrase}” is too long for a GIPHY search`;
+    if (REACTION_WORDS.has(phrase)) continue;
     if (banned.has(phrase) || banned.has(phrase.replace(/s$/u, ''))) return `“${phrase}” is a name or a code word`;
+    const used = lessonWords(lesson);
+    if ([phrase, `${phrase}s`, phrase.replace(/s$/u, '')].some((form) => used.has(form))) {
+      return `“${phrase}” is not a reaction word GC knows and the lesson uses it; send a common reaction word`;
+    }
   }
   return null;
 }

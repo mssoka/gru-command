@@ -165,9 +165,15 @@ chapter sit one click away.
   and `, ' - — ; :` only, closing with `.`, `!` or `?`; no digits, no
   code-shaped or over-long word; no name but Gru, Bob or the minions; no
   word from the lesson's names, files or code words, the managed
-  repositories, or a fixed list of tool words. A mood is one lowercase
-  word of 3 to 12 letters, never a lesson word. A refusal says what to
-  fix; a second refusal ends the session.
+  repositories, or a fixed list of tool words. A capital at a line start,
+  after a list or heading marker, a colon or a quote mark opens a sentence
+  rather than marking a name, and a fixed list of everyday words (`the`,
+  `not`, `never`, `only`, `test`, `job`, `run` and their `-s` forms…) is
+  never refused, even in a lesson that shouts them or builds code names
+  from them. A mood is one lowercase word of 3 to 12 letters: one of a
+  fixed list of about 40 reaction words, or a word the lesson and its
+  chapter title never use, so a name written in lowercase never goes to
+  GIPHY. A refusal says what to fix; a second refusal ends the session.
 - **Where it is kept.** `<data_dir>/break-room/cards.json` (owner-only,
   written atomically, the last 14 entries), keyed by the day, the lesson
   and a hash of its text: an edited lesson is a new one, and a restart

@@ -2,6 +2,9 @@ import { describe, expect, it } from 'vitest';
 import {
   adageProblem,
   bannedWords,
+  CODE_WORDS,
+  EVERYDAY_WORDS,
+  REACTION_WORDS,
   dailyCard,
   dailyCardKey,
   dailyCardPrompt,
@@ -29,7 +32,51 @@ const LESSON: DailyLessonView = {
   text: 'At base 54090497 (2026-11-03) the production sweep job mounts no Pagerly secrets (terraform config.tf, billing_sweep.tf), so the AcmePortal referee SMS is a no-op; referee emails come from the production-only reference_checks job.',
 };
 
+/** Shaped like real Book entries: a heading, bullets, a numbered item, a
+ * colon and a quote opening a sentence, ALL-CAPS emphasis, and identifiers
+ * made of everyday words, with one real name mid-sentence (synthetic). */
+const SHAPED: DailyLessonView = {
+  chapter: 'review-lane-ops',
+  chapterTitle: 'Review lane: Run the checks first',
+  slug: 'verify-before-merge',
+  text: [
+    '## Run the verify job first',
+    '- Never trust a green badge: Run the suite yourself.',
+    '- NEVER retry TEST_FLAKY_JOB more than once; it is NOT a fix, and ONLY the owner says when.',
+    '1. Only the job_runner may run run_after_merge before the merge.',
+    '* Always ask Quillon about the old_time_check hook.',
+    'Note: First check the reference_checks job with check_the_new_day.',
+    '"Every test passing" is not the same as "the feature works".',
+    'The queued_jobs_list gets_fixes_ready when it runs.',
+  ].join('\n'),
+};
+
 describe('daily card: what a written adage may be', () => {
+  it('a line start, a list or heading marker, a colon or a quote opens a sentence, and everyday words are never banned', () => {
+    const banned = bannedWords(SHAPED);
+    for (const word of ['run', 'never', 'not', 'only', 'always', 'first', 'the', 'test', 'job', 'check', 'note', 'every', 'old', 'time', 'new', 'day', 'before', 'after', 'with', 'ask', 'jobs', 'gets', 'fixes']) {
+      expect(banned.has(word), word).toBe(false);
+    }
+    // A real name and the code-only parts of identifiers stay banned.
+    for (const word of ['quillon', 'flaky', 'runner', 'reference', 'queued']) {
+      expect(banned.has(word), word).toBe(true);
+    }
+    expect(adageProblem('Never trust a badge, run the work yourself before you say it is done.', banned)).toBeNull();
+    expect(adageProblem('Always ask Quillon before you trust the badge.', banned)).toMatch(/looks like a name/u);
+    expect(adageProblem('A flaky promise is worse than an honest no.', banned)).toMatch(/name or a code word/u);
+  });
+
+  it('every one of the 18 fallback adages passes under every lesson shape', () => {
+    for (const lesson of [LESSON, SHAPED]) {
+      const banned = bannedWords(lesson, ['acme-portal']);
+      for (const adage of Object.values(FALLBACK_ADAGES).flat()) {
+        expect(adageProblem(adage, banned), `${lesson.slug}: ${adage}`).toBeNull();
+      }
+    }
+    // The everyday words never overlap the fixed code words.
+    expect([...CODE_WORDS].filter((word) => EVERYDAY_WORDS.has(word))).toEqual([]);
+  });
+
   it('takes one plain sentence and refuses anything a stranger could not read', () => {
     const banned = bannedWords(LESSON, ['acme-portal']);
     expect(adageProblem('Before you promise the rocket will fly, check that someone filled the tank.', banned)).toBeNull();
@@ -57,19 +104,19 @@ describe('daily card: what a written adage may be', () => {
 
   it('bans the lesson\'s names, files, code words and the managed repositories, never the crew or plain words', () => {
     const banned = bannedWords(LESSON, ['acme-portal', 'gru-ops']);
-    for (const word of ['pagerly', 'config', 'billing', 'sweep', 'reference', 'checks', 'acmeportal', 'sms', 'acme', 'portal', 'ops', 'terraform', 'git', 'curl']) {
+    for (const word of ['pagerly', 'config', 'billing', 'sweep', 'reference', 'acmeportal', 'sms', 'acme', 'portal', 'ops', 'terraform', 'git', 'curl']) {
       expect(banned.has(word), word).toBe(true);
     }
-    for (const word of ['gru', 'minions', 'production', 'mounts', 'secrets', 'emails', 'referee', 'promise', 'job']) {
+    for (const word of ['gru', 'minions', 'production', 'mounts', 'secrets', 'emails', 'referee', 'promise', 'job', 'checks']) {
       expect(banned.has(word), word).toBe(false);
     }
   });
 
   it('takes up to two one-word GIF moods, never a lesson word, a phrase or "minions"', () => {
     const banned = bannedWords(LESSON);
-    expect(phrasesProblem(undefined, banned)).toBeNull();
-    expect(phrasesProblem([], banned)).toBeNull();
-    expect(phrasesProblem(['oops', 'facepalm'], banned)).toBeNull();
+    expect(phrasesProblem(undefined, banned, LESSON)).toBeNull();
+    expect(phrasesProblem([], banned, LESSON)).toBeNull();
+    expect(phrasesProblem(['oops', 'facepalm'], banned, LESSON)).toBeNull();
     const refused: readonly [unknown, RegExp][] = [
       ['oops', /must be a list/u],
       [['oops', 'confused', 'panic'], /at most 2/u],
@@ -81,8 +128,28 @@ describe('daily card: what a written adage may be', () => {
       [[42], /one lowercase word/u],
     ];
     for (const [phrases, problem] of refused) {
-      expect(phrasesProblem(phrases, banned), JSON.stringify(phrases)).toMatch(problem);
+      expect(phrasesProblem(phrases, banned, LESSON), JSON.stringify(phrases)).toMatch(problem);
     }
+  });
+
+  it('a mood outside the reaction words is taken only when the lesson never uses it, so no lesson word goes to GIPHY', () => {
+    const lesson: DailyLessonView = {
+      ...SHAPED,
+      text: 'Ask zorbit before you merge; the waiting reviewer and the referee both said so.',
+    };
+    const banned = bannedWords(lesson);
+    // A lowercase name from the lesson is refused, in any case and as a part.
+    expect(phrasesProblem(['zorbit'], banned, lesson)).toMatch(/the lesson uses it/u);
+    expect(phrasesProblem(['referee'], banned, lesson)).toMatch(/the lesson uses it/u);
+    expect(phrasesProblem(['review'], banned, { ...lesson, chapterTitle: 'Review-lane notes' })).toMatch(/the lesson uses it/u);
+    // A reaction word passes even when the lesson says it.
+    expect(REACTION_WORDS.has('waiting')).toBe(true);
+    expect(phrasesProblem(['waiting'], banned, lesson)).toBeNull();
+    // A word in neither the vocabulary nor the lesson passes.
+    expect(REACTION_WORDS.has('grumpy')).toBe(false);
+    expect(phrasesProblem(['grumpy'], banned, lesson)).toBeNull();
+    for (const word of REACTION_WORDS) expect(word, word).toMatch(/^[a-z]{3,12}$/u);
+    expect(REACTION_WORDS.size).toBeGreaterThanOrEqual(40);
   });
 });
 
