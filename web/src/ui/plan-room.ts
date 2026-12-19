@@ -34,7 +34,7 @@ import { BLUEPRINT_SHOWN_EVENT, blueprintPaneTitle, blueprintSections, mountPlan
 import { ChallengePanel, type ChallengeActions } from './plan-challenge.js';
 import { ResearchPanel, type ResearchActions } from './plan-research.js';
 import { flowPart } from './plan-flow.js';
-import { wavesPart } from './plan-waves.js';
+import { spendWavesProfileChoices, wavesProfileChoice, wavesPart } from './plan-waves.js';
 import { jobHref } from '../lib/plan-waves.js';
 import type { BlueprintDocument, BuildPlan } from '../../../src/plans/blueprint-doc.js';
 import { PICTURE_FILE_MAX_BYTES, type OwnerMediaKind, type OwnerMediaType } from '../../../src/plans/pictures.js';
@@ -361,6 +361,10 @@ export class PlanRoomView {
   private readonly newForm: HTMLFormElement;
   private readonly newName: HTMLInputElement;
   private readonly newRepo: HTMLSelectElement;
+  /** "This is a game": shown only while no repository is picked (a
+   * repository's mode is config's: `[game_dev] repos`). */
+  private readonly newGameField: HTMLLabelElement;
+  private readonly newGame: HTMLInputElement;
   private readonly newStatus: HTMLElement;
   private readonly newCancel: HTMLButtonElement;
   private readonly panes: HTMLElement;
@@ -640,6 +644,13 @@ export class PlanRoomView {
     this.newRepo.id = 'plan-new-repo';
     this.newRepo.append(this.noRepoOption());
     repoLabel.append(this.newRepo);
+    this.newGameField = el('label', 'plan-new__check');
+    this.newGameField.id = 'plan-new-game-field';
+    this.newGame = el('input', 'plan-new__game-box');
+    this.newGame.type = 'checkbox';
+    this.newGame.id = 'plan-new-game';
+    this.newGameField.append(this.newGame, 'This is a game');
+    this.newRepo.addEventListener('change', () => { this.newGameField.hidden = this.newRepo.value !== ''; });
     this.newStatus = el('div', 'plan-new__status');
     this.newStatus.setAttribute('role', 'status');
     const newStart = el('button', 'pp-btn', 'Start planning');
@@ -650,7 +661,7 @@ export class PlanRoomView {
     this.newCancel.addEventListener('click', () => this.closeNewForm());
     const newActions = el('div', 'plan-new__actions');
     newActions.append(newStart, this.newCancel);
-    this.newForm.append(newTitle, newLede, nameLabel, repoLabel, newActions, this.newStatus);
+    this.newForm.append(newTitle, newLede, nameLabel, repoLabel, this.newGameField, newActions, this.newStatus);
     this.newForm.addEventListener('submit', (event) => {
       event.preventDefault();
       void this.createPlan(newStart);
@@ -1685,6 +1696,7 @@ export class PlanRoomView {
       }),
     );
     this.newRepo.value = repositories.some((repository) => repository.name === chosen) ? chosen : '';
+    this.newGameField.hidden = this.newRepo.value !== '';
   }
 
   private async createPlan(button: HTMLButtonElement): Promise<void> {
@@ -1696,8 +1708,10 @@ export class PlanRoomView {
     button.disabled = true;
     this.newStatus.textContent = '';
     try {
-      const plan = await this.client.create({ name, repo: this.newRepo.value === '' ? null : this.newRepo.value });
+      const repo = this.newRepo.value === '' ? null : this.newRepo.value;
+      const plan = await this.client.create({ name, repo, ...(repo === null && this.newGame.checked ? { game: true } : {}) });
       this.newName.value = '';
+      this.newGame.checked = false;
       this.plans = [{ ...plan, openQuestions: 0, oldestWaitingAt: null, shape: null }, ...this.plans.filter((known) => known.id !== plan.id)];
       this.router.go(plan.id, false);
       await this.show(plan.id);
@@ -1815,6 +1829,9 @@ export class PlanRoomView {
       archived: view.plan.status === 'archived',
       embedded: true,
       readOnlyReason: older ? 'You are reading an older Blueprint version: return to the latest version to approve this board.' : null,
+      // A game plan: a profile picked on the waves goes with the board's
+      // approval of that heist.
+      ...(document === null ? {} : { profileFor: (key: string) => wavesProfileChoice(planId, document, key) }),
       ...(question.status === 'open' && this.boardDrafts.has(slot) ? { draft: this.boardDrafts.get(slot)! } : {}),
       onDraft: (draft) => { this.boardDrafts.set(slot, draft); },
       initialError: this.boardErrors.get(slot) ?? null,
@@ -1826,6 +1843,7 @@ export class PlanRoomView {
       onApprove: async (input) => {
         try {
           const result = await this.client.approveBuild(planId, input);
+          spendWavesProfileChoices(planId, result.handedOver.map((entry) => entry.key));
           this.boardDrafts.delete(slot);
           this.boardErrors.delete(slot);
           if (planId === this.planId) await this.refresh();

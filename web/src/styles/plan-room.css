@@ -94,6 +94,41 @@
 .plan-new__lede { margin: 0; color: var(--muted); font-size: 14px; }
 .plan-new__field { display: grid; gap: 4px; }
 .plan-new__field .pp-input { width: 100%; box-sizing: border-box; }
+.plan-new__check { display: flex; align-items: center; gap: 7px; min-height: 44px; font-size: 14px; font-weight: 800; cursor: pointer; }
+.plan-new__check[hidden] { display: none; }
+/* "This is a game" is drawn as the waves' own ticks ("Build it"), from the
+   house tokens, never the browser's grey box: an ink outline on the card,
+   filled with ink and a tick in the card's colour when ticked. */
+.plan-new__game-box {
+  appearance: none;
+  flex: none;
+  display: inline-grid;
+  place-content: center;
+  width: 20px;
+  height: 20px;
+  margin: 0;
+  border: 2.5px solid var(--ink);
+  border-radius: 5px;
+  background: var(--card);
+  cursor: pointer;
+}
+.plan-new__game-box::before {
+  content: '';
+  width: 11px;
+  height: 11px;
+  clip-path: polygon(14% 44%, 0 65%, 50% 100%, 100% 16%, 80% 0%, 43% 62%);
+  background: var(--card);
+  visibility: hidden;
+}
+.plan-new__game-box:checked { background: var(--ink); }
+.plan-new__game-box:checked::before { visibility: visible; }
+.plan-new__game-box:focus-visible { outline: 3px solid var(--ink); outline-offset: 2px; }
+@media (forced-colors: active) {
+  .plan-new__game-box { forced-color-adjust: none; border-color: CanvasText; background: Canvas; }
+  .plan-new__game-box::before { background: HighlightText; }
+  .plan-new__game-box:checked { border-color: Highlight; background: Highlight; }
+  .plan-new__game-box:focus-visible { outline-color: Highlight; }
+}
 .plan-new__actions { display: flex; flex-wrap: wrap; gap: 8px; }
 .plan-new__status:empty { display: none; }
 .plan-new__status { color: var(--band-needs-you-ink); font-weight: 700; font-size: 13px; }

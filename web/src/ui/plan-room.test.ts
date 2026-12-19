@@ -615,6 +615,31 @@ describe('the Plan room page', () => {
     expect(h.text('#plan-log')).toContain(`Tell ${PLANNER_NAME} the idea`);
   });
 
+  it('offers "This is a game" only while no repository is picked, and starts a game plan with it', async () => {
+    const h = harness({ path: null });
+    h.client.list.mockResolvedValueOnce([]);
+    await h.view.start();
+    await h.settle();
+    const game = h.$<HTMLInputElement>('#plan-new-game');
+    const field = h.$('#plan-new-game-field');
+    expect([field.hidden, game.checked, field.textContent]).toEqual([false, false, 'This is a game']);
+    // A repository decides for itself ([game_dev] repos in config.toml).
+    const repo = h.$<HTMLSelectElement>('#plan-new-repo');
+    repo.value = 'shop';
+    repo.dispatchEvent(new Event('change'));
+    expect(field.hidden).toBe(true);
+    repo.value = '';
+    repo.dispatchEvent(new Event('change'));
+    expect(field.hidden).toBe(false);
+    game.checked = true;
+    h.$<HTMLInputElement>('#plan-new-name').value = 'Moon Base';
+    h.$<HTMLButtonElement>('#plan-new-start').click();
+    await h.settle();
+    expect(h.client.create).toHaveBeenCalledWith({ name: 'Moon Base', repo: null, game: true });
+    // The next new plan starts unticked.
+    expect(game.checked).toBe(false);
+  });
+
   it('reads the plan list when the room starts, after a plan is started or archived, and when the picker opens; a plan event reads the plan, its messages and its build only', async () => {
     const h = harness();
     await h.view.start();

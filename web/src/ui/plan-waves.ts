@@ -35,6 +35,7 @@ import '../styles/plan-waves.css';
 import type { BlueprintDocument, BuildHeist, BuildPlan } from '../../../src/plans/blueprint-doc.js';
 import { buildHolds, holdWords, joinNames, markdownWithoutHeadings, type BuildHold } from '../../../src/plans/build-plan.js';
 import { BUILD_REFUSAL_WORDS, approvalEffect, blockedTicks, startedWords, takeOutHeistId, tickHeist, tickKind, untickHeist, type ApprovalEffect, type BuildFacts, type BuildHeistChange, type TickKind } from '../../../src/plans/build-rules.js';
+import { DEFAULT_BUILD_HEIST_PROFILE } from '../../../src/plans/profile-names.js';
 import type { HeistState, HeistStatus } from '../../../src/plans/build-status-types.js';
 import { renderMarkdown } from '../lib/markdown.js';
 import { PlanClientError, type PlanBuildJson, type PlanBuildLimitJson } from '../lib/plan-client.js';
@@ -141,6 +142,12 @@ interface PlanChoices {
   profileNotes: { readonly revision: number; readonly lines: readonly string[] } | null;
 }
 
+/** A profile choice as the waves name it: its runtime and model, and
+ * "not installed" when GC's startup check found no CLI for its runtime. */
+function profileChoiceWords(choice: { readonly profile: string; readonly runtime: string; readonly model: string; readonly installed?: false }): string {
+  return `${choice.profile} · ${choice.runtime}/${choice.model}${choice.installed === false ? ' · not installed' : ''}`;
+}
+
 /** The build plan's title, as the form names its block. */
 const WAVES_TITLE = 'Build plan';
 
@@ -158,6 +165,22 @@ function choicesFor(planId: string): PlanChoices {
     choicesByPlan.set(planId, kept);
   }
   return kept;
+}
+
+/** The task profile the owner picked here for a heist, while the heist
+ * reads as it did when picked: a board approved from its own card sends it
+ * as the waves would (a game plan). */
+export function wavesProfileChoice(planId: string, doc: Pick<BlueprintDocument, 'requirements' | 'flow'> & { readonly build: BuildPlan | null }, key: string): string | undefined {
+  const kept = choicesByPlan.get(planId)?.profiles.get(key);
+  const heist = doc.build?.heists.find((entry) => entry.key === key);
+  return kept === undefined || heist === undefined || profileReading(doc, heist) !== kept.reading ? undefined : kept.profile;
+}
+
+/** The picks of heists an approval handed over: spent, as the waves' own
+ * approval spends them. */
+export function spendWavesProfileChoices(planId: string, keys: readonly string[]): void {
+  const kept = choicesByPlan.get(planId);
+  for (const key of keys) kept?.profiles.delete(key);
 }
 
 /** Forget every plan's choices: for tests, as a page load does. */
@@ -364,16 +387,31 @@ class WavesView implements BlueprintPartHandle {
     return buildHeist?.profile ?? heist.profile;
   }
 
-  private missingProfileHeists(doc: BlueprintDocument & { readonly build: BuildPlan }): readonly BuildHeist[] {
-    if (!this.isGameDev()) return [];
-    return doc.build.heists.filter((heist) => this.effectiveProfileOf(doc, heist) === undefined);
+  /** The profile a heist still to hand over goes with: the owner's pick,
+   * else the saved one, else GC's default (a game plan whose Blueprint
+   * names none, begun before its repository was in game mode). Undefined
+   * outside game mode. */
+  private proposedProfileOf(doc: BlueprintDocument, heist: BuildHeist): string | undefined {
+    if (!this.isGameDev()) return undefined;
+    return this.kept().profiles.get(heist.key)?.profile ?? this.effectiveProfileOf(doc, heist) ?? DEFAULT_BUILD_HEIST_PROFILE;
   }
 
-  private missingProfilesWords(doc: BlueprintDocument & { readonly build: BuildPlan }): string {
-    const missing = this.missingProfileHeists(doc);
-    if (missing.length === 0) return '';
+  /** Heists still to hand over that the Blueprint gives no profile and the
+   * owner has picked none for: they go as GC's default. Heists handed over
+   * before game mode keep what they were given and need none. */
+  private defaultProfileHeists(doc: BlueprintDocument & { readonly build: BuildPlan }, f: Facts): readonly BuildHeist[] {
+    if (!this.isGameDev()) return [];
+    const kept = this.kept().profiles;
+    return doc.build.heists.filter((heist) => handoverIn(f.rules, heist.key) === 'new' && this.effectiveProfileOf(doc, heist) === undefined && !kept.has(heist.key));
+  }
+
+  private defaultProfilesWords(doc: BlueprintDocument & { readonly build: BuildPlan }, f: Facts): string | null {
+    const missing = this.defaultProfileHeists(doc, f);
+    if (missing.length === 0) return null;
     const names = missing.map((heist) => heist.title).join(', ');
-    return `This is a game-dev plan, but ${names} ${missing.length === 1 ? 'has' : 'have'} no task profile: ask ${PLANNER_NAME} to write the build plan again with a profile on every heist.`;
+    return missing.length === 1
+      ? `The Blueprint gives ${names} no task profile, so it goes as ${DEFAULT_BUILD_HEIST_PROFILE} unless you pick another.`
+      : `The Blueprint gives these heists no task profile, so each goes as ${DEFAULT_BUILD_HEIST_PROFILE} unless you pick another: ${names}.`;
   }
 
   /** Clear profile choices whose heist was rewritten, keeping their line
@@ -746,8 +784,7 @@ class WavesView implements BlueprintPartHandle {
     const label = this.approving ? 'Approving…' : newRepo?.retrying() === true ? 'Try again' : f.ticked.size === 0 || f.ticked.size === openCount ? 'Approve' : `Approve ${f.ticked.size} of ${openCount}`;
     const go = button('plan-flow__btn plan-waves__go', label, 'approve');
     go.dataset['anchor'] = 'approve-go';
-    const missingProfile = this.isGameDev() && this.missingProfileHeists(doc).length > 0;
-    const why = el('p', `plan-waves__why-wait${missingProfile ? ' plan-waves__missing-profiles' : ''}`, wait ?? '');
+    const why = el('p', 'plan-waves__why-wait', wait ?? '');
     why.id = 'plan-waves-wait';
     go.setAttribute('aria-describedby', wait === null ? 'plan-waves-sentence' : 'plan-waves-wait');
     if (wait !== null || this.approving) go.setAttribute('aria-disabled', 'true');
@@ -756,6 +793,8 @@ class WavesView implements BlueprintPartHandle {
       void this.approve();
     });
     row.append(go, why);
+    const defaults = this.defaultProfilesWords(doc, f);
+    if (defaults !== null) row.append(el('p', 'plan-waves__missing-profiles', defaults));
     // Approve waits for a note the owner sent: a way to it.
     const notes = buildView.notesWaiting ?? [];
     if (wait !== null && notes.length > 0 && wait === BUILD_REFUSAL_WORDS.notesWaiting(notes) && view.showNote !== undefined) {
@@ -774,7 +813,6 @@ class WavesView implements BlueprintPartHandle {
   private waitWords(doc: BlueprintDocument & { readonly build: BuildPlan }, f: Facts, newRepo: string | null | undefined = undefined): string | null {
     const view = this.view!;
     const buildView = view.build!;
-    if (this.isGameDev() && this.missingProfileHeists(doc).length > 0) return this.missingProfilesWords(doc);
     const tickable = doc.build.heists.filter((heist) => tickKind(f.rules, heist.key) !== null && !f.blocked.has(heist.key)).length
       + (buildView.dropped ?? []).filter((heist) => tickKind(f.rules, takeOutHeistId(heist.key)) !== null).length;
     return approveWait({
@@ -1068,6 +1106,9 @@ class WavesView implements BlueprintPartHandle {
     const grid = el('div', 'plan-waves__grid');
     const columns = waveColumns(doc);
     grid.style.setProperty('--waves', String(columns.length));
+    // How many waves stand side by side: the panel stacks them when it is
+    // too narrow for each at 220px (plan-waves.css).
+    frame.dataset['columns'] = columns.length > 8 ? 'many' : String(columns.length);
     // Heists that wait for nothing stand side by side: at the same time.
     grid.classList.toggle('is-one', columns.length === 1 && (columns[0]?.cards.length ?? 0) > 1);
     const svg = document.createElementNS(SVG, 'svg');
@@ -1137,7 +1178,11 @@ class WavesView implements BlueprintPartHandle {
     body.id = describedBy;
     const doc = this.doc();
     const heist = doc?.build.heists.find((entry) => entry.key === card.key);
-    const effectiveProfile = heist === undefined ? card.profile : this.effectiveProfileOf(doc!, heist);
+    const savedProfile = heist === undefined ? card.profile : this.effectiveProfileOf(doc!, heist);
+    // A game heist still to hand over with no profile in the Blueprint goes
+    // as GC's default until the owner picks one; one handed over before
+    // game mode keeps what it was given.
+    const effectiveProfile = savedProfile ?? (heist !== undefined && handover === 'new' && this.isGameDev() ? DEFAULT_BUILD_HEIST_PROFILE : undefined);
     if (effectiveProfile !== undefined && heist !== undefined) {
       const choices = this.view?.build?.profiles ?? [];
       const editable = live && this.approvable() && handover === 'new' && !this.approving && choices.length > 0;
@@ -1149,7 +1194,7 @@ class WavesView implements BlueprintPartHandle {
         select.dataset['focus'] = `profile:${card.key}`;
         const selected = this.kept().profiles.get(card.key)?.profile ?? effectiveProfile;
         for (const choice of choices) {
-          const option = el('option', '', `${choice.profile} · ${choice.runtime}/${choice.model}`);
+          const option = el('option', '', profileChoiceWords(choice));
           option.value = choice.profile;
           if (choice.profile === selected) option.selected = true;
           select.append(option);
@@ -1177,12 +1222,12 @@ class WavesView implements BlueprintPartHandle {
         const choice = choices.find((entry) => entry.profile === effectiveProfile);
         wrapper.append(el('span', 'plan-waves__profile-chip', choice === undefined
           ? `Profile: ${effectiveProfile}`
-          : `Profile: ${effectiveProfile} · ${choice.runtime}/${choice.model}`));
+          : `Profile: ${profileChoiceWords(choice)}`));
       }
       body.append(wrapper);
-    } else if (this.isGameDev()) {
-      const wrapper = el('div', 'plan-waves__profile plan-waves__profile--missing');
-      wrapper.append(el('p', 'plan-waves__profile-missing', `No task profile yet: ask ${PLANNER_NAME} to write the build plan again with a profile on every heist.`));
+    } else if (this.isGameDev() && heist !== undefined) {
+      const wrapper = el('div', 'plan-waves__profile plan-waves__profile--none');
+      wrapper.append(el('span', 'plan-waves__profile-chip', 'No task profile: handed over before game mode'));
       body.append(wrapper);
     }
     const builds = el('ul', 'plan-waves__builds');
@@ -1376,7 +1421,7 @@ class WavesView implements BlueprintPartHandle {
       const going = new Set(f.effect.going);
       for (const heist of doc.build.heists) {
         if (!going.has(heist.key) || handoverIn(f.rules, heist.key) !== 'new') continue;
-        const chosen = this.kept().profiles.get(heist.key)?.profile ?? this.effectiveProfileOf(doc, heist) ?? heist.profile;
+        const chosen = this.proposedProfileOf(doc, heist);
         if (chosen !== undefined && chosen !== heist.profile) profileChoices[heist.key] = chosen;
       }
     }
@@ -1397,7 +1442,8 @@ class WavesView implements BlueprintPartHandle {
       const kept = this.kept();
       kept.choice = null;
       kept.copy = null;
-      kept.profiles.clear();
+      // A pick on a heist that did not go stays for the next approval.
+      for (const key of f.effect.going) kept.profiles.delete(key);
       kept.profileNotes = null;
     } catch (error) {
       const now = this.doc();
@@ -1479,7 +1525,9 @@ class WavesView implements BlueprintPartHandle {
       });
     }
     svg.replaceChildren();
-    if (isPhone() || grid.offsetWidth === 0) {
+    // One under the other (a phone, or a panel too narrow for the columns):
+    // no lines between them.
+    if (isPhone() || grid.offsetWidth === 0 || getComputedStyle(svg).display === 'none') {
       grid.style.removeProperty('--under');
       return;
     }

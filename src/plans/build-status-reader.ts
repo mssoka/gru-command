@@ -17,7 +17,7 @@ import { buildHolds, type BuildCardRef, type BuildHold } from './build-plan.js';
 import { buildFactsOf, canApprove, type BuildViewFacts } from './build-rules.js';
 import { buildStatus, UNREADABLE_STATUS, UNMANAGED_REMEDY, type HandedOverHeist, type HoldActor, type JobReview } from './build-status.js';
 import { takeOutHeistId, takenOutKey, type BuildHeistChange, type BuildLimit, type BuildStatus, type BuildSummary } from './build-status-types.js';
-import { BLUEPRINT_FILE_HEIST, applyHeistProfiles, planEntryIdentity, planIntakeId, planVersionIdentities, setUpHeistKey, type PlanBuildSource } from './build-slice.js';
+import { BLUEPRINT_FILE_HEIST, applyHeistProfiles, planEntryIdentity, planIntakeId, planVersionIdentities, sameHeistIdentity, setUpHeistKey, type PlanBuildSource } from './build-slice.js';
 import { SET_UP_CI_SILENT_MS, setUpCiNotRunWords, setUpCiReason, setUpCiWords } from './new-repo.js';
 
 /**
@@ -65,7 +65,13 @@ export type BuildStatusLedger = Pick<LedgerApi,
   | 'listRounds' | 'latestRoundEvent' | 'workRevisionState' | 'latestJobEvent' | 'listPlans' | 'planRepoCreationsOf'>;
 
 /** A plan as the reader needs it. */
-export type BuildStatusPlan = Pick<PlanRecord, 'id' | 'name' | 'repo' | 'blueprintRevision'>;
+export type BuildStatusPlan = Pick<PlanRecord, 'id' | 'name' | 'repo' | 'blueprintRevision' | 'game'>;
+
+/** A game plan: the owner marked it a game, or its repository is a game
+ * repository. */
+function isGamePlan(plan: BuildStatusPlan, isGameRepo: ((repo: string) => boolean) | undefined): boolean {
+  return plan.game === true || (plan.repo !== null && isGameRepo?.(plan.repo) === true);
+}
 
 export interface BuildStatusReaderOptions {
   readonly ledger: BuildStatusLedger;
@@ -320,7 +326,7 @@ function viewFactsOf(
       const base = own.slice(0, -1).reverse().find((standing) => newest.item.prerequisites.includes(standing.item.entryId));
       if (base !== undefined && base.dead) return 'failed';
     }
-    if (newest.item.identity === identities.get(key)) return 'handed-over';
+    if (sameHeistIdentity(identities, key, newest.item.identity)) return 'handed-over';
     return newest.started ? 'started' : 'changed';
   };
   const inPlan = new Set(build.heists.map((heist) => heist.key));
@@ -448,15 +454,13 @@ export function createBuildStatusReader(options: BuildStatusReaderOptions): Buil
       const blueprint = ledger.getPlanBlueprint(plan.id, plan.blueprintRevision);
       document = blueprint.format === 2 ? blueprint.document : null;
     }
-    const identities = new Map<string, string>();
+    let identities: ReadonlyMap<string, string> = new Map();
     let source: PlanBuildSource | null = null;
     if (document?.build != null) {
       // The same identities the hand-off compares: a heist reads the same
       // exactly when a minion would get the same heist and slice.
       source = applyHeistProfiles(ledger.planBuildSource(plan.id, plan.blueprintRevision), overrides);
-      for (const [key, identity] of planVersionIdentities(source)) {
-        if (key !== BLUEPRINT_FILE_HEIST) identities.set(key, identity);
-      }
+      identities = planVersionIdentities(source).without(BLUEPRINT_FILE_HEIST);
     }
     const read = { revision: plan.blueprintRevision, answers, document, identities, source, overridesKey };
     versionCache.set(plan.id, read);
@@ -467,7 +471,7 @@ export function createBuildStatusReader(options: BuildStatusReaderOptions): Buil
    * answers and the started work a change builds on: the cards' holds and
    * the version's limits, kept per plan. */
   function rulesFor(plan: BuildStatusPlan, newest: Version, path: string, cards: readonly BuildCardRef[], context: LimitContext): Rules {
-    const gameDev = plan.repo !== null && options.isGameRepo?.(plan.repo) === true;
+    const gameDev = isGamePlan(plan, options.isGameRepo);
     const bases = [...context.builtBefore?.entries() ?? []].map(([key, briefing]) => `${key}=${briefing.length}`).join(',');
     const signature = `${newest.revision}\u0000${newest.answers}\u0000${newest.overridesKey}\u0000${path}\u0000${context.approvalId ?? ''}\u0000${bases}\u0000${(context.takeOuts ?? []).map((item) => item.key).join(',')}\u0000${gameDev ? 'game' : 'software'}`;
     const cached = rulesCache.get(plan.id);
@@ -841,7 +845,7 @@ export function createBuildStatusReader(options: BuildStatusReaderOptions): Buil
       for (const plan of plans) {
         const { status, handed, jobs: keys } = statuses.get(plan.id)!;
         const document = versionCache.get(plan.id)?.document ?? null;
-        const game = plan.repo !== null && options.isGameRepo?.(plan.repo) === true;
+        const game = isGamePlan(plan, options.isGameRepo);
         const planned = new Map((document?.build?.heists ?? []).map((heist) => [heist.key, heist]));
         // Each job finds its plan through its own entry, whichever approval
         // made it: the work as approved and a change beside it alike.

@@ -56,6 +56,7 @@ import { boardCardSnapshot, boardSummaryOfPlan, type PlanBoardHistoryEntry } fro
 import {
   BUILD_REFUSAL_WORDS,
   alreadyWords,
+  gameRepoProposalWords,
   approvalEffect,
   approvalWords,
   heldRefusal,
@@ -624,8 +625,8 @@ function currentDocument(entry: MockPlan): BlueprintDocument | null {
 
 /** Her write, through the real parser: a mock document that breaks a rule
  * fails as loudly as GC would refuse it. A keep whose words changed lapses. */
-function withMockGameProfiles(sent: unknown): unknown {
-  if (gameDevMode !== 'profiles' || typeof sent !== 'object' || sent === null) return sent;
+function withMockGameProfiles(sent: unknown, game: boolean): unknown {
+  if (!game || typeof sent !== 'object' || sent === null) return sent;
   const document = sent as Record<string, unknown>;
   const build = document['build'];
   if (typeof build !== 'object' || build === null || Array.isArray(build)) return sent;
@@ -648,9 +649,11 @@ function withMockGameProfiles(sent: unknown): unknown {
 function writeBlueprint(entry: MockPlan, sent: unknown): void {
   let document: BlueprintDocument;
   try {
-    document = parseBlueprintDocument(withMockGameProfiles(sent), {
+    // A plan marked a game gets profiles as the 'profiles' mode does.
+    const game = gameDevMode === 'profiles' || entry.record.game === true;
+    document = parseBlueprintDocument(withMockGameProfiles(sent, game), {
       previous: currentDocument(entry), cards: entry.questions,
-      gameDev: gameDevMode === 'profiles',
+      gameDev: game,
       setUpFirst: newRepo !== null && (entry.record.repo === null || (entry.repository?.created ?? null) !== null),
       pinPictures: (listed) => pinFigure(listed, entry.pictures.map((stored) => stored.picture)),
     });
@@ -2002,10 +2005,20 @@ async function handle(req: IncomingMessage, res: ServerResponse, url: URL): Prom
     if (repo !== undefined && repo !== null && (typeof repo !== 'string' || !MANAGED_REPOS.includes(repo))) {
       throw new Refusal(400, 'plan_invalid', `plan repo ${JSON.stringify(repo)} is not one of this instance's managed repositories; leave it out for a project that has no repository yet`);
     }
+    // As GC's ledger: the owner's "This is a game" switch, only for a plan
+    // with no repository yet.
+    const game = body['game'];
+    if (game !== undefined && typeof game !== 'boolean') throw new Refusal(400, 'plan_invalid', 'plan game must be true or false');
+    if (game === true && typeof repo === 'string') {
+      throw new Refusal(400, 'plan_invalid', 'plan game is only for a plan with no repository yet; a repository is a game repository when it is in [game_dev] repos in config.toml');
+    }
     planSeq += 1;
     const at = now();
     const id = `plan-${planSeq.toString(16).padStart(12, '0')}`;
-    const record: PlanRecordJson = withGameMode({ id, name, repo: typeof repo === 'string' ? repo : null, status: 'planning', blueprintRevision: 0, createdAt: at, updatedAt: at });
+    const record: PlanRecordJson = withGameMode({
+      id, name, repo: typeof repo === 'string' ? repo : null, status: 'planning', blueprintRevision: 0, createdAt: at, updatedAt: at,
+      ...(game === true ? { game: true as const } : {}),
+    });
     plans.set(id, { record, blueprint: null, revisions: [], marks: [], notes: [], notesAdded: 0, helpers: [], research: [], films: [], pictures: [], ownerMedia: new Map(), spotSeq: new Map(), sentPictureOrder: new Map(), questions: [], messages: [], partial: '', turnRead: null, dealt: null, knew: {}, streams: new Set(), approvals: [], handed: new Map(), bases: new Map(), copyFor: null, handedBy: new Map(), conflicts: new Map(), conflictHeld: new Map(), binned: new Set(), waitingConflicts: [], boards: new Map() });
     json(res, 201, { plan: record });
     return;
@@ -2082,8 +2095,14 @@ async function handle(req: IncomingMessage, res: ServerResponse, url: URL): Prom
   }
   if (method === 'POST' && part === 'build' && key === 'approve') {
     const { repository, ...rest } = body;
+    const created = entry.record.repo === null && repository !== undefined;
     if (repository !== undefined) await createRepo(entry, repository);
-    json(res, 200, approveBuild(entry, rest));
+    const approved = approveBuild(entry, rest);
+    // As GC: a plan marked a game proposes its new repository for
+    // [game_dev] repos (the mock's config lists none).
+    json(res, 200, created && entry.record.game === true && entry.record.repo !== null
+      ? { ...approved, words: `${approved.words} ${gameRepoProposalWords(entry.record.repo)}` }
+      : approved);
     return;
   }
   if (method === 'GET' && part === 'messages' && key === undefined) {
@@ -2327,8 +2346,14 @@ function repoOf(entry: MockPlan): string | null {
   return entry.record.repo ?? buildRepo;
 }
 
+/** A game plan: the test turned game mode on, or the owner marked the
+ * plan a game when starting it. */
+function isGamePlan(record: PlanRecordJson): boolean {
+  return gameDevMode !== 'off' || record.game === true;
+}
+
 function withGameMode(record: PlanRecordJson): PlanRecordJson {
-  return gameDevMode === 'off' ? record : { ...record, gameDev: true };
+  return isGamePlan(record) ? { ...record, gameDev: true } : record;
 }
 
 const STARTED: ReadonlySet<HeistState> = new Set<HeistState>(['working', 'with-perkins', 'ready-to-merge', 'merging', 'merged']);
@@ -2881,7 +2906,7 @@ function buildView(entry: MockPlan): PlanBuildJson {
     blueprintFile: { path: copyPath(entry), current: build !== null && entry.copyFor === sha256(build) },
     approvals: entry.approvals,
     ...(full === null ? {} : { status: buildStatus(entry, full) }),
-    ...(gameDevMode !== 'off' ? { gameDev: true as const, profiles: MOCK_GAME_PROFILES } : {}),
+    ...(isGamePlan(entry.record) ? { gameDev: true as const, profiles: MOCK_GAME_PROFILES } : {}),
     newRepository: newRepo === null || (repoOf(entry) !== null && (entry.repository?.created ?? null) === null) ? null : repositoryOf(entry),
   };
 }

@@ -14,10 +14,11 @@ normal Blueprint shape and add the game lens below.
   content as parked ideas when it is not needed now.
 - **Art and audio**: visual direction, camera and readability, animation, UI,
   sound and music. Name what is needed for this slice versus placeholders.
-- **Technical constraints**: engine, target desktop and Steam Deck or other
-  handheld performance and frame budget, input (keyboard/mouse and controller),
-  resolution and aspect, build/export, and deterministic simulation, replay,
-  save/load or decision-log rules when the project states them.
+- **Technical constraints**: engine; each target platform the project names
+  (for example desktop, handheld, mobile, web) with its performance and frame
+  budget, input (keyboard/mouse, controller, touch), resolution and aspect;
+  build/export; and deterministic simulation, replay, save/load or
+  decision-log rules when the project states them.
 - **Test plan**: what players and the team will test, what evidence proves it
   (automated tests, determinism or replay checks, real frames and renders), and
   which checks only the owner can judge by playing, looking or listening. Shape
@@ -47,8 +48,8 @@ normal Blueprint shape and add the game lens below.
   for small bounded follow-ups. The owner sees every heist's profile on the
   plan and can override it before approving the build.
 - Slice vertically and playably: each heist should leave something the owner
-  can see or try, and should say how it will be verified on the target
-  platform (including desktop and Steam Deck when the project targets them).
+  can see or try, and should say how it will be verified on each target
+  platform the project names.
 - Order waves so design and model exploration comes first: a `designer`
   heist defines or explores the look, feel, model or rule, the owner picks
   from what it shows, and the `engineer` heists that build the code wait on

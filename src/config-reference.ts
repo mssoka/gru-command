@@ -3,7 +3,6 @@ import { homedir } from 'node:os';
 import { latestDefaultsVersion, STAMP_KEY } from './config-defaults.js';
 import { decisionsConfigFor } from './decisions/config-template.js';
 import {
-  BUILTIN_TASK_PROFILES,
   CLAUDE_CODE_THINKING_LEVELS,
   DEFAULT_CLAUDE_BACKGROUND_WAIT_MS,
   DEFAULT_CLAUDE_MCP_MODE,
@@ -1007,8 +1006,10 @@ function gameDevSection(preserved: GruCommandConfig | null | undefined): string[
   const repos = preserved?.gameDev.repos ?? [];
   const lensProfiles = Object.entries(preserved?.gameDev.lensProfiles ?? {})
     .sort(([left], [right]) => (left < right ? -1 : left > right ? 1 : 0));
-  const overrides = Object.entries(preserved?.profiles ?? {}).filter(([name, profile]) =>
-    !(name in BUILTIN_TASK_PROFILES) || JSON.stringify(profile) !== JSON.stringify(BUILTIN_TASK_PROFILES[name]));
+  // Every profile the owner set, even one written with a built-in's values:
+  // a set profile wins over a built-in that follows its role on pi.
+  const configured = new Set(preserved?.gameDev.configuredProfiles ?? []);
+  const overrides = Object.entries(preserved?.profiles ?? {}).filter(([name]) => configured.has(name));
   const active = repos.length > 0 || lensProfiles.length > 0 || overrides.length > 0;
   const lines = [
     active ? '[game_dev]' : '# [game_dev]',
@@ -1031,6 +1032,9 @@ function gameDevSection(preserved: GruCommandConfig | null | undefined): string[
     '# optional. A [game_dev.profiles.<name>] table replaces the built-in profile of that name or adds a new one.',
     '# Built-ins: designer (claude-code/fable), engineer (claude-code/opus), reviewer',
     '# (claude-code/opus, the default game review lens model), quick (claude-code/sonnet).',
+    '# A built-in applies only where its role (minion for designer, engineer and quick; perkins for reviewer)',
+    '# runs on claude-code; where that role runs on pi, a built-in you have not set here uses that role\'s',
+    '# runtime, model and thinking.',
     '# Decision provider profiles are unrelated: decisions.providers.<name> and decisions.surfaces (see below).',
   );
   if (overrides.length > 0) {

@@ -1,15 +1,17 @@
-import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   BUILTIN_TASK_PROFILES,
+  configPathFor,
   loadConfig,
+  resolveSpawnPolicy,
   type GruCommandConfig,
   type RuntimeId,
 } from '../src/config.js';
 import {
-  JOB_TASK_PROFILE_EVENT, TaskProfileError, heistProfileChoices, isGameRepo, persistedTaskProfile,
+  GAME_DEV_RUNTIME_MISSING_KIND, JOB_TASK_PROFILE_EVENT, gameRepoLookup, TaskProfileError, heistProfileChoices, isGameRepo, persistedTaskProfile, reportGameDevRuntimes,
   profileFromBriefing, repoModeOf, resolveTaskProfile, taskProfileEventPayload, taskProfileSpawnOptions,
 } from '../src/game-dev.js';
 import { parseBlueprintDocument, type BlueprintDocument } from '../src/plans/blueprint-doc.js';
@@ -19,7 +21,7 @@ import { createWorkflowSessionBinder } from '../src/workflows/session.js';
 import { makeWorkflowLane } from './helpers/workflow-lane.js';
 import { managedSkillsPromptNote } from '../src/runtime/managed-skills.js';
 import { loadBundledWorkflowRuntime } from '../src/workflows/runtime.js';
-import { REQUIRED_GAME_DEV_WORKFLOW_FILE, REQUIRED_GAME_PLAN_WORKFLOW_FILE } from '../src/workflows/manifest.js';
+import { REQUIRED_GAME_DESIGNER_WORKFLOW_FILE, REQUIRED_GAME_DEV_WORKFLOW_FILE, REQUIRED_GAME_PLAN_WORKFLOW_FILE } from '../src/workflows/manifest.js';
 import { DispatchService } from '../src/dispatch/service.js';
 import { InMemoryWorktreePort } from './helpers/in-memory-worktrees.js';
 import { LedgerApi } from '../src/ledger/api.js';
@@ -30,10 +32,13 @@ import type { AgentHandle, AgentRuntime, PromptOptions, PromptTurnVerdict, Runti
 import type { Role } from '../src/config.js';
 import { SessionStore } from '../src/sessions/store.js';
 import { EventBus } from '../src/events/bus.js';
+import { NotificationCenter } from '../src/notifications/center.js';
+import { renderReferenceConfig } from '../src/config-reference.js';
 import { BoardEngine } from '../src/board/engine.js';
 import { createBuildStatusReader } from '../src/plans/build-status-reader.js';
 import { NO_REVIEW_OWNER_LEDGER } from './helpers/no-review-owner-ledger.js';
-import { handoffFixture, entriesByHeist } from './helpers/plans-handoff-fixture.js';
+import { handoffFixture, entriesByHeist, writeVersion } from './helpers/plans-handoff-fixture.js';
+import { canonical, digest } from '../src/intake/types.js';
 import { routeFixDirectiveToMinion } from '../src/dispatch/fix-directive.js';
 import { BLUEPRINT_FILE_HEIST } from '../src/plans/build-status-types.js';
 import { spyOnSql } from './helpers/sql-spy.js';
@@ -182,8 +187,11 @@ model = "default"
 
 describe('task profile resolution', () => {
   it('resolves built-ins, owner overrides, and "default" inheriting runtime/role config', () => {
+    // The builders run on claude-code here, so the unset built-ins apply.
     const config = configWith(`
 managed_repos = ["game-fixture"]
+[runtimes]
+default = "claude-code"
 [game_dev]
 repos = ["game-fixture"]
 [models]
@@ -244,6 +252,104 @@ thinking_level = "low"
     // A malformed recorded event is refused, never treated as no profile.
     ledger.appendCustomEvent({ kind: JOB_TASK_PROFILE_EVENT, jobId: 'job-no-event', payload: { profile: 'designer', runtime: 'pi' } });
     expect(() => persistedTaskProfile(ledger, 'job-no-event')).toThrow(/malformed task-profile record/u);
+  });
+});
+
+describe('task profiles follow the owner\'s roles on Pi', () => {
+  const roles = `
+[models.roles]
+minion = "my-provider/minion-model"
+perkins = "my-provider/review-model"
+[thinking.roles]
+minion = "high"
+perkins = "low"
+`;
+
+  it('resolves every built-in profile to the pi role binding on a Pi-only config', () => {
+    const config = configWith(`[runtimes]\ndefault = "pi"\n${roles}`);
+    const minion = resolveSpawnPolicy(config, 'pi', 'minion');
+    const perkins = resolveSpawnPolicy(config, 'pi', 'perkins');
+    expect(minion).toMatchObject({ model: 'my-provider/minion-model', thinkingLevel: 'high' });
+    for (const name of ['designer', 'engineer', 'quick']) {
+      expect(resolveTaskProfile(config, name, 'minion')).toEqual({ profile: name, runtime: 'pi', model: minion.model, thinkingLevel: minion.thinkingLevel });
+    }
+    expect(resolveTaskProfile(config, 'reviewer', 'perkins')).toEqual({ profile: 'reviewer', runtime: 'pi', model: perkins.model, thinkingLevel: perkins.thinkingLevel });
+    expect(heistProfileChoices(config).map((choice) => `${choice.profile}:${choice.runtime}/${choice.model}`)).toEqual([
+      'designer:pi/my-provider/minion-model', 'engineer:pi/my-provider/minion-model', 'quick:pi/my-provider/minion-model',
+    ]);
+  });
+
+  it('keeps the built-ins where the matching role runs on claude-code, per role', () => {
+    const claude = configWith('[runtimes]\ndefault = "claude-code"\n');
+    expect(['designer', 'engineer', 'quick', 'reviewer'].map((name) => {
+      const resolved = resolveTaskProfile(claude, name, name === 'reviewer' ? 'perkins' : 'minion');
+      return `${name}:${resolved.runtime}/${resolved.model}`;
+    })).toEqual(['designer:claude-code/fable', 'engineer:claude-code/opus', 'quick:claude-code/sonnet', 'reviewer:claude-code/opus']);
+    // Builders on Pi, Perkins on claude-code: only the reviewer keeps its built-in.
+    const mixed = configWith(`[runtimes]\ndefault = "claude-code"\n[runtimes.roles]\nminion = "pi"\n${roles}`);
+    expect(resolveTaskProfile(mixed, 'engineer', 'minion')).toMatchObject({ runtime: 'pi', model: 'my-provider/minion-model', thinkingLevel: 'high' });
+    expect(resolveTaskProfile(mixed, 'reviewer', 'perkins')).toMatchObject({ runtime: 'claude-code', model: 'opus' });
+  });
+
+  it('lets a profile the owner configured win, even one written with the built-in values, and keeps it on regeneration', () => {
+    const toml = `managed_repos = ["game-fixture"]\n[runtimes]\ndefault = "pi"\n${roles}[game_dev]\nrepos = ["game-fixture"]\n[game_dev.profiles.designer]\nruntime = "claude-code"\nmodel = "fable"\n`;
+    const config = configWith(toml);
+    expect(resolveTaskProfile(config, 'designer', 'minion')).toMatchObject({ runtime: 'claude-code', model: 'fable' });
+    expect(resolveTaskProfile(config, 'engineer', 'minion')).toMatchObject({ runtime: 'pi', model: 'my-provider/minion-model' });
+    const dir = tempDir();
+    const values = { instanceDir: dir, workspaceRoot: join(dir, 'code'), managedRepos: ['game-fixture'], host: '127.0.0.1', port: 7665, token: 'token-example',
+      runtime: 'pi' as const, model: 'provider/model-a', thinkingLevel: 'medium', roles: {}, home: dir };
+    const regenerated = renderReferenceConfig(values, config);
+    expect(regenerated).toContain('[game_dev.profiles.designer]\nruntime = "claude-code"\nmodel = "fable"\n');
+    writeFileSync(configPathFor(dir), regenerated, 'utf-8');
+    expect(resolveTaskProfile(loadConfig({ GRU_COMMAND_HOME: dir }, dir), 'designer', 'minion')).toMatchObject({ runtime: 'claude-code', model: 'fable' });
+    // The reference says how a built-in resolves.
+    const fresh = renderReferenceConfig(values).replace(/\n# /gu, ' ');
+    expect(fresh).toContain('A built-in applies only where its role (minion for designer, engineer and quick; perkins for reviewer) runs on claude-code; where that role runs on pi, a built-in you have not set here uses that role\'s runtime, model and thinking.');
+  });
+});
+
+describe('game-dev runtime CLI check at startup', () => {
+  it('warns the owner once when a task profile names a runtime whose CLI is missing, marks its choice, and never refuses', () => {
+    const config = configWith(`
+managed_repos = ["game-fixture"]
+[game_dev]
+repos = ["game-fixture"]
+[game_dev.profiles.designer]
+runtime = "pi"
+model = "astern/astra"
+[game_dev.profiles.art]
+runtime = "pi"
+model = "astern/astra"
+`);
+    const installed = (runtime: RuntimeId): boolean => runtime !== 'pi';
+    expect(heistProfileChoices(config, installed).map((choice) => [choice.profile, choice.installed])).toEqual([
+      ['designer', false], ['engineer', undefined], ['quick', undefined],
+    ]);
+    expect(heistProfileChoices(config)[0]).not.toHaveProperty('installed');
+
+    const bus = new EventBus();
+    const db = new LedgerDb(tempDir());
+    runs.push(() => db.close());
+    const ledger = new LedgerApi(db.handle, { bus });
+    const notifications = new NotificationCenter({ ledger, bus });
+    const lines: string[] = [];
+    const log = (_level: string, msg: string) => { lines.push(msg); };
+    expect(reportGameDevRuntimes({ config, installed, notifications, log })).toEqual([{ runtime: 'pi', binary: 'pi', profiles: ['art', 'designer'] }]);
+    // A restart with the same gap reuses the one open notice.
+    reportGameDevRuntimes({ config, installed, notifications, log });
+    const rows = ledger.listNotifications({ limit: 20 }).filter((row) => row.kind === GAME_DEV_RUNTIME_MISSING_KIND);
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toMatchObject({ routing: 'needs-owner', severity: 'error', title: 'A game task profile names a runtime that is not installed' });
+    expect(rows[0]!.detail).toContain('art, designer use pi, but its CLI `pi` was not found on PATH');
+    expect(lines).toContain('game-dev task profile runtime not installed');
+    // Installed now: the notice clears.
+    expect(reportGameDevRuntimes({ config, installed: () => true, notifications, log })).toEqual([]);
+    expect(ledger.getNotification(rows[0]!.id)?.resolvedAt).not.toBeNull();
+    // No game repository: nothing is checked.
+    const checked: RuntimeId[] = [];
+    expect(reportGameDevRuntimes({ config: configWith(''), installed: (runtime) => { checked.push(runtime); return false; }, notifications, log })).toEqual([]);
+    expect(checked).toEqual([]);
   });
 });
 
@@ -446,10 +552,185 @@ model = "astern/astra"
   });
 });
 
+/** The build plan with each heist's profile set by `profileOf` (none when it
+ * gives undefined). */
+function withProfiles(doc: Record<string, unknown>, profileOf: (key: string) => string | undefined): Record<string, unknown> {
+  const build = doc['build'] as { heists: Record<string, unknown>[] };
+  return {
+    ...doc,
+    build: {
+      ...build,
+      heists: build.heists.map((heist) => {
+        const { profile: _profile, ...rest } = heist;
+        const profile = profileOf(String(heist['key']));
+        return profile === undefined ? rest : { ...rest, profile };
+      }),
+    },
+  };
+}
+
+describe('a new game with no repository yet (the "This is a game" switch)', () => {
+  const created = (planId: string, name: string) => ({
+    planId, approvalId: `approval-${name}`, name, host: 'github.com', account: 'mona', url: `https://github.com/mona/${name}.git`, commit: 'c'.repeat(40), backup: null, ci: null,
+  });
+
+  it('saves the switch with a plan that has no repository yet, and refuses it with one', () => {
+    const { ledger } = tempLedger();
+    const game = ledger.createPlan({ name: 'Moon Base', game: true }, () => true);
+    expect(game.game).toBe(true);
+    expect(ledger.getPlanView(game.id).plan.game).toBe(true);
+    expect(ledger.listPlans().find((plan) => plan.id === game.id)?.game).toBe(true);
+    expect(ledger.listEventsAfter(0, { kinds: ['plan.created'], limit: 5 }).map((event) => event.payload)).toEqual([
+      expect.objectContaining({ planId: game.id, game: true }),
+    ]);
+    const app = ledger.createPlan({ name: 'An app', game: false }, () => true);
+    expect(app).not.toHaveProperty('game');
+    expect(() => ledger.createPlan({ name: 'In a repo', repo: 'game-fixture', game: true }, () => true))
+      .toThrow(/game is only for a plan with no repository yet/u);
+    expect(() => ledger.createPlan({ name: 'Maybe', game: 'yes' }, () => true)).toThrow(/plan game must be true or false/u);
+    // Its repository, once GC creates it, is a game plan's.
+    expect(ledger.gamePlanRepos()).toEqual([]);
+    ledger.recordPlanRepoCreated(created(game.id, 'moon-base'));
+    ledger.recordPlanRepoCreated(created(app.id, 'an-app'));
+    expect(ledger.gamePlanRepos()).toEqual(['moon-base']);
+    expect(ledger.getPlanView(game.id).plan).toMatchObject({ repo: 'moon-base', game: true });
+  });
+
+  it('counts the repository GC creates for a game plan as a game repository until config lists it', () => {
+    const bus = new EventBus();
+    const db = new LedgerDb(tempDir());
+    runs.push(() => db.close());
+    const ledger = new LedgerApi(db.handle, { bus });
+    const game = ledger.createPlan({ name: 'Moon Base', game: true }, () => true);
+    const app = ledger.createPlan({ name: 'An app' }, () => true);
+    const isGame = gameRepoLookup(configWith('managed_repos = ["game-fixture"]\n[game_dev]\nrepos = ["game-fixture"]\n'), ledger, bus);
+    expect([isGame('game-fixture'), isGame('moon-base'), isGame('an-app')]).toEqual([true, false, false]);
+    ledger.recordPlanRepoCreated(created(game.id, 'moon-base'));
+    ledger.recordPlanRepoCreated(created(app.id, 'an-app'));
+    expect([isGame('game-fixture'), isGame('moon-base'), isGame('an-app')]).toEqual([true, true, false]);
+    // A restart reads it from the ledger.
+    expect(gameRepoLookup(configWith(''), ledger, new EventBus())('moon-base')).toBe(true);
+  });
+
+  it('is a game plan from the first message: GAME DEV, profiles in the Blueprint and on the waves, and Margo\'s template', async () => {
+    const h = await handoffFixture({ gameDev: { repos: [], profileChoices: heistProfileChoices(configWith('[runtimes]\ndefault = "claude-code"\n')) } });
+    const made = await h.call('POST', '/api/plans', { name: 'Moon Base', game: true });
+    expect(made.status).toBe(201);
+    const planId = (made.body['plan'] as { id: string; game?: boolean }).id;
+    expect(made.body['plan']).toMatchObject({ game: true, gameDev: true });
+    const read = await h.call('GET', `/api/plans/${planId}`);
+    expect((read.body['plan'] as { gameDev?: boolean }).gameDev).toBe(true);
+    const listed = await h.call('GET', '/api/plans');
+    expect((listed.body['plans'] as { id: string; gameDev?: boolean }[]).find((plan) => plan.id === planId)?.gameDev).toBe(true);
+    // A software plan with no repository stays software.
+    const app = await h.call('POST', '/api/plans', { name: 'An app' });
+    expect(app.body['plan']).not.toHaveProperty('gameDev');
+  });
+});
+
+describe('a repository turned game-dev with a plan in flight', () => {
+  it('needs a profile only on heists the approval hands over for the first time', async () => {
+    const gameRepos: string[] = [];
+    const h = await handoffFixture({ gameDev: { repos: gameRepos, profileChoices: heistProfileChoices(configWith('')) } });
+    const planId = h.agreedPlan('pantry', pantryPalAgreedDocument(), [], false);
+    expect((await h.approve(planId, ['shared-list'])).status).toBe(200);
+    // The owner adds the repository to [game_dev] repos and restarts.
+    gameRepos.push('pantry');
+    const rest = await h.approve(planId, ['barcode-scanning'], { profiles: { 'barcode-scanning': 'engineer' } });
+    expect(rest.status).toBe(200);
+    const briefing = JSON.parse(entriesByHeist(h).get('barcode-scanning')!.briefing) as { heist: { profile?: string } };
+    expect(briefing.heist.profile).toBe('engineer');
+    // A heist handed over now still needs one, by name.
+    const none = await h.approve(planId, ['quick-add']);
+    expect(none).toMatchObject({ status: 409, body: { error: 'build_refused' } });
+    expect(String(none.body['detail'])).toContain('Quick add has none');
+    expect(String(none.body['detail'])).not.toContain('Shared list');
+  });
+
+  it('takes a board approval that releases a heist with no profile only with the profile the board sends', async () => {
+    const gameRepos: string[] = [];
+    const h = await handoffFixture({ gameDev: { repos: gameRepos, profileChoices: heistProfileChoices(configWith('')) } });
+    const planId = h.agreedPlan('pantry', pantryPalAgreedDocument(), [], false);
+    expect((await h.approve(planId, ['shared-list'])).status).toBe(200);
+    h.ledger.askPlanQuestions(planId, [{
+      key: 'board-layout', kind: 'options', question: 'How should the pantry look?', context: 'The shared list is where you check what you have.',
+      recommendation: 'A list reads quickest in the shop.', recommendedOption: 'list', board: { releases: ['barcode-scanning'] },
+      options: ['list', 'grid'].map((id) => ({ id, label: id, consequence: `Choosing ${id} means this.`, tradeoffs: 'You give this up.' })),
+    }]);
+    gameRepos.push('pantry');
+    const view = await h.buildView(planId);
+    const decide = (extra: Record<string, unknown>) => h.call('POST', `/api/plans/${planId}/build/approve`, {
+      surface: 'plan-room', revision: view.revision, sha256: view.sha256, selected: ['barcode-scanning'], blueprintFile: false,
+      decision: { key: 'board-layout', optionId: 'grid', note: null, cardRevision: 1 }, ...extra,
+    });
+    const bare = await decide({});
+    expect(bare.status).toBe(409);
+    expect(String(bare.body['detail'])).toContain('Barcode scanning has none');
+    const sent = await decide({ profiles: { 'barcode-scanning': 'engineer' } });
+    expect(sent.status, JSON.stringify(sent.body)).toBe(200);
+    expect((JSON.parse(entriesByHeist(h).get('barcode-scanning')!.briefing) as { heist: { profile?: string } }).heist.profile).toBe('engineer');
+  });
+
+  it('lets Margo leave the heists handed over before without a profile', async () => {
+    const gameRepos: string[] = [];
+    const h = await handoffFixture({ gameDev: { repos: gameRepos, profileChoices: heistProfileChoices(configWith('')) } });
+    const planId = h.agreedPlan('pantry', pantryPalAgreedDocument(), [], false);
+    expect((await h.approve(planId, ['shared-list'])).status).toBe(200);
+    gameRepos.push('pantry');
+    writeVersion(h, planId, (doc) => withProfiles(doc, (key) => (key === 'shared-list' ? undefined : 'engineer')));
+    expect(h.ledger.getPlanView(planId).blueprint?.revision).toBe(2);
+    // A heist not handed over yet still needs one.
+    expect(() => writeVersion(h, planId, (doc) => withProfiles(doc, (key) => (key === 'shared-list' || key === 'quick-add' ? undefined : 'engineer'))))
+      .toThrow(/heists\[2\]\.profile/u);
+  });
+
+  it('reads a heist handed over as handed over when a version only names another profile', async () => {
+    const gameRepos: string[] = [];
+    const h = await handoffFixture({ gameDev: { repos: gameRepos, profileChoices: heistProfileChoices(configWith('')) } });
+    const planId = h.agreedPlan('pantry', pantryPalAgreedDocument(), [], false);
+    expect((await h.approve(planId, ['shared-list'])).status).toBe(200);
+    gameRepos.push('pantry');
+    expect((await h.approve(planId, ['barcode-scanning'], { profiles: { 'barcode-scanning': 'engineer' } })).status).toBe(200);
+    writeVersion(h, planId, (doc) => withProfiles(doc, () => 'designer'));
+    const view = await h.buildView(planId);
+    const read = (key: string) => view.heists.find((heist) => heist.key === key)!;
+    expect([read('shared-list').handover, read('barcode-scanning').handover]).toEqual(['handed-over', 'handed-over']);
+    expect([read('shared-list').changes, read('barcode-scanning').changes]).toEqual([[], []]);
+    // Approving the rest hands neither over again.
+    expect((await h.approve(planId, ['quick-add'])).status).toBe(200);
+    const heistIds = h.ledger.listPipelineEntries().map((entry) => (JSON.parse(entry.briefing) as { heist: { id: string } }).heist.id);
+    expect(['shared-list', 'barcode-scanning', 'quick-add'].map((key) => heistIds.filter((id) => id === key).length)).toEqual([1, 1, 1]);
+  });
+
+  it('still matches a hand-over GC 1.1.1 recorded with the profile in its identity', async () => {
+    const h = await handoffFixture({ gameDev: { repos: ['pantry'], profileChoices: heistProfileChoices(configWith('')) } });
+    const planId = h.agreedPlan('pantry', withProfiles(pantryPalAgreedDocument(), () => 'engineer'));
+    expect((await h.approve(planId, ['shared-list'])).status).toBe(200);
+    // Rewrite the recorded identity the way GC 1.1.1 computed it: the heist
+    // and its slice with the profile in, without version, policy and the like.
+    const entry = entriesByHeist(h).get('shared-list')!;
+    const parsed = JSON.parse(entry.briefing) as { heist: Record<string, unknown>; plan: Record<string, unknown> };
+    const { version: _version, policy: _policy, followUp: _followUp, takeOut: _takeOut, ...slice } = parsed.plan;
+    const recorded = digest(canonical({ heist: parsed.heist, plan: slice }));
+    const row = h.db.handle.prepare("SELECT seq, payload FROM events WHERE kind = 'plan.build-approved' ORDER BY seq DESC LIMIT 1").get() as { seq: number; payload: string };
+    const payload = JSON.parse(row.payload) as { handOvers: { key: string; identity: string }[] };
+    const before = payload.handOvers.find((item) => item.key === 'shared-list')!;
+    expect(before.identity).not.toBe(recorded);
+    before.identity = recorded;
+    h.db.handle.prepare('UPDATE events SET payload = ? WHERE seq = ?').run(JSON.stringify(payload), row.seq);
+    expect((await h.buildView(planId)).heists.find((heist) => heist.key === 'shared-list')?.handover).toBe('handed-over');
+    // Live updates waits on Shared list: the old record still counts as accepted.
+    expect((await h.approve(planId, ['live-updates'])).status).toBe(200);
+  });
+});
+
 describe('dispatch and runtime spawn honour task profiles', () => {
   it('resolves the profile once at dispatch, persists it, passes it to the spawner, and leaves software dispatch unchanged', async () => {
+    // Builders on claude-code: the unset engineer built-in applies.
     const config = loadConfig({ GRU_COMMAND_HOME: tempDir() }, '/home/tester', `
 managed_repos = ["game-fixture"]
+[runtimes]
+default = "claude-code"
 [game_dev]
 repos = ["game-fixture"]
 [game_dev.profiles.designer]
@@ -690,7 +971,8 @@ describe('game playbook and planning template', () => {
     expect(game.managedSkills?.gameDevPlaybook).toBeDefined();
     expect(game.managedSkills?.gameDevPlaybook).toContain('AGENTS.md');
     expect(game.managedSkills?.gameDevPlaybook).toContain('real renders or real frames');
-    expect(game.managedSkills?.gameDevPlaybook).toContain('Steam Deck');
+    expect(game.managedSkills?.gameDevPlaybook?.replace(/\s+/gu, ' ')).toContain('each target platform the project names (for example desktop, handheld, mobile, web)');
+    expect(game.managedSkills?.gameDevPlaybook).not.toContain('Steam Deck');
     expect(game.managedSkills?.gameDevPlaybook).toContain('deterministic simulation');
     expect(game.managedSkills?.gameDevPlaybook).toContain('game test checklist');
     expect(game.managedSkills?.gameDevPlaybook).toContain('task profile');
@@ -702,7 +984,54 @@ describe('game playbook and planning template', () => {
     expect(software.managedSkills?.gameDevPlaybook).toBeUndefined();
     const softwareNote = managedSkillsPromptNote(software.managedSkills!, 'pi');
     expect(softwareNote).not.toContain('Game development build playbook');
-    expect(softwareNote).not.toContain('Steam Deck');
+    expect(softwareNote).not.toContain('target platform');
+  });
+
+  it('gives the Decision boards section to a designer heist only', async () => {
+    const bundle = loadBundledWorkflowRuntime();
+    const playbook = bundle.files.get(REQUIRED_GAME_DEV_WORKFLOW_FILE)?.toString('utf8') ?? '';
+    const designer = bundle.files.get(REQUIRED_GAME_DESIGNER_WORKFLOW_FILE)?.toString('utf8') ?? '';
+    expect(playbook).not.toContain('plan-board');
+    expect(playbook).not.toContain('## Decision boards');
+    expect(designer).toContain('## Decision boards');
+    expect(designer).toContain('/plan-board');
+
+    const f = makeWorkflowLane();
+    runs.push(() => rmSync(f.root, { recursive: true, force: true }));
+    const game = createWorkflowSessionBinder(f.dataDir, () => f.lane, undefined, undefined, undefined, undefined, undefined, (repo) => repo === 'app')({ cwd: f.lane.path });
+    expect(game.managedSkills?.gameDesignerPlaybook).toBe(designer);
+    const { ledger, dir } = tempLedger();
+    for (const [jobId, profile] of [['job-designer', 'designer'], ['job-engineer', 'engineer']] as const) {
+      ledger.addJob({ id: jobId, repo: 'app', title: jobId, briefing: JSON.stringify({ heist: { profile } }) });
+      ledger.appendCustomEvent({ kind: JOB_TASK_PROFILE_EVENT, jobId, payload: { profile, runtime: 'claude-code', model: 'opus', thinking_level: 'default' } });
+    }
+    const config = loadConfig({ GRU_COMMAND_HOME: tempDir() }, '/home/tester', 'managed_repos = ["app"]\n[game_dev]\nrepos = ["app"]\n');
+    const seen: SpawnOptions[] = [];
+    const adapter = fakeRuntimeAdapter('claude-code', seen);
+    class FakeRegistry extends RuntimeRegistry {
+      override runtimeFor(): AgentRuntime { return adapter; }
+      override runtimeIdFor(): RuntimeId { return 'claude-code'; }
+    }
+    const spawnFor = async (jobId: string, options: SpawnOptions = {}): Promise<SpawnOptions> => {
+      const registry = new FakeRegistry({
+        reviewOwnerCessation: NO_REVIEW_OWNER_LEDGER, config,
+        store: new SessionStore(join(dir, `sessions-${jobId}-${seen.length}`)),
+        taskProfileForJob: (id) => persistedTaskProfile(ledger, id),
+        workflowRuntime: () => ({ ...game, jobId }),
+      });
+      await (await registry.spawn('minion', { cwd: f.lane.path, ...options })).dispose();
+      return seen.at(-1)!;
+    };
+    // Resolved from the recorded profile (a resume) or passed at dispatch.
+    const designerSkills = (await spawnFor('job-designer')).managedSkills!;
+    expect(designerSkills.gameDesignerPlaybook).toBe(designer);
+    expect(managedSkillsPromptNote(designerSkills, 'claude-code')).toContain('/plan-board');
+    expect((await spawnFor('job-designer', { taskProfile: 'designer', runtimeId: 'claude-code', model: 'opus' })).managedSkills?.gameDesignerPlaybook).toBe(designer);
+    const engineerSkills = (await spawnFor('job-engineer')).managedSkills!;
+    expect(engineerSkills.gameDevPlaybook).toBe(playbook);
+    expect(engineerSkills.gameDesignerPlaybook).toBeUndefined();
+    expect(managedSkillsPromptNote(engineerSkills, 'claude-code')).not.toContain('plan-board');
+    expect(managedSkillsPromptNote(engineerSkills, 'claude-code')).toContain('Game development build playbook');
   });
 
   it('ships the game planning template and adds it to a game plan turn only', () => {
@@ -712,7 +1041,8 @@ describe('game playbook and planning template', () => {
     expect(playbook).toContain('AGENTS.md');
     expect(template).toContain('Design pillars');
     expect(template).toContain('player experience');
-    expect(template).toContain('Steam Deck');
+    expect(template.replace(/\s+/gu, ' ')).toContain('each target platform the project names (for example desktop, handheld, mobile, web)');
+    expect(template).not.toContain('Steam Deck');
     expect(template).toContain('Test plan');
     expect(template).toContain('"designer"');
     expect(template).toContain('"engineer"');
@@ -785,7 +1115,7 @@ describe('planner game template wiring', () => {
       ledger, bus, dataDir: tempDir(),
       slot: { ensure: async () => session as unknown as AgentHandle },
       ops: () => ({ baseUrl: 'http://127.0.0.1:1', configPath: '/tmp/gc-config.toml' }),
-      gameTemplate: (repo) => repo === 'game-fixture' ? template : null,
+      gameTemplate: (plan) => (plan.game === true || plan.repo === 'game-fixture' ? template : null),
     });
     runs.push(() => planner.dispose());
     planner.say(planGame.id, { text: 'Start the game.' });
@@ -797,6 +1127,76 @@ describe('planner game template wiring', () => {
     expect(prompts[0]).toContain('This repository is in game-development mode.');
     expect(prompts[1]).not.toContain(template);
     expect(prompts[1]).not.toContain('game-development mode');
+    // A plan marked a game with no repository yet gets it from her first turn.
+    const newGame = ledger.createPlan({ name: 'Moon Base', game: true }, () => true);
+    planner.say(newGame.id, { text: 'A game about a moon base.' });
+    await planner.idle();
+    expect(prompts[2]).toContain(template);
+    expect(prompts[2]).toContain('This project is a game: the owner marked it one when starting the plan. Use this game planning template:');
+  });
+});
+
+describe('planner game template once per session', () => {
+  it('sends the template on a fresh session, after a compaction and when the repository turns game-dev, and names it otherwise', async () => {
+    const { ledger } = tempLedger();
+    const bus = new EventBus();
+    const prompts: string[] = [];
+    const listeners = new Set<(event: RuntimeEvent) => void>();
+    let compactNext = false;
+    const sessionOf = (id: string) => ({
+      id,
+      capabilities: { images: false },
+      subscribe: (listener: (event: RuntimeEvent) => void) => { listeners.add(listener); return () => { listeners.delete(listener); }; },
+      promptWithVerdict: async (text: string, _options?: PromptOptions): Promise<PromptTurnVerdict> => {
+        prompts.push(text);
+        for (const listener of [...listeners]) {
+          if (compactNext) listener({ type: 'compaction_end' } as RuntimeEvent);
+          listener({ type: 'text_delta', delta: 'Noted.' });
+        }
+        compactNext = false;
+        return { ok: true, error: null };
+      },
+      endBackgroundWait: async () => {},
+    });
+    let session = sessionOf('margo-1');
+    const gameRepos = new Set(['game-fixture']);
+    const planGame = ledger.createPlan({ name: 'A game', repo: 'game-fixture' }, () => true);
+    const planLater = ledger.createPlan({ name: 'Later a game', repo: 'later-fixture' }, () => true);
+    const template = 'GAME TEMPLATE: design pillars, profiles designer and engineer.';
+    const planner = createPlanner({
+      ledger, bus, dataDir: tempDir(),
+      slot: { ensure: async () => session as unknown as AgentHandle },
+      ops: () => ({ baseUrl: 'http://127.0.0.1:1', configPath: '/tmp/gc-config.toml' }),
+      gameTemplate: (plan) => (plan.repo !== null && gameRepos.has(plan.repo) ? template : null),
+    });
+    runs.push(() => planner.dispose());
+    const turn = async (planId: string, text: string): Promise<string> => {
+      planner.say(planId, { text });
+      await planner.idle();
+      return prompts.at(-1)!;
+    };
+    const named = 'This repository is in game-development mode: keep to the game planning template GC gave you earlier in this session.';
+    // A fresh session gets it whole.
+    expect(await turn(planGame.id, 'Start the game.')).toContain(template);
+    // The same session, next turn: named, not sent again.
+    const second = await turn(planGame.id, 'Add a boss.');
+    expect(second).not.toContain(template);
+    expect(second).toContain(named);
+    // A compaction in a turn: the next turn gets it again.
+    compactNext = true;
+    await turn(planGame.id, 'Long talk.');
+    expect(await turn(planGame.id, 'After the compaction.')).toContain(template);
+    // A new session gets it again.
+    session = sessionOf('margo-2');
+    expect(await turn(planGame.id, 'New session.')).toContain(template);
+    // Another plan in the same session starts fresh too.
+    const software = await turn(planLater.id, 'An app for now.');
+    expect(software).not.toContain(template);
+    expect(software).not.toContain('game-development mode');
+    // That plan's repository turns game-dev in the same session: sent whole once.
+    gameRepos.add('later-fixture');
+    expect(await turn(planLater.id, 'It is a game now.')).toContain(template);
+    expect(await turn(planLater.id, 'Next.')).toContain(named);
   });
 });
 

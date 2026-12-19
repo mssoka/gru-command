@@ -50,7 +50,8 @@ export function managedSkillsPromptNote(managed: ManagedSkillSet, runtime: Runti
           'outputs where that configuration points (`_bmad-output/` by default). Never modify the runtime directory.',
       ].join('\n');
   if (managed.gameDevPlaybook === undefined) return base;
-  return `${base}\n\n## Game development build playbook\n\n${managed.gameDevPlaybook.trim()}`;
+  const designer = managed.gameDesignerPlaybook === undefined ? '' : `\n\n${managed.gameDesignerPlaybook.trim()}`;
+  return `${base}\n\n## Game development build playbook\n\n${managed.gameDevPlaybook.trim()}${designer}`;
 }
 
 /**

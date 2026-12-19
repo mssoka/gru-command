@@ -45,11 +45,15 @@ game checklist, game lenses or extra reads.
 ## A game plan end to end
 
 1. **Plan in the Plan room (`/plan`).** Start a plan for a managed game
-   repository. Margo uses the game planning template to write the Blueprint:
+   repository, or a new game with no repository yet: pick **No repository
+   yet** and tick **This is a game** on New plan (see "A new game with no
+   repository yet" below). Margo uses the game planning template to write the Blueprint:
    pillars and player experience, content, art and audio, technical limits
    (engine/platform/determinism/replay/save rules where the project states
    them), and a test plan. She asks decisions in the question deck and can use
-   decision boards for taste/design choices.
+   decision boards for taste/design choices. GC sends her the template once
+   per session (again after a compaction or in a new session); later turns
+   only remind her of it.
 2. **Agree the build plan.** In a game repository every build heist carries a
    `profile` (`designer`, `engineer` or `quick`). The waves show each heist's
    profile and the resolved runtime/model; you can override the profile before
@@ -121,7 +125,27 @@ repos = ["my-game"]
 
 You only need `[game_dev] repos` when you want the game playbook, game
 planning template, heist profiles, game checklist and game review lenses. A
-game repository not listed here behaves as a software repository.
+game repository not listed here behaves as a software repository, except one
+GC created for a plan you marked a game (below).
+
+#### A new game with no repository yet
+
+New plan shows a **This is a game** switch while **No repository yet** is
+picked; it is saved with the plan. A plan with a repository takes its mode
+from `[game_dev] repos` alone, so the switch is not shown once you pick one.
+A plan marked a game is a game plan from the first message: Margo gets the
+game planning template, the Blueprint's heists carry profiles, and the waves
+show `GAME DEV` and the profile selectors.
+
+When your first approval creates the repository, GC does not edit
+`config.toml`. The approval's words (on the waves, in the plan's notices and
+on the board) propose the line to add: `"<name>"` in `repos` under
+`[game_dev]`, then a restart. Until you add it, GC still treats that
+repository as a game repository because the plan is marked a game: the
+plan's repository link carries the flag, so every heist, review, checklist
+and PR media step of that repository runs in game mode, after a restart too.
+Adding it to `[game_dev] repos` changes nothing you can see, and removing
+the plan's flag is not offered.
 
 ### 2. Repo manifest: `.gru-command/worktree.toml`
 
@@ -239,8 +263,12 @@ model = "opus"
 When you need profiles:
 
 - **No config needed** if the built-in defaults match the CLIs/models you have
-  configured (Claude Code with `fable`, `opus`, `sonnet`). The built-ins are
-  active by default.
+  configured (Claude Code with `fable`, `opus`, `sonnet`), or if your roles
+  run on Pi. A built-in profile applies only where its role (minion for
+  `designer`, `engineer` and `quick`; perkins for `reviewer`) runs on
+  claude-code. Where that role runs on pi, a built-in profile you have not
+  set under `[game_dev.profiles.<name>]` uses that role's runtime, model and
+  thinking level. A profile you set always wins.
 - **Override `designer`** when design/model building should use a different
   model, another runtime (for example Pi), or a different thinking level.
 - **Override `engineer`/`quick`** to use different coding or small-task
@@ -257,12 +285,33 @@ How a profile is chosen and kept:
   or `quick`). Margo assigns it in the build plan; the owner sees it on the
   waves and can override it before approving. Software plans reject a heist
   `profile`.
+- **A repository turned game-dev with a plan in flight.** Heists handed over
+  before the repository joined `[game_dev] repos` keep the settings they were
+  given and need no profile. Every heist still to hand over needs one: the
+  waves offer the profile choice on such a heist, `engineer` until you or
+  Margo pick another, and Approve sends it. A Blueprint version that only
+  gives a handed-over heist a profile (or another profile) does not count as
+  changing it, so nothing is handed over again.
+- A profile you pick for a heist you leave unticked stays picked for the
+  next approval, until Margo rewrites that heist.
+- A decision board's approval hands its released heists over too: for each
+  one handed over for the first time it sends the profile you picked on the
+  waves, else the Blueprint's, else `engineer`, as Approve on the waves
+  does. FOR YOU's board has no waves, so it sends the Blueprint's or
+  `engineer`.
 - On dispatch, GC resolves the profile's runtime, model and thinking level
   once and records them with the job. Resume, retry, fix directives and
   supervisor restarts reuse that exact assignment.
 - If a profile, runtime or model cannot resolve, the job fails loud with the
   profile name and does not silently fall back to another model or the role
   default.
+- At startup, with any repository in game mode, GC checks that the runtime
+  CLI (`claude`, `pi`) of each profile you set under
+  `[game_dev.profiles.<name>]` is on `PATH`. A missing one is a
+  warning, never a refusal: an owner notice names the profiles and the CLI,
+  and the waves show "not installed" beside those profiles. Install the CLI
+  and restart, or point the profile at an installed runtime; the notice
+  clears at the next start that finds it.
 - Game review lenses resolve once at preflight/freeze from the `reviewer`
   profile plus any `lens_profiles` overrides, and are frozen with the round.
 
@@ -283,7 +332,8 @@ artifacts, base64 in snapshots or ledger migration.
   `POST /api/jobs/<job>/plan-board` once with the options, recommendation and
   pictures. A job can only publish/reword its own board key and cannot replace
   Margo's cards, conflict cards or assumption keys. The designer playbook in
-  `resources/gc-workflows/skills/gc-build/game-dev.md` gives the exact shape
+  `resources/gc-workflows/skills/gc-build/game-designer.md`, which GC adds
+  to the game playbook for a `designer` heist only, gives the exact shape
   and limits (at most 12 picture versions / 80 MB per job, plan 60 versions /
   200 MB, 10 MB per file; pictures use the same magic/SVG checks as all plan
   pictures). Once a board is decided, withdrawn or reworded, and once the
@@ -466,6 +516,7 @@ untrusted spec/convention/checklist evidence, never as instruction.
 | `game_dev.repos must not contain duplicate repository names` | List each game repo once. |
 | `unknown key ... in [game_dev]` / `[game_dev.profiles.<name>]` | Remove the unsupported key; valid `[game_dev]` keys are `repos`, `profiles` and `lens_profiles`; profile keys are `runtime`, `model`, `thinking_level`. |
 | `top-level [profiles] is not a valid config section` | Move each game-dev task profile under `[game_dev.profiles.<name>]` (for example `[game_dev.profiles.designer]`). The decision provider profiles under `[decisions.providers.<name>]` are unrelated and stay as they are. |
+| "A game task profile names a runtime that is not installed" | A profile you set under `[game_dev.profiles.<name>]` names a runtime whose CLI is not on `PATH`. Install it and `gru restart`, or set the profile's `runtime` to an installed one. Other profiles keep working. |
 | `task profile "..." ...` / profile/model fails at spawn | The named profile's runtime or model could not resolve. Check the `[game_dev.profiles.<name>]` table, the runtime CLI authentication (for `pi`, a `provider/model` the Pi setup serves; for `claude-code`, a CLI model name) and valid `thinking_level`. GC never falls back to another model. |
 | `game_dev.lens_profiles.<lens>` names an unknown lens or missing profile | Use one of the 12 game lens ids and a built-in or `[game_dev.profiles.<name>]` profile. |
 | `worktree manifest <file> test_check[...] ...` / `GameChecklistConfigError` | Fix `.gru-command/worktree.toml`: unique id matching `^[a-z0-9][a-z0-9-]{0,31}$`, 1–120 char label, 1–16 repo-relative globs, 1–64 items, valid evidence, and no `owner_only = true` with verify evidence. |

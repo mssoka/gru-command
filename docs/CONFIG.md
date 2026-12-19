@@ -269,14 +269,19 @@ repos = ["my-game"]
 ```
 
 An unknown name (not in `managed_repos`) or a duplicate fails at startup with
-the field named. Game mode adds a `GAME DEV` marker in the Plan room and on
+the field named. The one other way in is the owner's: a plan started with no
+repository and **This is a game** ticked on New plan is a game plan, and the
+repository GC creates for it counts as a game repository until you list it
+here (GC proposes the line when it creates it and never edits this file;
+docs/GAME-DEV.md, "A new game with no repository yet"). Game mode adds a `GAME DEV` marker in the Plan room and on
 the board, the game-dev build playbook for its build minions, Margo's game
 planning template and game build-plan heist profiles, the game test checklist
 (planned at job handoff, frozen with the review, shown on the job/FOR YOU/PR
 body) and the game review lenses in Perkins (with `reviewer` as the default
 lens model). A software repository gets none of those instructions, checklist
-items, lenses or extra reads, and the mode lookup is cached from the loaded
-config, so software paths do no extra queries or disk reads.
+items, lenses or extra reads, and the mode lookup is held in memory (the loaded
+config, plus the game plans' repositories read once at startup and kept as
+GC creates them), so software paths do no extra queries or disk reads.
 
 Task profiles are config-driven bindings under `[game_dev.profiles.<name>]`,
 each a complete runtime/model/thinking binding. They are game-dev only: the
@@ -291,12 +296,27 @@ keep their names. Built-in defaults for game work are:
 | `reviewer` | `claude-code` | `opus` | game review lenses (the default lens model) |
 | `quick` | `claude-code` | `sonnet` | small mechanical changes and fixes |
 
+A built-in profile applies only where its role (minion for `designer`,
+`engineer` and `quick`; perkins for `reviewer`) runs on claude-code. Where
+that role runs on pi, a built-in profile you have not set under
+`[game_dev.profiles.<name>]` uses that role's runtime, model and thinking
+level. A profile you set always wins. So a Pi-only install builds and
+reviews game work on the roles it already runs, and a config regeneration
+keeps every profile you set, even one written with the built-in values.
+
 `runtime` must be `"claude-code"` or `"pi"`. `model` uses the runtime
 reference syntax (`"default"` inherits the runtime/role default, otherwise a
 claude-code CLI model name, or for `pi` a `"provider/model"` that your Pi
 setup serves, for example `"my-provider/my-model"`). `thinking_level` is
 optional and must be valid for the chosen runtime or `"default"`. Invalid
-profiles fail at startup. An owner can override a built-in profile (for
+profiles fail at startup. When any repository is in game mode, GC also looks
+up the runtime CLI (`claude` or `pi`) of each profile you set under
+`[game_dev.profiles.<name>]` on `PATH` at startup (a built-in you have not
+set runs on its role's runtime); a
+missing one does not stop the service: GC posts one owner notice naming the
+profiles and the CLI (cleared at the first start that finds it), and the
+waves show "not installed" beside those profiles. A heist given such a
+profile still fails when its minion starts, naming the profile. An owner can override a built-in profile (for
 example `designer` on `pi` with an explicit provider/model) or add a new one;
 a config regeneration preserves active `[game_dev.profiles.<name>]` overrides
 and custom profiles:
@@ -643,6 +663,9 @@ default = "default"
 # optional. A [game_dev.profiles.<name>] table replaces the built-in profile of that name or adds a new one.
 # Built-ins: designer (claude-code/fable), engineer (claude-code/opus), reviewer
 # (claude-code/opus, the default game review lens model), quick (claude-code/sonnet).
+# A built-in applies only where its role (minion for designer, engineer and quick; perkins for reviewer)
+# runs on claude-code; where that role runs on pi, a built-in you have not set here uses that role's
+# runtime, model and thinking.
 # Decision provider profiles are unrelated: decisions.providers.<name> and decisions.surfaces (see below).
 # For example, these are the built-in designer values (an explicit thinking_level of "default"
 # is the same as leaving it out); uncomment to pin them or edit them:

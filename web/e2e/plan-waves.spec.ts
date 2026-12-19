@@ -273,8 +273,9 @@ test('the frame that scrolls does not scroll at 1440, and the hint shows only wh
   const more = page.locator('#plan-build .plan-waves__more');
   expect(await frame.evaluate((node) => node.scrollWidth <= node.clientWidth + 1)).toBe(true);
   await expect(more).toBeHidden();
-  // At 1100 the Blueprint pane still holds three columns at their narrowest
-  // (look C: two panes from 1100 up), and the hint stays hidden.
+  // At 1100 the Blueprint pane is too narrow for three 220px columns (look
+  // C: two panes from 1100 up): the waves stand one under the other, and
+  // the hint stays hidden.
   await page.setViewportSize({ width: 1100, height: 900 });
   await expect.poll(() => frame.evaluate((node) => node.scrollWidth <= node.clientWidth + 1)).toBe(true);
   await expect(more).toBeHidden();
@@ -601,13 +602,66 @@ test.describe('a game plan profile select on a touch phone', () => {
   });
 });
 
-test('a game plan whose Blueprint predates game mode shows GAME DEV and missing profiles before Approve', async ({ page }) => {
+test('a game plan\'s waves stand one under the other when the chapter panel is too narrow for 220px columns, so each profile reads whole; 1440 and 1280 keep their columns (review 2026-12-19)', async ({ page }) => {
+  await control(page, '/__plan-game-dev?mode=profiles');
+  await control(page, '/__plan-build-repo?name=pantry-pal');
+  await agreedPlan(page);
+  const read = () => page.evaluate(() => {
+    const cards = [...document.querySelectorAll<HTMLElement>('#plan-build .plan-waves__card')].map((node) => node.getBoundingClientRect());
+    // A closed select's scrollWidth is its clientWidth: measure its words
+    // in its own font against the room left of its arrow.
+    const cut = [...document.querySelectorAll<HTMLSelectElement>('#plan-build .plan-waves__profile-select')].filter((select) => {
+      const style = getComputedStyle(select);
+      const probe = document.createElement('span');
+      probe.style.cssText = `position:absolute;visibility:hidden;white-space:pre;font:${style.font};letter-spacing:${style.letterSpacing}`;
+      probe.textContent = select.selectedOptions[0]?.textContent ?? '';
+      document.body.append(probe);
+      const words = probe.getBoundingClientRect().width;
+      probe.remove();
+      return words > select.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight) - 20;
+    }).map((select) => select.selectedOptions[0]?.textContent ?? '');
+    const panel = document.querySelector('#plan-chapter-panel')!;
+    return {
+      columns: new Set(cards.map((box) => Math.round(box.left))).size,
+      narrowest: Math.min(...cards.map((box) => box.width)),
+      cut,
+      sideways: Math.max(panel.scrollWidth - panel.clientWidth, document.documentElement.scrollWidth - document.documentElement.clientWidth),
+      lines: getComputedStyle(document.querySelector('#plan-build .plan-waves__lines')!).display,
+    };
+  });
+  for (const [width, height] of [[1440, 900], [1280, 800]] as const) {
+    await page.setViewportSize({ width, height });
+    await buildChapter(page);
+    await expect.poll(async () => (await read()).columns, `${width}x${height}`).toBe(3);
+    expect((await read()).lines, `${width}x${height}`).not.toBe('none');
+  }
+  // 200% zoom is 720 by 450 CSS pixels: the panel is too narrow for three
+  // 220px columns.
+  await page.setViewportSize({ width: 720, height: 450 });
+  await buildChapter(page);
+  await expect.poll(async () => (await read()).columns).toBe(1);
+  const narrow = await read();
+  expect(narrow.narrowest).toBeGreaterThanOrEqual(220);
+  expect(narrow.cut).toEqual([]);
+  expect(narrow.sideways).toBeLessThanOrEqual(0);
+  expect(narrow.lines).toBe('none');
+});
+
+test('a game plan whose Blueprint predates game mode offers each heist a profile, engineer by default, and approves', async ({ page }) => {
   await control(page, '/__plan-game-dev?mode=missing');
   await control(page, '/__plan-build-repo?name=pantry-pal');
   await agreedPlan(page);
   const build = page.locator('#plan-build');
   await expect(build.locator('.plan-waves__mode')).toHaveText('GAME DEV');
-  await expect(build.locator('.plan-waves__profile-missing')).toHaveCount(5);
-  await expect(build.locator('.plan-waves__missing-profiles')).toContainText('no task profile');
-  await expect(build.locator('.plan-waves__go')).toHaveAttribute('aria-disabled', 'true');
+  const selects = build.locator('.plan-waves__profile-select');
+  await expect(selects).toHaveCount(5);
+  for (const select of await selects.all()) await expect(select).toHaveValue('engineer');
+  await expect(build.locator('.plan-waves__missing-profiles')).toContainText('so each goes as engineer unless you pick another');
+  await selects.first().selectOption('designer');
+  await expect(build.locator('.plan-waves__missing-profiles')).not.toContainText('Shared list');
+  await expect(build.locator('.plan-waves__go')).not.toHaveAttribute('aria-disabled', 'true');
+  const approved = page.waitForRequest((request) => request.method() === 'POST' && request.url().endsWith('/build/approve'));
+  await build.locator('.plan-waves__go').click();
+  const sent = (await approved).postDataJSON() as { readonly profiles?: Readonly<Record<string, string>> };
+  expect(sent.profiles).toEqual({ 'shared-list': 'designer', 'barcode-scanning': 'engineer', 'quick-add': 'engineer', 'live-updates': 'engineer', 'offline-ticks': 'engineer' });
 });

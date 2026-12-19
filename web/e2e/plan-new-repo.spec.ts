@@ -29,14 +29,30 @@ async function say(page: Page, text: string, version: number): Promise<void> {
   await expect(page.locator('#plan-turn')).toHaveText('ready');
 }
 
-/** Pantry Pal, no repository, agreed with Margo: version 4. */
-async function agreedPlan(page: Page): Promise<string> {
+/** Pantry Pal, no repository, agreed with Margo: version 4. `game`: the
+ * owner ticks "This is a game" on New plan (the form's shot goes there, as
+ * `formShot`). */
+async function agreedPlan(page: Page, game: TestInfo | null = null, formShot = 'game-new-plan'): Promise<string> {
   await page.goto('/');
   await page.locator('#pair-token').fill(MOCK_TOKEN);
   await page.locator('#pair-submit').click();
   await expect(page.locator('#chat-view')).toBeVisible();
   await page.goto('/plan');
   await page.locator('#plan-new-name').fill('Pantry Pal');
+  if (game !== null) {
+    // There while no repository is picked (the page test covers a picked
+    // one hiding it), and off until ticked.
+    await expect(page.locator('#plan-new-game-field')).toBeVisible();
+    await expect(page.locator('#plan-new-game')).not.toBeChecked();
+    await expectThemedGameBox(page);
+    await page.locator('#plan-new-game').check();
+    await expectThemedGameBox(page);
+    const [fieldBox, formBox] = await Promise.all([page.locator('#plan-new-game-field').boundingBox(), page.locator('#plan-new-form').boundingBox()]);
+    expect(fieldBox!.height).toBeGreaterThanOrEqual(44);
+    expect(fieldBox!.x + fieldBox!.width).toBeLessThanOrEqual(formBox!.x + formBox!.width + 1);
+    expect(await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)).toBeLessThanOrEqual(0);
+    await page.locator('#plan-new-form').screenshot({ path: game.outputPath('new-repo', `${formShot}.png`) });
+  }
   await page.locator('#plan-new-start').click();
   await expect(page).toHaveURL(/\/plan\/plan-[0-9a-f]{12}$/u);
   await say(page, 'A household app that knows what is in the pantry.', 1);
@@ -59,6 +75,28 @@ async function agreedPlan(page: Page): Promise<string> {
   await page.locator('#plan-tab-build').click();
   await expect(page.locator('#plan-tab-build')).toHaveAttribute('aria-selected', 'true');
   return new URL(page.url()).pathname;
+}
+
+/** "This is a game" is the waves' own themed box ("Build it"), not the
+ * browser's: an ink outline 20px square, filled with ink when ticked, in a
+ * 44px label. */
+async function expectThemedGameBox(page: Page): Promise<void> {
+  const box = page.locator('#plan-new-game');
+  const look = (): Promise<readonly string[]> => box.evaluate((node) => {
+    const style = getComputedStyle(node);
+    const probe = document.createElement('span');
+    probe.style.cssText = 'position:absolute;background:var(--ink);color:var(--ink)';
+    node.parentElement!.append(probe);
+    const ink = getComputedStyle(probe).backgroundColor;
+    probe.remove();
+    // 2.5px reads as 2px at 1x, as the waves' own box does.
+    return [style.appearance, style.width, style.height, parseFloat(style.borderTopWidth) >= 2 ? 'thick' : style.borderTopWidth, style.borderTopColor === ink ? 'ink' : style.borderTopColor, (node as HTMLInputElement).checked ? (style.backgroundColor === ink ? 'ink' : style.backgroundColor) : 'unticked'];
+  });
+  // Polled: the reduced-motion rule leaves every property a 0.01ms
+  // transition, so the fill lands a frame after the tick.
+  const ticked = await box.isChecked();
+  await expect.poll(look).toEqual(['none', '20px', '20px', 'thick', 'ink', ticked ? 'ink' : 'unticked']);
+  expect((await page.locator('#plan-new-game-field').boundingBox())!.height).toBeGreaterThanOrEqual(44);
 }
 
 async function shot(page: Page, info: TestInfo, name: string): Promise<void> {
@@ -171,6 +209,69 @@ test('Approve names the repository GC creates; a failure is one line here and on
   await expect(page.locator('#board-owner .board-band__head')).toBeVisible();
   await expect(page.locator('#board-owner .board-owner__row--plan-repository')).toHaveCount(0);
 });
+
+test('a plan marked a game on New plan is a game plan before it has a repository: GAME DEV, a profile on each heist, and the proposal to list its new repository', async ({ page }, info) => {
+  await control(page, '/__plan-new-repo?ci=off');
+  await agreedPlan(page, info);
+  const build = page.locator('#plan-build');
+  await expect(build.locator('.plan-waves__mode')).toHaveText('GAME DEV');
+  await expect(build.locator('.plan-waves__profile-select').first()).toBeVisible();
+  await shot(page, info, 'game-before-the-press');
+  await build.locator('.plan-waves__go').click();
+  await expect(build.locator('.plan-waves__approved')).toContainText('To make it a game repository in config.toml too, add "pantry-pal" to repos under [game_dev] and restart GC.');
+  await shot(page, info, 'game-approved');
+});
+
+for (const [width, height, name] of [[390, 844, 'phone'], [720, 450, '200pc']] as const) {
+  test(`a new game plan at ${width}x${height}: the switch on New plan and a game wave row with its profile fit, nothing sideways, every target 44px tall`, async ({ page }, info) => {
+    await page.setViewportSize({ width, height });
+    await control(page, '/__plan-new-repo?ci=off');
+    const sideways = (): Promise<number> => page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
+    // The switch is checked in agreedPlan: its own line, a 44px target,
+    // inside the form, nothing sideways.
+    await agreedPlan(page, info, `game-new-plan-${name}`);
+    // A game wave row: its profile choice inside its card, nothing sideways.
+    const row = page.locator('#plan-build .plan-waves__card[data-key="shared-list"]');
+    const select = row.locator('.plan-waves__profile-select');
+    await expect(page.locator('#plan-build .plan-waves__mode')).toHaveText('GAME DEV');
+    await select.scrollIntoViewIfNeeded();
+    await expect(select).toBeVisible();
+    const [rowBox, selectBox] = await Promise.all([row.boundingBox(), select.boundingBox()]);
+    expect(selectBox!.x).toBeGreaterThanOrEqual(rowBox!.x - 0.5);
+    expect(selectBox!.x + selectBox!.width).toBeLessThanOrEqual(rowBox!.x + rowBox!.width + 0.5);
+    if (width === 390) expect(selectBox!.height).toBeGreaterThanOrEqual(44);
+    // Four waves: too many for 220px columns in this panel, so they stand
+    // one under the other and the profile reads whole.
+    expect(rowBox!.width).toBeGreaterThanOrEqual(220);
+    expect(await select.evaluate((node: HTMLSelectElement) => {
+      const style = getComputedStyle(node);
+      const probe = document.createElement('span');
+      probe.style.cssText = `position:absolute;visibility:hidden;white-space:pre;font:${style.font};letter-spacing:${style.letterSpacing}`;
+      probe.textContent = node.selectedOptions[0]?.textContent ?? '';
+      document.body.append(probe);
+      const words = probe.getBoundingClientRect().width;
+      probe.remove();
+      return words <= node.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight) - 20;
+    })).toBe(true);
+    await expect.poll(() => page.locator('#plan-chapter-panel').evaluate((node) => node.scrollWidth - node.clientWidth)).toBeLessThanOrEqual(0);
+    expect(await sideways()).toBeLessThanOrEqual(0);
+    await row.screenshot({ path: info.outputPath('new-repo', `game-wave-row-${name}.png`) });
+    await page.screenshot({ path: info.outputPath('new-repo', `game-waves-${name}.png`) });
+    // The same in the dark theme: the wave row, then New plan's switch.
+    await page.evaluate(() => { localStorage.setItem('gru-theme', 'dark'); });
+    await page.reload();
+    if (await page.locator('#plan-show-doc').isVisible()) await page.locator('#plan-show-doc').click();
+    await page.locator('#plan-tab-build').click();
+    await select.scrollIntoViewIfNeeded();
+    await row.screenshot({ path: info.outputPath('new-repo', `game-wave-row-${name}-dark.png`) });
+    await page.locator('#plan-new').click();
+    await page.locator('#plan-new-repo').selectOption('');
+    await page.locator('#plan-new-game').check();
+    await expectThemedGameBox(page);
+    await page.locator('#plan-new-form').screenshot({ path: info.outputPath('new-repo', `game-new-plan-${name}-dark.png`) });
+    await page.evaluate(() => { localStorage.removeItem('gru-theme'); });
+  });
+}
 
 test('on a phone the repository\'s name, its words, the line to run and Try again fit one column, nothing sideways, every control 44px tall', async ({ page }, info) => {
   await page.setViewportSize({ width: 390, height: 844 });

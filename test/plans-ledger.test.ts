@@ -852,9 +852,9 @@ describe('plans: what the write boundary accepts', () => {
   });
 
   it('ties a plan only to a managed repository, by its exact name, or to none', () => {
-    expect(parsePlanCreate({ name: '  Pantry Pal  ', repo: 'pantry' }, managed)).toEqual({ name: 'Pantry Pal', repo: 'pantry' });
-    expect(parsePlanCreate({ name: 'New thing' }, managed)).toEqual({ name: 'New thing', repo: null });
-    expect(parsePlanCreate({ name: 'New thing', repo: null }, managed)).toEqual({ name: 'New thing', repo: null });
+    expect(parsePlanCreate({ name: '  Pantry Pal  ', repo: 'pantry' }, managed)).toEqual({ name: 'Pantry Pal', repo: 'pantry', game: false });
+    expect(parsePlanCreate({ name: 'New thing' }, managed)).toEqual({ name: 'New thing', repo: null, game: false });
+    expect(parsePlanCreate({ name: 'New thing', repo: null }, managed)).toEqual({ name: 'New thing', repo: null, game: false });
     expect(parsePlanCreate({ name: 'n'.repeat(80) }, managed).name).toHaveLength(80);
     const bad: [string, unknown][] = [
       ['plan repo "elsewhere" is not one of this instance\'s managed repositories; leave it out for a project that has no repository yet', { name: 'X', repo: 'elsewhere' }],
@@ -866,7 +866,7 @@ describe('plans: what the write boundary accepts', () => {
       ['plan name must be at most 80 characters', { name: 'n'.repeat(81) }],
       ['plan name must be a single line', { name: 'two\nlines' }],
       ['plan name must not contain control or text-direction characters', { name: `Pal${String.fromCodePoint(0x202e)}` }],
-      ['plan has an unknown field "status" (allowed: name, repo)', { name: 'X', status: 'archived' }],
+      ['plan has an unknown field "status" (allowed: name, repo, game)', { name: 'X', status: 'archived' }],
       ['plan must be an object', 'Pantry Pal'],
     ];
     for (const [message, value] of bad) {
@@ -1362,7 +1362,7 @@ describe('plans: the Blueprint document', () => {
     expect(refused.problems).toEqual([{ path: `document.sections.${cut(`k${x(200)}`)}`, detail: 'is not a field here (allowed: what, who, done, scope, today, how)' }]);
     expect(refused.message.length).toBeLessThan(300);
     // The plan's own envelope repeats a name the same way.
-    expect(refusal(() => parsePlanCreate({ name: 'P', [`k‮\n${x(200)}`]: 1 }, managed)).message).toBe(`plan has an unknown field "${cut(`k${x(200)}`)}" (allowed: name, repo)`);
+    expect(refusal(() => parsePlanCreate({ name: 'P', [`k‮\n${x(200)}`]: 1 }, managed)).message).toBe(`plan has an unknown field "${cut(`k${x(200)}`)}" (allowed: name, repo, game)`);
     expect(problems(() => ledger.recordPlanBlueprint(id, { document: withFlow(steps().map((step) => (step['id'] === 'add' ? { ...step, decidedBy: [`k‮${x(100)}`], requirements: [`R1${x(100)}`] } : step)), {
       requirements: [{ id: 'R1', text: 'One.' }],
       assumptions: [{ key: 'a', says: 'A.', on: `R‮${x(100)}`, quote: 'q' }, { key: 'b', says: 'B.', on: 'R1', quote: x(150) }],

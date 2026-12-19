@@ -59,8 +59,11 @@ export interface PlanRecordJson {
   readonly blueprintRevision: number;
   readonly createdAt: string;
   readonly updatedAt: string;
-  /** Present only when the plan's repository is in game-dev mode. */
+  /** Present only for a game plan: its repository is in game-dev mode, or
+   * the owner marked it a game when starting it with no repository. */
   readonly gameDev?: true;
+  /** The owner's "This is a game" switch, saved with the plan. */
+  readonly game?: true;
 }
 
 export interface PlanConflictSummaryJson {
@@ -368,8 +371,12 @@ export class PlanClient {
     return (await this.request<{ plans: readonly PlanSummaryJson[] }>('GET', '', undefined, cancel)).plans;
   }
 
-  async create(input: { readonly name: string; readonly repo?: string | null }): Promise<PlanRecordJson> {
-    const body = input.repo === undefined || input.repo === null ? { name: input.name } : { name: input.name, repo: input.repo };
+  /** `game`: the owner's "This is a game" switch, for a plan with no
+   * repository yet. */
+  async create(input: { readonly name: string; readonly repo?: string | null; readonly game?: true }): Promise<PlanRecordJson> {
+    const body = input.repo === undefined || input.repo === null
+      ? { name: input.name, ...(input.game === true ? { game: true } : {}) }
+      : { name: input.name, repo: input.repo };
     return (await this.request<{ plan: PlanRecordJson }>('POST', '', body)).plan;
   }
 

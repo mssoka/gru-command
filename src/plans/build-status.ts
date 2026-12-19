@@ -10,6 +10,7 @@ import {
   type HeistStatus,
   type HeistWait,
   type PartStatus,
+  sameHeistIdentity,
 } from './build-status-types.js';
 
 /**
@@ -304,8 +305,7 @@ export function buildStatus(input: BuildStatusInput): BuildStatus | null {
     // Plan page; work a minion started, merged work too, is built as it was
     // approved and has no tick (src/plans/build-rules.ts, the same rule as
     // the hand-off's), so nothing is promised for it.
-    const now = input.identities.get(key);
-    if (newest.identity !== null && now !== undefined && now !== newest.identity) {
+    if (newest.identity !== null && input.identities.has(key) && !sameHeistIdentity(input.identities, key, newest.identity)) {
       const changes = input.amend?.has(key) === true
         ? `version ${input.revision} changes it: approving sends the change to its held minion now`
         : `version ${input.revision} changes it: ticking it queues the change`;
