@@ -298,3 +298,72 @@ export function recordedTail(windows: readonly OutputWindow[], max = OUTPUT_TAIL
   }).filter((text) => text !== '');
   return boundedTail(kept.join('\n'), max);
 }
+
+// ── Bounded redaction for free text and structured state ─────────────
+// `redactedText` bounds its scan window before any pattern runs and marks
+// what it removes `[redacted]`; `filteredState` applies it to every string
+// of a value and redacts every secret-named key. Awareness digests, lesson
+// captures, worktree and origin-manifest errors and the supervision
+// request's state use them.
+const SECRET_KEY_CANONICAL = /(?:authorization|proxyauthorization|apikey|token|accesstoken|refreshtoken|idtoken|password|passwd|secret|clientsecret|credential|cookie|sessionid|sessionkey|sessiontoken|awssecretaccesskey|privatekey)/i;
+const SECRET_FIELD = String.raw`(?:authorization|proxy[-_\s]?authorization|api[-_\s]?key|(?:access|refresh|id)[-_\s]?token|token|password|passwd|(?:client[-_\s]?)?secret|credential|cookie|session[-_\s]?(?:id|key|token)|aws[-_\s]?secret[-_\s]?access[-_\s]?key|private[-_\s]?key)`;
+// Free-text failures often contain `Authorization: Bearer <key>`,
+// `access_token=<value> remaining text`, or env-var-style
+// `OPENROUTER_API_KEY=<value>` (word characters around the field name, so
+// no \b boundary applies). Redact the whole line tail rather than one
+// whitespace-delimited token; over-redaction is safer than sending a
+// second token to the provider.
+const INLINE_SECRET = new RegExp(`([A-Za-z0-9_.-]*?${SECRET_FIELD}[A-Za-z0-9_.-]*?\\s*[:=]\\s*)[^\\r\\n]*`, 'gi');
+const QUOTED_SECRET = new RegExp(`((?:"|')${SECRET_FIELD}(?:"|')\\s*:\\s*)(?:"[^"\\r\\n]*"|'[^'\\r\\n]*')`, 'gi');
+const CLI_SECRET = new RegExp(`((?:--${SECRET_FIELD})\\s+)(?:"[^"\\r\\n]*"|'[^'\\r\\n]*'|[^\\s,;]+)`, 'gi');
+const AUTH_SCHEME_SECRET = /\b(bearer|basic)\s+[^\s,;]+/gi;
+// Findings often quote the very credential leak they report. URL userinfo
+// is secret-bearing even when no field is named "password".
+const URL_USERINFO_SECRET = /\b([a-z][a-z0-9+.-]*:\/\/)([^\s/:@]+):([^\s/@]+)@/gi;
+// Common opaque-key formats are redacted even when embedded in source text
+// under an unhelpful variable name. Keep this intentionally conservative.
+const OPAQUE_KEY_SECRET = /\b(?:sk-(?:or-v1-)?[A-Za-z0-9_-]{12,}|AKIA[A-Z0-9]{16}|(?:ghp|github_pat)_[A-Za-z0-9_]{12,})\b/g;
+// The END marker may already have been lost to an upstream display bound.
+// Treat any private-key BEGIN marker as secret-bearing through END or EOF.
+const PRIVATE_KEY_BLOCK = /-----BEGIN [^-\r\n]*PRIVATE KEY-----[\s\S]*?(?:-----END [^-\r\n]*PRIVATE KEY-----|$)/g;
+
+function isSecretKey(key: string): boolean {
+  return SECRET_KEY_CANONICAL.test(key.replace(/[^a-z0-9]/gi, ''));
+}
+
+export function redactedText(value: string, max = 800): string {
+  // Bound the scan window BEFORE any pattern pass: these regexes run on the
+  // synchronous event path and untrusted single-line blocks can be
+  // arbitrarily long. The 4x window leaves room for redaction markers while
+  // the final slice enforces the caller's bound; every pattern pass is then
+  // linear in a constant-size window, not in the raw input length.
+  const bounded = value.length > max * 4 ? value.slice(0, max * 4) : value;
+  return bounded
+    .replace(PRIVATE_KEY_BLOCK, '[redacted private key]')
+    .replace(URL_USERINFO_SECRET, '$1$2:[redacted]@')
+    .replace(QUOTED_SECRET, '$1"[redacted]"')
+    .replace(INLINE_SECRET, '$1[redacted]')
+    .replace(CLI_SECRET, '$1[redacted]')
+    .replace(AUTH_SCHEME_SECRET, '$1 [redacted]')
+    .replace(OPAQUE_KEY_SECRET, '[redacted]')
+    .slice(0, max);
+}
+
+function safeValue(value: unknown, depth = 0): unknown {
+  if (depth > 3) return '[truncated]';
+  if (typeof value === 'string') return redactedText(value);
+  if (typeof value === 'number' || typeof value === 'boolean' || value === null) return value;
+  if (Array.isArray(value)) return value.slice(0, 12).map((item) => safeValue(item, depth + 1));
+  if (typeof value === 'object' && value !== null) {
+    const out: Record<string, unknown> = {};
+    for (const [key, item] of Object.entries(value).slice(0, 24)) {
+      out[key] = isSecretKey(key) ? '[redacted]' : safeValue(item, depth + 1);
+    }
+    return out;
+  }
+  return String(value).slice(0, 120);
+}
+
+export function filteredState(value: unknown): string {
+  return JSON.stringify(safeValue(value)).slice(0, 4_000);
+}

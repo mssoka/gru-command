@@ -23,8 +23,8 @@ import { WorkerDisposalInProgressError } from '../src/runtime/worker-errors.js';
 import { RestartCleanupJournal } from '../src/supervision/restart-cleanup.js';
 import { publishSpawnRegistration, stageSpawnRegistration } from '../src/runtime/spawn-registration.js';
 import { notifyDisposalSettlement } from '../src/runtime/disposal-observation.js';
-import type { DecisionService } from '../src/decisions/types.js';
-import { DECISION_THRESHOLDS, deterministicOutcome } from '../src/decisions/service.js';
+import type { DecisionService } from '../src/supervision/guidance.js';
+import { DECISION_THRESHOLDS, deterministicOutcome } from '../src/supervision/guidance.js';
 import type {
   AgentCapabilities,
   AgentHandle,

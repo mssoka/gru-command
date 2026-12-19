@@ -6,7 +6,7 @@ import type { AgentSpawner } from '../service.js';
 import type { AgentHandle, NativeAgentTool, PromptOptions } from '../../runtime/types.js';
 import type { PacingGate, PacingLease, PacingEventRecorder, RateLimitBackoffPolicy } from '../../runtime/pacing.js';
 import { isProviderPolicyRefusalError, ProviderPolicyRefusalError, withRateLimitRetries, type RateLimitRetryOptions } from '../../runtime/rate-limit-retry.js';
-import { isProviderPolicyRefusal } from '../../decisions/questions.js';
+import { isProviderPolicyRefusal } from '../../supervision/failure-class.js';
 import { assertFrozenPromptBounds, assertFrozenModePackStable, compatibleReviewIdentity, withReviewTree, renderHiddenTextNotice, repositoryGitEnv, proveRecoveredBaseMergeability, publishedReportMatches, readReviewArtifact, readReviewCheckpoint, sourceMovementSinceFreeze, SPECIALIST_CHECKPOINT_MAX_BYTES, writeReviewArtifact, type FrozenReview, type SourceMovement, type SourceMovementOptions } from './artifacts.js';
 import { reviewDiffArgv, reviewDiffEnv } from '../../git-env.js';
 import { applyConvergenceDeferral, classifyPriorFindings, convergedVerdict, deltaSince, integrationSince, parsePriorConvergenceMeta, probeIntegrationLineage, type DeltaSince, type PriorCarryClassification } from './convergence.js';

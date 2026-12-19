@@ -524,7 +524,7 @@ at the same start, with the same backup, stamp and notice.
   at start naming it. Typed in again after the stamp moved, it stays until
   you delete it.
 - **Fixed in code.** The confidence bands `[decisions.thresholds]` held are
-  fixed at the values every install ran with, in `src/decisions/service.ts`:
+  fixed at the values every install ran with, in `src/supervision/guidance.ts`:
   a destructive step never acts without asking you, and no setting can
   change that.
 - **What you see.** The FEED says: "GC took these settings out of your

@@ -17,7 +17,7 @@ import {
   incidentSubjectOf,
   isHardFloorRow,
 } from './incident.js';
-import { redactedText } from '../decisions/questions.js';
+import { redactedText } from '../redaction.js';
 import { WakePolicy, type WakeCandidate, type WakeDecision, type WakePolicyConfig } from './wake-policy.js';
 
 type Log = (level: LogLevel, msg: string, fields?: Record<string, unknown>) => void;

@@ -4487,7 +4487,7 @@ describe('typed provider-response provenance (r1 #13) — pure parsers', () => {
 
 it('#680 a real pi-ai openai-codex stream policy refusal is typed on the runtime error event, though its text omits the code', async () => {
   const { streamSimple: codexStreamSimple } = await import('@earendil-works/pi-ai/api/openai-codex-responses');
-  const { deterministicFailureClass, isProviderPolicyRefusal } = await import('../src/decisions/questions.js');
+  const { deterministicFailureClass, isProviderPolicyRefusal } = await import('../src/supervision/failure-class.js');
   // The codex transport reads its account from the token's claims; this
   // synthetic token is never sent anywhere (the fetch below is local).
   const claims = Buffer.from(JSON.stringify({ 'https://api.openai.com/auth': { chatgpt_account_id: 'synthetic-account' } }))
@@ -5024,7 +5024,7 @@ type PiBookkeepingCall = 'authority check at preflight' | 'binding read at prefl
 /** An EDQUOT inside one GC bookkeeping call is one tagged refusal and no quota-wall stop (#485). */
 async function assertPiBookkeepingFault(site: PiBookkeepingCall) {
   const checkpoint = await import('../src/runtime/directive-checkpoint.js');
-  const { deterministicFailureClass } = await import('../src/decisions/questions.js');
+  const { deterministicFailureClass } = await import('../src/supervision/failure-class.js');
   const completion = site === 'checkpoint read' || site === 'completion receipt';
   const f = await nativeRefusalFixture(completion ? [{ deltas: ['done'] }] : [
     { deltas: [], toolCall: { id: 'refused-effect', name: 'bash', args: { command: 'printf forbidden > bookkeeping-fault.txt' } } },

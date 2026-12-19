@@ -29,7 +29,7 @@ import {
   mapRoleTools,
 } from '../src/runtime/claude-adapter.js';
 import { isRateLimitErrorText } from '../src/runtime/pacing.js';
-import { deterministicFailureClass } from '../src/decisions/questions.js';
+import { deterministicFailureClass } from '../src/supervision/failure-class.js';
 import { classifyProviderRejection, providerSupportsSensor } from '../src/provider-recovery/classify.js';
 import { RuntimeRegistry, serviceRegistryOptions } from '../src/runtime/registry.js';
 import { withFallbacks } from '../src/runtime/fallbacks.js';
@@ -3518,7 +3518,7 @@ describe('ClaudeCodeRuntime over the stubbed CLI double', () => {
       const { EventBus } = await import('../src/events/bus.js');
       const { NotificationCenter } = await import('../src/notifications/center.js');
       const { Supervisor } = await import('../src/supervision/supervisor.js');
-      const { DECISION_THRESHOLDS, DeterministicDecisionService } = await import('../src/decisions/service.js');
+      const { DECISION_THRESHOLDS, DeterministicDecisionService } = await import('../src/supervision/guidance.js');
       const fx = fixture();
       writeFileSync(configPathFor(fx.home), `workspace_root = "${fx.workspace}"\n[runtimes.roles]\nminion = "claude-code"\n`);
       const config = loadConfig({ GRU_COMMAND_HOME: fx.home }, '/home/tester');

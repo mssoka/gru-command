@@ -1,6 +1,6 @@
 import { existsSync, mkdirSync, readFileSync, statSync } from 'node:fs';
 import { join } from 'node:path';
-import { deterministicFailureClass } from '../decisions/questions.js';
+import { deterministicFailureClass } from '../supervision/failure-class.js';
 import type { LedgerApi } from '../ledger/api.js';
 import { describePlanAnswer, PlanError, type PlanQuestion } from '../ledger/plans.js';
 import { isRateLimitErrorText, type PacingLease } from '../runtime/pacing.js';

@@ -11,13 +11,9 @@ import type { LedgerApi } from '../ledger/api.js';
 import { isJobTerminal } from '../ledger/states.js';
 import { LIVE_DIRECTIVE_STATES, RESTART_CLEANUP_UNCONFIRMED, UNPROVEN_DIRECTIVE_CESSATION } from '../ledger/directives.js';
 import type { NotificationCenter } from '../notifications/center.js';
-import type { DecisionService } from '../decisions/types.js';
-import {
-  DECISION_SURFACE_SUPERVISION,
-  deterministicFailureClass,
-  supervisionDecisionRequest,
-} from '../decisions/questions.js';
-import { supervisionGuidance } from '../decisions/effects.js';
+import type { DecisionService } from './guidance.js';
+import { DECISION_SURFACE_SUPERVISION, supervisionDecisionRequest, supervisionGuidance } from './guidance.js';
+import { deterministicFailureClass } from './failure-class.js';
 import {
   backoffDelayMs,
   boundedErrorText,

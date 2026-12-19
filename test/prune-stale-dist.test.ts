@@ -174,16 +174,20 @@ describe('prune-stale-dist', () => {
     // never-wired action tool is gone (dist/dispatch/silas-model-action.js).
     // Jev, the outside decision provider, is gone (dist/decisions/{backtest,
     // cli,credentials,enforce,provider,runtime,shadow}.js and
-    // dist/decisions/cases/*.js); its fixed off status is dist/decisions/status.js.
+    // dist/decisions/cases/*.js).
     // Its config section went with it (dist/decisions/{config-template,profile}.js).
+    // What Jev left in the decisions folder moved to
+    // dist/notifications/retired-provider-incidents.js, dist/redaction.js,
+    // dist/supervision/failure-class.js, dist/supervision/guidance.js (part 4
+    // of its removal).
     expect(PUBLIC_REVIEW_EXECUTABLE_PATHS.has('dist/dispatch/gitlab-delivered-pr.js')).toBe(true);
     // The primary-lane preservation predicate is live review-runtime code.
     expect(PUBLIC_REVIEW_EXECUTABLE_PATHS.has('dist/worktrees/release-protection.js')).toBe(true);
     expect(PUBLIC_REVIEW_EXECUTABLE_PATHS.has('dist/ledger/plans.js')).toBe(true);
     expect(PUBLIC_REVIEW_EXECUTABLE_PATHS.has('dist/plans/server.js')).toBe(true);
-    expect(PUBLIC_REVIEW_EXECUTABLE_PATHS.size).toBe(5367);
+    expect(PUBLIC_REVIEW_EXECUTABLE_PATHS.size).toBe(5365);
     expect(createHash('sha256').update(`${[...PUBLIC_REVIEW_EXECUTABLE_PATHS].sort().join('\n')}\n`).digest('hex'))
-      .toBe('9ec1585c297f8f188067aa6ab13fb61486eb87ca693545a97621e5186b992eed');
+      .toBe('5f428120a9842161fff77e4d07380c084cc63f6d842d2edba2a122ecc834e44e');
     const root = fixtureRoot();
     touch(root, 'src/worktrees/handoff.ts'); touch(root, 'dist/worktrees/handoff.js');
     touch(root, 'src/worktrees/release-protection.ts'); touch(root, 'dist/worktrees/release-protection.js');

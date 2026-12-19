@@ -32,7 +32,7 @@ function sanitize(text: string): string {
     // The END marker may be absent (a display bound or a hostile truncation)
     // and the subtype is optional (PKCS#8 emits `BEGIN PRIVATE KEY`): any
     // private-key BEGIN marker is secret-bearing through END or EOF. Same
-    // handling as the questions redactor (src/decisions/questions.ts).
+    // handling as `redactedText` (src/redaction.ts).
     .replace(/-----BEGIN [^-\r\n]*PRIVATE KEY-----[\s\S]*?(?:-----END [^-\r\n]*PRIVATE KEY-----|$)/gu, '[REDACTED]')
     // Token shapes are matched unanchored: a credential pasted without a
     // clean separator before its prefix must still be redacted.

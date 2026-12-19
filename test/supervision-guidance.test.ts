@@ -11,22 +11,19 @@ import { join, relative } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { DirectiveBookkeepingError, DirectiveCheckpointError, thrownDetail, thrownText } from '../src/runtime/directive-checkpoint.js';
 import { loadConfig, retiredSectionsNotice } from '../src/config.js';
+import { deterministicFailureClass } from '../src/supervision/failure-class.js';
+import { filteredState, redactedText } from '../src/redaction.js';
 import {
-  deterministicFailureClass,
-  filteredState,
-  redactedText,
   supervisionDecisionRequest,
-} from '../src/decisions/questions.js';
-import { supervisionGuidance } from '../src/decisions/effects.js';
-import {
+  supervisionGuidance,
   DECISION_THRESHOLDS,
   decisionRoute,
   deterministicOutcome,
   DeterministicDecisionService,
   validateAnswer,
   validateThresholdConfig,
-} from '../src/decisions/service.js';
-import { closeJevIncidents } from '../src/decisions/status.js';
+} from '../src/supervision/guidance.js';
+import { closeJevIncidents } from '../src/notifications/retired-provider-incidents.js';
 import { EventBus } from '../src/events/bus.js';
 import { LedgerApi } from '../src/ledger/api.js';
 import { LedgerDb } from '../src/ledger/db.js';
