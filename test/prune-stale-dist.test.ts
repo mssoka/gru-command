@@ -180,9 +180,9 @@ describe('prune-stale-dist', () => {
     expect(PUBLIC_REVIEW_EXECUTABLE_PATHS.has('dist/worktrees/release-protection.js')).toBe(true);
     expect(PUBLIC_REVIEW_EXECUTABLE_PATHS.has('dist/ledger/plans.js')).toBe(true);
     expect(PUBLIC_REVIEW_EXECUTABLE_PATHS.has('dist/plans/server.js')).toBe(true);
-    expect(PUBLIC_REVIEW_EXECUTABLE_PATHS.size).toBe(5368);
+    expect(PUBLIC_REVIEW_EXECUTABLE_PATHS.size).toBe(5369);
     expect(createHash('sha256').update(`${[...PUBLIC_REVIEW_EXECUTABLE_PATHS].sort().join('\n')}\n`).digest('hex'))
-      .toBe('68f8566e6789159887a379941391472b843cc728246a0aa6c17378981ac839e5');
+      .toBe('c1e6080c2e58257ef34f829dc5e6b4487f5ccf434e8a29f9b5566c7e2e4af26e');
     const root = fixtureRoot();
     touch(root, 'src/worktrees/handoff.ts'); touch(root, 'dist/worktrees/handoff.js');
     touch(root, 'src/worktrees/release-protection.ts'); touch(root, 'dist/worktrees/release-protection.js');

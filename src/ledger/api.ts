@@ -863,6 +863,16 @@ export interface ChildWorkerRecord {
  * child creation — so idempotent retries, session resumes and
  * replacement sessions can never double-count, and no total is ever
  * inferred from labels or events. */
+/** Issue #161 (6): one wake GC sent a parent minion with the results of
+ * its ended children — the directive request that carried them. */
+export interface ChildResultWake {
+  readonly requestId: string;
+  readonly childIds: readonly string[];
+}
+
+/** The directive holder of a child-result wake (#161 (6)). */
+export const CHILD_RESULT_WAKE_HOLDER = 'child-results';
+
 export interface ChildWorkerCounts {
   readonly queued: number;
   readonly active: number;
@@ -3907,9 +3917,11 @@ export class LedgerApi {
    * unsettled verification runs. */
   liveProducerBlockers(jobId: string): readonly string[] {
     const blockers: string[] = [];
-    const openTurns = this.listAgents().filter(
-      (agent) => agent.jobId === jobId && (agent.state === 'spawning' || agent.state === 'streaming'),
-    );
+    // Read through the job index, in listAgents' order: the job's own rows,
+    // never every agent the install ever ran.
+    const openTurns = (this.db
+      .prepare("SELECT * FROM agents WHERE job_id = ? AND state IN ('spawning', 'streaming') ORDER BY updated_at DESC, id")
+      .all(jobId) as Row[]).map((row) => this.agentFromRow(row));
     if (openTurns.length > 0) {
       blockers.push(`open worker turn(s): ${openTurns.map((agent) => `${agent.id} (${agent.state})`).join(', ')}`);
     }
@@ -6043,6 +6055,114 @@ export class LedgerApi {
       else finished += row.n;
     }
     return { queued, active, finished, lifetimeCreations: queued + active + finished };
+  }
+
+  /** Issue #161 (6): the parents that may be owed a wake, read once at
+   * boot: those with an ended child on a job that has not ended. One query
+   * through the job-status and child-job indexes, so its cost follows the
+   * open jobs, never the install's history. */
+  childWakeCandidates(epochSeq: number): readonly { readonly parentAgentId: string; readonly jobId: string }[] {
+    const open = JOB_STATUSES.filter((status) => !isJobTerminal(status));
+    const rows = this.db
+      .prepare(`SELECT DISTINCT c.parent_agent_id AS parent_agent_id, c.job_id AS job_id
+          FROM jobs j JOIN child_workers c ON c.job_id = j.id
+         WHERE j.status IN (${open.map(() => '?').join(', ')}) AND c.result_state IS NOT NULL
+           AND EXISTS (SELECT 1 FROM events e WHERE e.agent_id = c.agent_id AND e.kind = 'child.result' AND e.seq > ?)
+         ORDER BY c.parent_agent_id`)
+      .all(...open, epochSeq) as Array<{ parent_agent_id: string; job_id: string }>;
+    return rows.map((row) => ({ parentAgentId: row.parent_agent_id, jobId: row.job_id }));
+  }
+
+  /** Issue #161 (6): the seq of the one durable mark the child-result
+   * waker writes the first time it starts. A child that ended at or before
+   * it ended under a build with no waker and is never carried. */
+  childWakeEpoch(): number {
+    return this.transaction(() => {
+      const row = this.db.prepare("SELECT seq FROM events WHERE kind = 'child.wake-epoch' ORDER BY seq LIMIT 1").get() as { seq: number } | undefined;
+      if (row !== undefined) return row.seq;
+      return this.appendEvent({ kind: 'child.wake-epoch', payload: { note: 'children that ended before this mark are never carried to their parent' } }).seq;
+    });
+  }
+
+  /** Issue #161 (6): when each child on one job was queued and when it
+   * ended, by the seqs of its `child.queued` and `child.result` events
+   * (read through the job index). */
+  childLifecycleSeqs(jobId: string): ReadonlyMap<string, { readonly queued: number | null; readonly ended: number | null }> {
+    const rows = this.db
+      .prepare(`SELECT json_extract(payload, '$.childId') AS child_id, kind, seq FROM events
+         WHERE job_id = ? AND kind IN ('child.queued', 'child.result') ORDER BY seq`)
+      .all(jobId) as Array<{ child_id: unknown; kind: string; seq: number }>;
+    const seqs = new Map<string, { queued: number | null; ended: number | null }>();
+    for (const row of rows) {
+      if (typeof row.child_id !== 'string') continue;
+      const entry = seqs.get(row.child_id) ?? { queued: null, ended: null };
+      if (row.kind === 'child.queued') entry.queued = row.seq;
+      else entry.ended = row.seq;
+      seqs.set(row.child_id, entry);
+    }
+    return seqs;
+  }
+
+  /** Issue #161 (6): the ended children whose results this parent read
+   * itself (its list or cancel tool), from the durable seen marks. */
+  childResultsSeen(parentAgentId: string): ReadonlySet<string> {
+    const rows = this.db
+      .prepare("SELECT * FROM events WHERE agent_id = ? AND kind = 'child.results-seen' ORDER BY seq")
+      .all(parentAgentId) as Row[];
+    const seen = new Set<string>();
+    for (const row of rows) {
+      const ids = (this.eventFromRow(row).payload as { child_ids?: unknown }).child_ids;
+      if (Array.isArray(ids)) for (const id of ids) if (typeof id === 'string') seen.add(id);
+    }
+    return seen;
+  }
+
+  /** Issue #161 (6): mark ended children as read by their parent itself,
+   * so no wake carries them. Only this parent's ended children that are
+   * not marked yet are recorded; when none is left nothing is written. */
+  recordChildResultsSeen(parentAgentId: string, childIds: readonly string[], via: 'list' | 'cancel'): void {
+    this.transaction(() => {
+      const seen = this.childResultsSeen(parentAgentId);
+      const fresh = [...new Set(childIds)].map((id) => this.getChildWorker(id))
+        .filter((child): child is ChildWorkerRecord => child !== null && child.parentAgentId === parentAgentId && child.resultState !== null && !seen.has(child.id));
+      if (fresh.length === 0) return;
+      this.appendEvent({ kind: 'child.results-seen', agentId: parentAgentId, jobId: fresh[0]!.jobId,
+        payload: { parent_agent_id: parentAgentId, child_ids: fresh.map((child) => child.id), via } });
+    });
+  }
+
+  /** Issue #161 (6): every wake GC sent this parent, oldest first. */
+  childResultWakes(parentAgentId: string): readonly ChildResultWake[] {
+    const rows = this.db
+      .prepare("SELECT * FROM events WHERE agent_id = ? AND kind = 'child.parent-wake' ORDER BY seq")
+      .all(parentAgentId) as Row[];
+    return rows.map((row) => {
+      const payload = this.eventFromRow(row).payload as { request_id?: unknown; child_ids?: unknown };
+      if (typeof payload.request_id !== 'string' || !Array.isArray(payload.child_ids) || !payload.child_ids.every((id) => typeof id === 'string')) {
+        throw new Error(`child.parent-wake event ${String(row['seq'])} is malformed: it needs a request_id and its child_ids`);
+      }
+      return { requestId: payload.request_id, childIds: payload.child_ids as string[] };
+    });
+  }
+
+  /** Issue #161 (6): wake a parent whose turn has ended with the results
+   * of its ended children. The wake record and its directive request are
+   * written in one transaction, so a restart finds both or neither; the
+   * request id counts this parent's wakes, so a retry is a new request. */
+  beginChildResultWake(input: { readonly parentAgentId: string; readonly jobId: string; readonly childIds: readonly string[]; readonly directive: string }): DirectiveRequestRecord {
+    if (input.childIds.length === 0) throw new Error('a child-result wake carries at least one ended child');
+    return this.transaction(() => {
+      for (const id of input.childIds) {
+        const child = this.getChildWorker(id);
+        if (child === null || child.parentAgentId !== input.parentAgentId || child.jobId !== input.jobId || child.resultState === null) {
+          throw new Error(`child "${id}" is not an ended child of parent "${input.parentAgentId}" on job "${input.jobId}"`);
+        }
+      }
+      const requestId = `child-results:${input.parentAgentId}:${this.childResultWakes(input.parentAgentId).length + 1}`;
+      this.appendEvent({ kind: 'child.parent-wake', agentId: input.parentAgentId, jobId: input.jobId,
+        payload: { parent_agent_id: input.parentAgentId, request_id: requestId, child_ids: [...input.childIds] } });
+      return this.beginDirectiveIntent({ jobId: input.jobId, directive: input.directive, holder: CHILD_RESULT_WAKE_HOLDER, requestId }).record;
+    });
   }
 
   /** Per-parent family counters (the board's parent rows). */

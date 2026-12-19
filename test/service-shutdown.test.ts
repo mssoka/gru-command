@@ -100,7 +100,7 @@ const delay = (ms: number): Promise<void> => new Promise((resolve) => { setTimeo
  * the record is a progress cursor over the whole shutdown). */
 const SHUTDOWN_STAGES = [
   'shutdown-begin',
-  'chat', 'awareness', 'board', 'decisions', 'supervisor', 'bob', 'dream',
+  'chat', 'awareness', 'board', 'supervisor', 'bob', 'dream',
   'vector', 'vectorRaids', 'onboarding', 'ownerApprovals', 'laneSlimmer',
   'expiry', 'repoMoves', 'disk', 'silas', 'providerRecovery',
   'propertyCampaigns', 'jobExecutionStop', 'wave', 'pipeline', 'childWorkers',

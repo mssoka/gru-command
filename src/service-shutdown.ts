@@ -47,6 +47,9 @@ export interface ServiceShutdownState {
   chat?: ChatServer;
   /** The Plan room (#693): its open streams end and the planner's queue stops. */
   planRoom?: { dispose(): void };
+  /** #161 (6): the child-result waker; its queued wakes stop and a wake
+   * turn in flight is aborted before the runtime turns die. */
+  childResultWaker?: { dispose(): void };
   /** #704: lanes' open waits for their reviews and CI. They answer
    * `service_stopping` just before the runtime stops the sessions that made
    * them, and every later wait is answered so at once. */
@@ -638,6 +641,13 @@ export function startServiceShutdown(options: ServiceShutdownOptions): void {
           state.planRoom.dispose();
         } catch (error) {
           logger.error('plan room shutdown failed', { error: String(error) });
+        }
+      }
+      if (state.childResultWaker !== undefined) {
+        try {
+          state.childResultWaker.dispose();
+        } catch (error) {
+          logger.error('child result waker shutdown failed', { error: String(error) });
         }
       }
       // After chat: the awareness layer's deferred-wake timer must not
