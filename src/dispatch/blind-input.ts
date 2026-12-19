@@ -303,9 +303,8 @@ export function normalizeRepoPath(path: string): string {
 
 /** A path as a refusal names it: always one JSON literal (a quote or a
  * backslash in it stays unambiguous), with every line-unsafe character
- * escaped too (the classes silas_action text refuses — control, format,
- * separator, private-use, unassigned — astral ones too), so no refusal can
- * break, reorder or hide a line. */
+ * escaped too (control, format, separator, private-use, unassigned —
+ * astral ones too), so no refusal can break, reorder or hide a line. */
 export function shownPath(path: string): string {
   return lineSafeLiteral(path);
 }

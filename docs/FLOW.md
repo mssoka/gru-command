@@ -885,9 +885,9 @@ The switch is `[dispatch] child_workers` in config.toml (on by default;
 it matters only on pi). Off, no session gets the tools or is told about
 them, and a parent resumed after it is turned off gets none; a directive
 checkpoint taken while its session had them is not continued, since its
-tools changed, and ends with the usual recovery card. Silas's
-`silas_action` tool is not wired yet: the registry leaves it out on every
-runtime and logs that once.
+tools changed, and ends with the usual recovery card. No role but the
+minion has session tools: tools offered to another role are left out on
+every runtime, logged once per role.
 
 **Runtime of a child.** A child runs on its parent job's recorded task
 profile (runtime, model, thinking) when the job has one, as its parent

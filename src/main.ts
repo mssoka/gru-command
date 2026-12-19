@@ -55,7 +55,6 @@ import {
 } from './dispatch/verdict-publication-identity.js';
 import { BOB_STATE_FILE, BobScheduler, bobStateFile, singleFlightSlot } from './dispatch/bob-scheduler.js';
 import { SilasDriver, computeSilasDigest, consolidatedBlockersFor, supervisionLookup } from './dispatch/silas-driver.js';
-import { spawnSilasWithActionTool } from './dispatch/silas-model-action.js';
 import { composeDeterministicPass, createSilasAutopilotHook } from './dispatch/silas-autopilot-pass.js';
 import { createSilasAutopilotOps } from './dispatch/silas-autopilot-ops.js';
 import { createProductionDeterministicPass } from './dispatch/durable-reconcile.js';
@@ -2064,24 +2063,11 @@ async function main(): Promise<number> {
   // supervised slot follows the gru-main / bob-consolidator pattern exactly
   // — model and thinking resolve from config ([models.roles] silas /
   // [thinking.roles] silas) at spawn, never hardcoded here.
-  // Issue #243 H6: the digest the model-action tool observes is computed with
-  // the SAME seams the API digest endpoint uses. It is assigned below, once
-  // those seams exist; the tool only ever runs inside a live turn, long after
-  // boot, so the placeholder is never reachable in practice.
-  let silasActionDigest: () => Promise<Awaited<ReturnType<typeof computeSilasDigest>>> = () =>
-    Promise.reject(new Error('silas action digest is not initialised'));
   const silasSlot = config.silas.enabled
     ? supervisorLive.declareSlot({
         id: 'silas-ops',
         role: 'silas',
-        // Bound to THIS spawn's exact handle; the tool runs only during a
-        // live model turn (issue #243 H6).
-        spawn: (spawnOptions) => spawnSilasWithActionTool({
-          registry,
-          ledger,
-          digest: () => silasActionDigest(),
-          log: (level, msg, fields) => logger.log(level, msg, fields),
-        }, spawnOptions),
+        spawn: (spawnOptions) => registry.spawn('silas', spawnOptions ?? {}),
       })
     : null;
   const resolveIntakeRepos = live.intake;
@@ -2140,7 +2126,7 @@ async function main(): Promise<number> {
   // GC's cleanup gets the first go at a finished job's lane: every Silas
   // digest offers only what it left (see {@link silasReleaseBound}).
   const silasRelease = silasReleaseBound(config.worktrees);
-  silasActionDigest = () =>
+  const silasApiDigest = () =>
     computeSilasDigest({
       ledger,
       worktrees: worktreeManager,
@@ -2253,7 +2239,7 @@ async function main(): Promise<number> {
             // delta pointer resolves here, computed with the SAME seams the
             // driver uses (worktrees, blockers port, supervision stop
             // truth) so the API can never disagree with what wakes Silas.
-            digest: silasActionDigest,
+            digest: silasApiDigest,
           },
         }
       : {}),

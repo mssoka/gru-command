@@ -212,8 +212,7 @@ export class SessionToolError extends Error {
 export type SessionToolsLeftOut =
   /** The one switch is off ({@link RuntimeRegistryOptions.childWorkerTools}). */
   | 'switched-off'
-  /** Not a minion: no other role's session tools are wired yet — Silas's
-   * `silas_action` (#243 H6) among them, on every runtime. */
+  /** Not a minion: no role but the minion has session tools, on any runtime. */
   | 'not-wired-for-role'
   /** The resolved runtime cannot host them (claude-code, issue #161). */
   | 'runtime-cannot-host'
@@ -891,7 +890,7 @@ export class RuntimeRegistry {
       this.sessionToolNotes.add(key);
     }
     const why = reason === 'switched-off' ? 'child-worker tools are switched off'
-      : reason === 'not-wired-for-role' ? `no session tools are wired for role ${input.role} yet`
+      : reason === 'not-wired-for-role' ? `no role but the minion has session tools (role ${input.role})`
         : reason === 'not-bound-to-session' ? 'the session will not hold the id the child-worker tools are bound to'
           : `${input.runtimeId} cannot host child-worker tools`;
     this.log('info', `session tools left out: ${why}; the session spawns without them`, {
