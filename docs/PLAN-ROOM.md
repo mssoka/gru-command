@@ -1143,7 +1143,10 @@ build plan for Pantry Pal was approved. GC queued 5 heists: 2 can start
 now, 3 wait for others." That line is for the moment after the press: it
 goes once a heist it handed over moves on or another heist stops, so it
 never says what is no longer true, and Approve then says only what can be
-done. Whatever goes or comes above, what is under the owner's pointer or
+done. The line is brought whole into sight, and when Approve went with the
+last heists it takes the focus from it (not the build plan's heading, even
+when a read while GC answered drew Approve away first). Whatever goes or
+comes above, what is under the owner's pointer or
 finger stays where it was (the page scrolls to keep it, or holds the place
 open). Each card says what its heist is now, in GC's words from `GET
 /api/plans/:id/build`'s status: "Queued for the next free minion", "A
