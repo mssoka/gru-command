@@ -545,7 +545,10 @@ check: GC takes her writes only during the turn of the plan they name.
   off). It lists, on every turn until she writes the Blueprint
   again, each answer the current revision was not drawn from, with the
   steps that rest on it, and each answered card a dashed step still waits
-  on. It names the card when the owner's message was
+  on. Each answer and note is given once in a turn: a conflict answer
+  under its conflict, else under the cards answered since, and a card
+  either already gives is listed among those not drawn from only for the
+  steps that rest on it (none, and it is left out). It names the card when the owner's message was
   sent from one, and the step or assumption, with its revision, when a
   message was sent from the Blueprint.
 - **She writes the Blueprint from a file.** She writes the document to a

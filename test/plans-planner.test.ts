@@ -882,9 +882,15 @@ describe('the planner\'s turns', () => {
       closing,
     ];
     await f.planner.idle();
-    // The answer's own turn lists them; every turn until the write lists
-    // them as not drawn yet.
-    expect(staleLines(f.session().prompts[1])).toEqual(stale);
+    // The answer's own turn gives each answer once, under the cards answered
+    // since, and lists here only the steps that rest on them; every turn
+    // after it, until the write, lists them in full as not drawn yet.
+    expect(staleLines(f.session().prompts[1])).toEqual([
+      stale[0],
+      '- speed (its answer is given in this message):', stale[3],
+      '- store (its answer is given in this message):', stale[6],
+      closing,
+    ]);
     expect(f.session().prompts[1]).toContain('Cards answered since');
     for (const [index, text] of ['What colour should it be?', 'Anything else?', 'Thanks.'].entries()) {
       f.planner.say(id, { text });
@@ -898,6 +904,25 @@ describe('the planner\'s turns', () => {
     expect(f.session().prompts).toHaveLength(6);
     expect(staleLines(f.session().prompts[5])).toEqual([]);
     expect(f.ledger.getPlanView(id).questions.map((question) => question.changedSinceBlueprint)).toEqual([false, false, false]);
+  });
+
+  it('gives each answer and note once in a turn that lists the cards answered since and the answers not drawn yet', async () => {
+    const f = fixture();
+    const id = f.start();
+    f.ledger.recordPlanBlueprint(id, { document: { sections: { what: 'A list.', who: 'Two people.', done: 'No doubles.', scope: 'The list.' } } });
+    const keys = ['k1', 'k2', 'k3', 'k4', 'k5', 'k6', 'k7', 'k8'];
+    f.ledger.askPlanQuestions(id, keys.map((key) => ({ key, kind: 'open' as const, question: `How should the ${key} part work?`, context: 'One line.' })));
+    for (const key of keys) {
+      f.ledger.answerPlanQuestion(id, key, { answer: { kind: 'text', text: `The ${key} part works like a paper list.` }, note: `Keep ${key} simple.`, cardRevision: 1 }, 'owner', at(1));
+    }
+    await f.planner.idle();
+    const prompt = f.session().prompts[0] ?? '';
+    const times = (text: string): number => prompt.split(text).length - 1;
+    expect(keys.map((key) => [key, times(`The ${key} part works like a paper list.`), times(`Keep ${key} simple.`)])).toEqual(keys.map((key) => [key, 1, 1]));
+    // Not drawn yet and answered since: the answers above, no entry below
+    // when no step rests on them.
+    expect(staleLines(prompt)).toEqual([]);
+    expect(prompt).toContain('Cards answered since');
   });
 
   it('names an answer she recorded herself after she drew from it, on every turn until she redraws', async () => {
@@ -1008,14 +1033,20 @@ describe('the planner\'s turns', () => {
     }
     expect(refused).toEqual(['document.flow.steps[2].unsure: the card "store" is answered: draw the step as decided (leave "unsure" out and name the card in "decidedBy")']);
     expect(f.ledger.getPlanView(id).blueprint?.revision).toBe(1);
-    for (const index of [1, 2]) {
-      expect([index, staleLines(f.session().prompts[index])]).toEqual([index, [
-        'Answers the Blueprint (revision 1) was not drawn from. GC lists them on every turn until you write the Blueprint again:',
-        '- store now reads:', '> The corner shop',
-        '  The dashed steps "check" wait on it, and it is answered now: draw them as decided.',
-        closing,
-      ]]);
-    }
+    // Turn 2 read the answer as answered since, so it is given there once.
+    expect(staleLines(f.session().prompts[1])).toEqual([
+      'Answers the Blueprint (revision 1) was not drawn from. GC lists them on every turn until you write the Blueprint again:',
+      '- store (its answer is given in this message):',
+      '  The dashed steps "check" wait on it, and it is answered now: draw them as decided.',
+      closing,
+    ]);
+    expect(f.session().prompts[1]!.split('> The corner shop')).toHaveLength(2);
+    expect(staleLines(f.session().prompts[2])).toEqual([
+      'Answers the Blueprint (revision 1) was not drawn from. GC lists them on every turn until you write the Blueprint again:',
+      '- store now reads:', '> The corner shop',
+      '  The dashed steps "check" wait on it, and it is answered now: draw them as decided.',
+      closing,
+    ]);
   });
 
   it('lists a standing star only until a finished turn has read it, and a keep again when it is made on new words', async () => {

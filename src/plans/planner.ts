@@ -522,22 +522,34 @@ export function buildPlannerPrompt(input: PlannerPromptInput): string {
       }
     }
   }
-  if (input.answered.length > 0) {
+  // Each answer is given once: a conflict answer under its conflict, else
+  // under the cards answered since; a card not drawn yet that either names
+  // is listed below only for the steps that rest on it.
+  const conflicts = (input.conflicts ?? []).filter((question) => question.answer !== null);
+  const conflictKeys = new Set(conflicts.map((question) => question.key));
+  const answered = input.answered.filter((question) => question.answer !== null && !conflictKeys.has(question.key));
+  const given = new Set([...answered.map((question) => question.key), ...conflictKeys]);
+  if (answered.length > 0) {
     lines.push('', 'Cards answered since your last finished turn read the plan (draw each of them as decided in the Blueprint, or send the Blueprint again unchanged if it already says what was decided):');
-    for (const question of input.answered) {
+    for (const question of answered) {
       if (question.answer === null) continue;
       const by = question.answeredBy === 'planner' ? ' (you recorded it)' : '';
       lines.push(`- ${question.key}${by} — ${question.card.question}:`, quoted(describePlanAnswer(question.card, question.answer)));
       if (question.note !== null) lines.push('  with the note:', quoted(question.note));
     }
   }
-  const stale = input.stale ?? [];
+  const stale = (input.stale ?? []).filter(({ question, steps, waiting }) => question.answer !== null
+    && (!given.has(question.key) || steps.length > 0 || waiting.length > 0));
   if (stale.length > 0) {
     lines.push('', `Answers the Blueprint (revision ${plan.blueprintRevision}) was not drawn from. GC lists them on every turn until you write the Blueprint again:`);
     for (const { question, steps, waiting } of stale) {
       if (question.answer === null) continue;
-      lines.push(`- ${question.key} now reads:`, quoted(describePlanAnswer(question.card, question.answer)));
-      if (question.note !== null) lines.push('  with the note:', quoted(question.note));
+      if (given.has(question.key)) {
+        lines.push(`- ${question.key} (its answer is given in this message):`);
+      } else {
+        lines.push(`- ${question.key} now reads:`, quoted(describePlanAnswer(question.card, question.answer)));
+        if (question.note !== null) lines.push('  with the note:', quoted(question.note));
+      }
       if (steps.length > 0) {
         lines.push(`  The steps ${stepNames(steps)} rest on it. These steps were drawn from an older answer: redraw them, or send the Blueprint again unchanged if they still hold.`);
       }
@@ -546,7 +558,6 @@ export function buildPlannerPrompt(input: PlannerPromptInput): string {
     }
     lines.push('Writing the Blueprint records the answers you read as the ones it is drawn from, changed or sent again as it is. A step is dashed only while its card waits: GC refuses a dashed step whose card is answered, so draw those as decided before you send it.');
   }
-  const conflicts = input.conflicts ?? [];
   if (conflicts.length > 0) {
     lines.push('', `A heist found the plan could not be built as it was written, and the owner answered the conflict card. Write version ${plan.blueprintRevision + 1} of the Blueprint so it says what the owner decided:`,);
     for (const question of conflicts) {

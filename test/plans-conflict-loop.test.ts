@@ -458,6 +458,29 @@ describe('plan conflicts: the answer turn and the amendment', () => {
     expect(session.prompts[0]).toContain('Write version 2 of the Blueprint');
   });
 
+  it('gives the owner\'s conflict answer and note once in her turn\'s message', async () => {
+    const h = await handoffFixture();
+    const planId = h.agreedPlan();
+    expect((await h.approve(planId, ALL)).status).toBe(200);
+    const quick = start(h, 'quick-add');
+    const outcome = h.ledger.reportPlanConflict({ jobId: quick.id, by: 'minion', body: REPORT });
+    const session = new StubSession('margo-conflict-once');
+    session.script = (self) => { drawConflictAnswer(h, planId, outcome.key); self.say('Version 2 is written.'); return { ok: true, error: null }; };
+    const planner = createPlanner({
+      ledger: h.ledger, bus: h.bus,
+      slot: { ensure: async () => session as unknown as AgentHandle },
+      ops: () => ({ baseUrl: 'http://127.0.0.1:7665', configPath: '/srv/gru/config.toml' }),
+    });
+    closes.push(() => planner.dispose());
+    const card = h.ledger.getPlanView(planId).questions.find((question) => question.key === outcome.key)!;
+    h.ledger.answerPlanQuestion(planId, outcome.key, { answer: { kind: 'change', text: 'Typing is enough for the first release.' }, note: 'Scanning can come later.', cardRevision: card.cardRevision });
+    await planner.idle();
+    expect(session.prompts).toHaveLength(1);
+    const prompt = session.prompts[0]!;
+    expect([prompt.split('Typing is enough for the first release.').length - 1, prompt.split('Scanning can come later.').length - 1]).toEqual([1, 1]);
+    expect(prompt).toContain('Write version 2 of the Blueprint');
+  });
+
   it('follows up when her turn read a conflict answer but wrote no new version, then says so and keeps Ask her again', async () => {
     const h = await handoffFixture();
     const planId = h.agreedPlan();
