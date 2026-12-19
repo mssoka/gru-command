@@ -38,6 +38,9 @@ export interface ModalOptions {
   readonly content: HTMLElement;
   /** Focus target once open; defaults to the card's first focusable. */
   readonly initialFocus?: HTMLElement;
+  /** Focus it without scrolling the dialog to it, so the dialog opens at
+   * its top (a tall target would otherwise scroll its heading away). */
+  readonly focusWithoutScroll?: boolean;
   /** Fired exactly once when the dialog closes, whatever the gesture. */
   readonly onClose?: () => void;
   /** Extra class on the card, for a caller that needs its own size or
@@ -151,7 +154,9 @@ class GruModal implements ModalHandle {
     // dismissal is the fallback, and the card itself (tabindex -1) is
     // the floor for content with no controls at all.
     this.card.tabIndex = -1;
-    (this.options.initialFocus ?? this.firstBodyFocusable() ?? this.closeButton).focus();
+    (this.options.initialFocus ?? this.firstBodyFocusable() ?? this.closeButton).focus(
+      this.options.focusWithoutScroll === true ? { preventScroll: true } : undefined,
+    );
   }
 
   close(): void {

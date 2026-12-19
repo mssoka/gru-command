@@ -197,6 +197,19 @@ describe('openModal', () => {
     expect(onClose).toHaveBeenCalledTimes(1);
   });
 
+  it('focuses its target without scrolling to it when asked, so a tall dialog opens at its top', () => {
+    const { panel } = homeWithPanel();
+    const target = document.createElement('button');
+    panel.append(target);
+    const focus = vi.spyOn(target, 'focus');
+    const plain = openModal({ title: 'Plain', content: panel, initialFocus: target });
+    expect(focus).toHaveBeenLastCalledWith(undefined);
+    plain.close();
+    const still = openModal({ title: 'Still', content: panel, initialFocus: target, focusWithoutScroll: true });
+    expect(focus).toHaveBeenLastCalledWith({ preventScroll: true });
+    still.close();
+  });
+
   it('Escape closes the TOPMOST dialog only', () => {
     const { panel: inner } = homeWithPanel();
     const outer = openModal({ title: 'outer', content: document.createElement('div') });

@@ -1,6 +1,6 @@
 /** Every control, format, line or paragraph separator, private-use and
  * unassigned code point: the characters that can break, reorder or hide a
- * rendered line — the same classes silas_action text refuses. */
+ * rendered line. */
 const LINE_UNSAFE = /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\p{Co}\p{Cn}]/gu;
 /** ...and a lone surrogate, which is no text at all (JSON.stringify
  * escapes it in the literal). */

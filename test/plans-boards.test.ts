@@ -440,8 +440,13 @@ describe('board holds and one approval codes (#745)', () => {
     const withBoard = h.ledger.listPlansInPlanning().find((plan) => plan.id === planId)!;
     expect(withBoard.boards).toEqual([{
       key: 'board-layout', question: 'How should the pantry look?', optionCount: 2, recommendedLabel: 'A list',
-      askedAt: expect.any(String),
+      askedAt: expect.any(String), releaseCount: 2,
     }]);
+    // A board that releases no heist says so: FOR YOU's row then says nothing starts.
+    const recordsOnly = h.agreedPlan();
+    seedPictures(h, recordsOnly);
+    h.ledger.askPlanQuestions(recordsOnly, [boardCard('board-none', { board: { releases: [] } })]);
+    expect(h.ledger.listPlansInPlanning().find((plan) => plan.id === recordsOnly)?.boards?.[0]?.releaseCount).toBe(0);
     const shown = await h.call('GET', `/api/plans/${planId}`);
     const serialized = JSON.stringify(shown.body);
     expect(serialized).not.toContain('content_base64');

@@ -385,7 +385,7 @@ describe('card kinds', () => {
     expect(q('.plan-deck__stamp').textContent).toBe('Noted');
   });
 
-  it('with pictures the picture is the choice: one tile an option, its picture inside, Larger beside', async () => {
+  it('with pictures the picture is the choice: one tile an option, its picture inside, See larger beside', async () => {
     const card: PlanCardJson = {
       ...OPTIONS_CARD,
       options: [
@@ -402,8 +402,8 @@ describe('card kinds', () => {
       picture.append(Object.assign(document.createElement('img'), { alt: refs.join(',') }));
       const words = Object.assign(document.createElement('span'), { id: `${place}-desc`, hidden: true, textContent: `${refs[0]}: what it shows.` });
       picture.append(words);
-      const button = Object.assign(document.createElement('button'), { type: 'button', textContent: 'Larger' });
-      button.setAttribute('aria-label', `Larger: ${label}`);
+      const button = Object.assign(document.createElement('button'), { type: 'button', textContent: 'See larger · 1 picture' });
+      button.setAttribute('aria-label', `See larger: ${label}, 1 picture`);
       button.addEventListener('click', () => larger.push(label));
       return { picture, larger: button, describedBy: words.id };
     };
@@ -413,20 +413,20 @@ describe('card kinds', () => {
     const holders = [...document.querySelectorAll<HTMLElement>('.plan-deck__ptile')];
     expect(holders.map((holder) => holder.dataset['choice'])).toEqual(['shared', 'local', 'paper']);
     // The picture inside the option's own button, described by its words;
-    // Larger beside it, never inside a button.
+    // See larger beside it, never inside a button.
     const local = q<HTMLButtonElement>('.plan-deck__tile[data-choice="local"]');
     expect(local.querySelector('.plan-fig--tile')?.getAttribute('data-place')).toBe('option:where:local');
     expect(document.getElementById(local.getAttribute('aria-describedby')!)?.textContent).toBe('two-lists@2: what it shows.');
     expect([...document.querySelectorAll('button button')]).toEqual([]);
-    expect(holders.map((holder) => holder.querySelector(':scope > button[aria-label^="Larger"]')?.getAttribute('aria-label') ?? null))
-      .toEqual(['Larger: A shared account', 'Larger: On each phone', null]);
+    expect(holders.map((holder) => holder.querySelector(':scope > button[aria-label^="See larger"]')?.getAttribute('aria-label') ?? null))
+      .toEqual(['See larger: A shared account, 1 picture', 'See larger: On each phone, 1 picture', null]);
     // An option without a picture is the same tile without one.
     expect(q('.plan-deck__tile[data-choice="paper"]').querySelector('.plan-fig')).toBeNull();
-    // Margo's pick is picked; a tap on another's picture picks it; Larger picks nothing.
+    // Margo's pick is picked; a tap on another's picture picks it; See larger picks nothing.
     expect(selectedTile()).toBe('shared');
     local.querySelector('img')!.click();
     expect(selectedTile()).toBe('local');
-    holders[0]!.querySelector<HTMLButtonElement>(':scope > button[aria-label^="Larger"]')!.click();
+    holders[0]!.querySelector<HTMLButtonElement>(':scope > button[aria-label^="See larger"]')!.click();
     expect([selectedTile(), larger]).toEqual(['local', ['A shared account']]);
     press('3');
     expect(selectedTile()).toBe('paper');

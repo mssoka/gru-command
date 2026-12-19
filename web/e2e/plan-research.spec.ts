@@ -365,7 +365,7 @@ test('Show me how it looks confirms the exact address and steps before filming, 
   await expect(figure.locator('img')).toHaveAttribute('alt', /^Filmed from 127\.0\.0\.1, /u);
   await done.scrollIntoViewIfNeeded();
   await shot(page, testInfo, '1440-light-12-film-done');
-  await figure.getByRole('button', { name: 'Larger' }).click();
+  await figure.getByRole('button', { name: 'See larger' }).click();
   const dialog = page.locator('.gru-modal__card');
   await expect(dialog).toBeVisible();
   await expect(dialog).toContainText('Filmed from 127.0.0.1,');

@@ -456,9 +456,15 @@ BUILD shows the plans in two places ([BOARD.md](./BOARD.md)):
   is answered.
 - **A waiting decision board** (#745) has its own FOR YOU row, built from
   the plan list's metadata-only `boards` summary (`{key, question,
-  optionCount, recommendedLabel, askedAt}`, one per plan): `Choose an
-  option on Pantry Pal: How should the pantry look?`, **Review the board**
-  and **Open in the Plan room**. Expanding the row reads the plan view and
+  optionCount, recommendedLabel, askedAt, releaseCount}`, one per plan):
+  `Choose an option on Pantry Pal: How should the pantry look?`, **Review
+  the board** and **Open in the Plan room**. The row says what approving
+  does, from `releaseCount` (how many heists the board's `releases`
+  names), so it never disagrees with the board under it: "Pick one option,
+  add a note if you like, then approve once to release the 2 heists it
+  names." (or "the heist it names"), and for a board that releases none
+  "Pick one option, add a note if you like, then approve it. Your choice
+  is recorded; nothing starts." Expanding the row reads the plan view and
   the build view on demand (never in the snapshot) and mounts the same
   native board the Plan room uses; nothing of the board's pictures is
   fetched until the board is shown or its viewer opened. While Margo
@@ -1593,9 +1599,13 @@ counts them, with the owner's uploads below, as "plan pictures and uploads" ([WO
 **On the page.** A figure shows one picture at a time, at most as wide as
 it is drawn and 560 wide, held to the screen's height; Margo's title under
 it; Back, Next and "2 of 4" for a flip-through (the arrow keys too); Play
-only when pressed, stopping at the last; Larger opens the large view, which
+only when pressed, stopping at the last; **See larger** opens the large
+view, which
 shows a drawing half as large again (up to 1 280 wide) with her
-description, and scrolls when it is taller than the screen. An option's
+description, and scrolls when it is taller than the screen. Beside an
+option's tile it says how many pictures it opens, **See larger · 2
+pictures** (or `· 1 picture`), the same words wherever a tile shows (a
+board, a question card, Research, chat). An option's
 tile preview follows the picture's own shape (a 4:3 box for a still or
 clip), clamped to [0.4, 2] and cropped from the top-left only when clamped;
 a reply's figure takes its full place width so media arriving does not
@@ -1992,8 +2002,8 @@ data, never an instruction. Its `plan.picture.added` event and view carry
 `filmed: {film, url, site, at}` and `turn: 0` (not one of Margo's turns).
 The Research result card shows each film for the run: a **Filming…** chip
 with **Stop** while it goes; on success its label, address link and a
-figure of the pictures (stills flip through, a clip alone) whose Larger
-opens the Pictures viewer; on a failure its plain words and nothing
+figure of the pictures (stills flip through, a clip alone) whose **See
+larger** opens the Pictures viewer; on a failure its plain words and nothing
 stored. If the result is sorted while a film still runs, its Stop stays
 in the stage. After sorting, the pictures remain in the plan's pictures
 (the store and viewer), with no extra tray reference. A film run this
@@ -2255,10 +2265,28 @@ show as changed on the waves until an approval hands them over again.
 **One approval records the choice and releases the heists.** The Plan room's
 board and the inline board in FOR YOU share `web/src/ui/plan-board.ts`:
 
-- Desktop compares the 2 to 4 options side by side, each at least 220 px
-  wide (a narrower place wraps the rest onto the next row): the deck widens
-  its card to 1040 px for a board, so four options and their pictures fit
-  one row at 1440 px. They sit in a radio group with a
+- Desktop compares the 2 to 4 options side by side, in even rows set by
+  the board's own width (a container query, not the window): two side by
+  side or stacked; three across while each gets 180 px (BUILD's Wider is
+  there for reading), else one column; four across at 220 px each, else
+  two rows of two. A lone option under the rest would
+  read as a lesser one, so none is ever left alone on a row. In the Plan
+  room the deck card for a board grows with the window: about 96vw, up to
+  1800 px, as many ~440 px columns as it has options, so lines stay
+  readable and the pictures grow with their column (four columns of about
+  420 px on a 2000 px window). BUILD's inline board keeps the band's width
+  and has **Wider**, which opens the same board (its pick, note and focus
+  kept) wide over the page; Escape or Close returns it to the row, focus
+  back on Wider. A snapshot push redraws BUILD under it without closing it.
+  When the row leaves the band with focus in its board (approved in the
+  wide view, say), the wide view closes and focus lands on a control in the
+  row now in its place, else the nearest row before it, else the band's
+  heading, never on the page itself. A phone has no Wider. The options' rows line up (title in
+  bold, description and tradeoffs in regular weight, picture, **See larger
+  · 2 pictures**), so every picture in a row of options sits on one line;
+  a row an option lacks stays empty and no row has a fixed height. Each
+  option shows a radio mark and reads **Chosen** when picked (**Choose
+  this** otherwise); the recommended option starts picked. They sit in a radio group with a
   roving tab stop that follows the shown option, arrow/Home/End/Space/Enter
   keys and a visible focus; the recommendation callout and the recommended
   option come first. A phone stacks the options and adds previous/next flip
@@ -2271,8 +2299,9 @@ board and the inline board in FOR YOU share `web/src/ui/plan-board.ts`:
 - Below the options the board names what the approval will release
   (`Releases for the build: Shared list and Barcode scanning. Build in
   pantry-pal.`), or says it records the choice only when `releases` is empty
-  or already handed over and started (the Approve button then reads
-  **Approve choice**). A released heist handed over before the choice that
+  or already handed over and started. The Approve button names the pick:
+  **Approve and build: A grid** when it hands heists over, **Approve: A
+  grid** when it records the choice only. A released heist handed over before the choice that
   has not started goes again carrying it, and the board says so (`Shared
   list goes again, carrying your choice`).
   A plan with no repository cannot name one on the board: the board says to
@@ -2281,7 +2310,8 @@ board and the inline board in FOR YOU share `web/src/ui/plan-board.ts`:
   option, note and history); the deck's **Open board** button on a decided
   row and on an archived plan's row reaches it. The shared component uses
   one mount id, so two boards with the same card key never share element ids.
-- Each option's pictures open the existing full-size viewer (`Larger`);
+- Each option's pictures open the existing full-size viewer (**See larger
+  · 1 picture**, or `· 4 pictures`);
   board pictures use place `board:<card key>:<option id>`, so reactions and
   pinned notes work there (card/option places keep their existing no-reaction
   rule). The pictures are fetched on demand from the authenticated Pictures
@@ -2303,7 +2333,7 @@ board and the inline board in FOR YOU share `web/src/ui/plan-board.ts`:
   she rewords the board with her own drawings or tells the owner the heist
   made those options.
   A note typed on the board is local until approval.
-- **Approve choice and build** posts `POST /api/plans/:id/build/approve` with
+- **Approve and build: <the pick>** posts `POST /api/plans/:id/build/approve` with
   the usual `{surface, revision, sha256, selected, blueprintFile, ...}` plus
   `decision: {key, optionId, note?, cardRevision}`. `selected` carries every
   released heist that has a tick (and only the board's released ticks). The
