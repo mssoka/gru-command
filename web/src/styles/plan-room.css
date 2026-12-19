@@ -730,6 +730,10 @@
 }
 .plan-chapter__panel[hidden] { display: none; }
 .plan-chapter__panel > * { flex: none; min-width: 0; }
+/* The waves' frame reaches past its box by its focus ring's room; in the
+   chapter only as far as the panel's own 4px, or the chapter scrolls
+   sideways by the rest (review 2026-12-19). */
+.plan-chapter__panel .plan-waves__frame { margin-right: -4px; padding-right: 4px; }
 .plan-chapter__head { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 10px; }
 .plan-chapter__head[hidden] { display: none; }
 .plan-chapter__title {
