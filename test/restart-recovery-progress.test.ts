@@ -34,6 +34,7 @@ import { InMemoryWorktreePort } from './helpers/in-memory-worktrees.js';
 import { makeFixtureRepo } from './helpers/fixture-repo.js';
 import { RUNTIME_CASES, sessionToolsRegistry } from './helpers/session-tools-registry.js';
 import { ChildWorkerService } from '../src/dispatch/child-workers.js';
+import { createChildResultWaker } from '../src/dispatch/child-wake.js';
 import { CHILD_WORKER_TOOL_NAMES } from '../src/runtime/types.js';
 import { resolveGitCommit } from '../src/dispatch/perkins-review/artifacts.js';
 import { PacingGate } from '../src/runtime/pacing.js';
@@ -4669,6 +4670,29 @@ it('directive recovery offers the recorded child-worker tools through the real r
       await service.dispose();
     } finally { real.cleanup(); await children.dispose(); }
   }
+});
+
+it('a child that ends after its parent\'s turn wakes the parent through the directive machinery: one prompt with the result, settled, and no second wake (#161 (6))', async () => {
+  const f = await fixture();
+  f.ledger.failDirective({ requestId: f.intent.requestId, reason: 'the lane is free for the wake' });
+  f.ledger.admitChildWorker({ id: 'child-1', parentAgentId: FIXTURE_MINION, jobId: 'approved-job', purpose: 'read the lane', authority: 'read-only', task: 'Read src/.', idempotencyKey: 'k-1' });
+  const waker = createChildResultWaker({ ledger: f.ledger, bus: f.bus, batchMs: 0, sweepMs: 0, rollUnderWay: () => false,
+    run: ({ requestId }) => executeAcceptedDirective(f.deps, requestId) });
+  try {
+    f.ledger.recordChildResult('child-1', { state: 'done', summary: 'the lane reads clean', ref: null });
+    await waker.idle();
+    // The child's session is still open: the directive fence would defer
+    // the wake, so none starts until the child's session closes.
+    expect(f.ledger.getDirective(`child-results:${FIXTURE_MINION}:1`)).toBeNull();
+    f.ledger.setAgentState('child-1', 'disposed');
+    await waker.idle();
+    expect(f.native.prompts).toHaveLength(1);
+    expect(f.native.prompts[0]).toContain('a child worker on your job ended after your last turn did');
+    expect(f.native.prompts[0]).toContain('the lane reads clean');
+    expect(f.ledger.getDirective(`child-results:${FIXTURE_MINION}:1`)?.state).toBe('settled');
+    await waker.sweep();
+    expect(f.native.prompts).toHaveLength(1);
+  } finally { waker.dispose(); }
 });
 
 it('a native directive binding records the tool set its session was spawned with', async () => {

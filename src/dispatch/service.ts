@@ -414,7 +414,12 @@ export function renderMinionBriefing(input: {
           'checkout of your last commit: it sees committed work only, so commit',
           'what the child must see first. Give the task in words and',
           'repository-relative paths, never your own lane path; a task that',
-          'names it is refused. This is NOT the build workflow\'s',
+          'names it is refused. There is no need to wait for a child: if this',
+          'turn ends before the child does, and you have not opened your pull',
+          'request, GC wakes you with its result. A later turn that ends counts',
+          'as your delivery: GC does not wake you after it, and',
+          '`list_child_workers` still shows the result.',
+          'This is NOT the build workflow\'s',
           'independent reviewer: that review runs as its own tracked review job',
           '(a megaminion) commissioned through `POST /api/dispatch` with',
           `\`"deliverable": "review"\` and \`"parent_job_id": "${input.jobId}"\` — never as a`,
@@ -1641,6 +1646,21 @@ export class DispatchService {
           this.log('info', 'minion turn held for its plan conflict', {
             job: job.id, agent: handle.id, plan: conflictHold.planId, key: conflictHold.key, part: conflictHold.part, reason: conflictHold.reason,
           });
+          return { ok: true as const };
+        }
+        // A turn that ends while a child it commissioned still works is a
+        // wait, not the delivery (#161 (6)): GC records no delivery, so no
+        // report goes to Gru and no review starts, and the job stays
+        // working. The child's end wakes the parent through a directive, and
+        // that turn's end delivers. A turn that opened its pull request
+        // (the job moved to in-review) is the delivery, as before.
+        const awaited = this.opts.ledger.getJob(job.id)?.status === 'working'
+          ? this.opts.ledger.listChildWorkers({ parentAgentId: handle.id }).filter((child) => child.resultState === null)
+          : [];
+        if (awaited.length > 0) {
+          const children = awaited.map((child) => child.id);
+          if (handoffPhaseId !== null) this.closeHandoffQuietly(handoffPhaseId, `waits for its child workers: ${children.join(', ')}`);
+          this.log('info', 'minion turn waits for its child workers', { job: job.id, agent: handle.id, children });
           return { ok: true as const };
         }
         // The delivery proves the revision its own prompt carried: 0, or the

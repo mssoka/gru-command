@@ -981,10 +981,65 @@ gets the minion set. Its final report is collected on both.
   the identity it always had. A pi parent that resumes its recorded
   session holds that id and gets them; a restart that would start under
   another identity gets none.
-- **Limit: no wake on a child result.** A child's result is recorded on
-  its row, but GC does not start a new parent turn when a child ends after
-  the parent's turn has ended; the parent sees the result only when it
-  next calls `list_child_workers` in a later turn.
+- **When a child ends after its parent's turn** (`src/dispatch/child-wake.ts`).
+  A parent that reads a child's ended result itself (`list_child_workers`,
+  or `cancel_child_worker` on its own child) has it; nothing more is sent.
+  A child that ends while its parent is between turns wakes the parent:
+  GC sends one directive ("a child worker on your job ended after your
+  last turn did": a child may come from the parent's own tool or from
+  the operator route, and the record does not say which) with the
+  purpose, outcome and report of every ended child the parent has not
+  read (a long report is cut, and the
+  directive says `list_child_workers` has the rest). The wake goes through
+  the same directive machinery as a conflict resume, so it resumes the
+  live session or its recorded one, on the parent's runtime. One wake
+  carries a batch: GC waits while a sibling child still works, and while
+  anything else holds the lane. No wake starts while the parent is in a
+  turn, errored or stopped by supervision, or superseded by a newer
+  minion on the job; while the job is ended, parked or held for a plan
+  conflict; while a roll is under way; or while another directive,
+  re-brief or producer holds the lane. The end of each of those wakes it,
+  and a sweep every minute (and at boot) catches the rest.
+- **While the parent waits.** A briefing turn that ends while a child the
+  minion commissioned still works is a wait, not the delivery: GC records
+  no delivery, so no report reaches Gru and no review starts (the
+  branch-idle guard keeps an undelivered lane busy), and the job stays
+  `working`. Silas's stalled-lane check treats a job with a running child
+  as owned, not stalled. Supervision's stall and silence checks watch
+  open turns only, the automatic retries re-run only a failed turn, and
+  Gru is woken by a minion's error, never by an idle one, so none of
+  them touches a waiting parent. The wake's turn is the one that
+  delivers. A turn that opened its pull request (the job moved to
+  `in-review`) is the delivery, as before.
+- **Which jobs a wake goes to.** A wake goes only to a `working` job, and
+  carries only children queued after the job's latest delivery: a turn
+  that delivered did not wait for them. A delivered or in-review job
+  belongs to Gru's report or the review, and a blocked or not yet
+  started one to whoever must unblock it; a child result there stays
+  readable through `list_child_workers`. Limit: only the briefing turn
+  waits. A later turn (a wake, a fix or a re-brief) that ends while a
+  child it commissioned still works counts as the delivery, as before,
+  and GC does not wake the parent for that child. Holding such a
+  delivery would mean settling a directive without one. The minion's
+  briefing and the `request_child_worker` description say this. Restart-safe:
+  each wake is recorded with its directive request in one transaction
+  (`child.parent-wake`), a read result with a `child.results-seen` mark,
+  so a restart neither repeats a live wake nor loses an owed one. A wake
+  whose request fails or is retired is sent again, never at once: by the
+  next sweep, a later release (the parent's turn ending, another
+  directive ending, a job status change) or a restart; after three such
+  wakes for one child GC stops and logs it, and the parent can still
+  list the result. The first time the waker starts it writes one durable
+  mark (`child.wake-epoch`): a child that ended before it ended under a
+  build with no waker, where a parent's reads left no mark, and is never
+  carried. The waker keeps the parents that may be owed a wake
+  in memory: one indexed query at boot (parents with an ended child on a
+  job that has not ended), then each child result. Every other event is
+  a lookup, so an install with nothing owed makes no ledger read for it,
+  and an owed parent's reads cover only its own job and children, never
+  the install's history. Wakes for different parents run side by side
+  (the pacing gate bounds the turns): a parent whose wake turn is still
+  open holds up no other parent, and gets one wake at a time.
 
 ## 4f. Minion-owned build cycle (owner ruling 2026-10-02)
 

@@ -1313,6 +1313,13 @@ function verificationInFlight(ledger: DigestLedger, jobId: string): boolean {
   return ledger.hasUnsettledVerificationRun(jobId);
 }
 
+/** True while a child worker on the job has not ended (#161 (6)): its
+ * parent may be idle only because it waits for the child, and the child's
+ * end wakes it. The lane is owned, not stalled. */
+function childWorkerRunning(ledger: DigestLedger, jobId: string): boolean {
+  return ledger.listChildWorkers({ jobId }).some((child) => child.resultState === null);
+}
+
 /** What a job whose newest delivery is history still owes (#361), or null:
  * null when it has no delivery, when its newest delivery is a proven
  * candidate (the ordinary rows own it), or when nothing remains owed. */
@@ -1381,6 +1388,7 @@ function stallStillEligible(
   // no woken offer may duplicate work behind a closed control decision.
   if (ledger.hasOpenDirectiveRecoveryHold(jobId)) return false;
   if (verificationInFlight(ledger, jobId)) return false;
+  if (childWorkerRunning(ledger, jobId)) return false;
   const review = latestAnsweringReviewRequest(ledger, jobId);
   if (review !== null && review.seq > phaseStart.seq) return false;
   // Worker revalidation across the WHOLE current set: a stop arriving while
@@ -1808,6 +1816,7 @@ export async function computeSilasDigest(input: ComputeDigestInput): Promise<Sil
       rebriefPending ||
       liveDirectiveOwns ||
       verificationInFlight(input.ledger, job.id) ||
+      childWorkerRunning(input.ledger, job.id) ||
       (answeringRequest !== null && answeringRequest.seq > phaseStartSeq);
     if (stallEligible && !currentPhaseDelivered && !stallOperationOwns) {
       // Implementer-only pool (Gru ruling 2026-09-29 + #161 union): the

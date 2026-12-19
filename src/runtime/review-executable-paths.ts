@@ -2469,6 +2469,7 @@ export const PUBLIC_REVIEW_EXECUTABLE_PATHS: ReadonlySet<string> = new Set([
   "dist/dispatch/bob-scheduler.js",
   "dist/dispatch/branch-idle.js",
   "dist/dispatch/canceled-request-closeout.js",
+  "dist/dispatch/child-wake.js",
   "dist/dispatch/child-workers.js",
   "dist/dispatch/directive-progress.js",
   "dist/dispatch/directive-recovery.js",

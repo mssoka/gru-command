@@ -539,6 +539,8 @@ describe('tracked child workers: admission (issue #161)', () => {
     expect(requestTool.description).toContain('Commit what the child must see first');
     expect(requestTool.description).toContain('repository-relative paths');
     expect(requestTool.description).toContain('never your own lane path');
+    expect(requestTool.description).toContain('If the turn that got your briefing ends before the child does, and you have not opened your pull request, GC wakes you');
+    expect(requestTool.description).toContain('Any later turn that ends counts as your delivery: GC does not wake you after it');
     const ask = async (task: string, key: string) => JSON.parse((await requestTool.execute({
       purpose: 'list the files', authority: 'read-only', task, idempotency_key: key,
     })).text) as { error?: string; detail?: string; child_id?: string; idempotent?: boolean };
@@ -1064,6 +1066,9 @@ describe('tracked child workers: lifecycle, results and recovery', () => {
     expect(listed.children).toHaveLength(1);
     expect(listed.children[0]!.result_state).toBe('done');
     expect(listed.children[0]!.result_summary).toContain('child report');
+    // #161 (6): the parent read the ended child's result itself, so no
+    // wake will carry it.
+    expect([...h.ledger.childResultsSeen('parent-1')]).toEqual([created.child_id]);
     // ANOTHER parent's tools cannot cancel this child.
     h.ledger.registerAgent({ id: 'parent-2', role: 'minion', jobId: 'job-1', parentage: 'top-level' });
     const siblingTools = h.service.parentTools('parent-2');
