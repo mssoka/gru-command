@@ -490,6 +490,14 @@
 .plan-archive[hidden], .plan-archive__offer[hidden] { display: none; }
 .plan-archive__offer { margin: 0; font-size: 13px; font-weight: 700; line-height: 1.4; color: var(--muted); }
 .plan-archive__btn { flex: none; }
+/* Quiet: the size of Challenge it beside it, never larger. */
+.plan-page .pp-btn.plan-archive__btn {
+  padding: 5px 12px;
+  font-size: 12px;
+  border-width: 2.5px;
+  border-radius: 10px;
+  box-shadow: none;
+}
 .plan-chapter__body[data-chapter]:not([data-chapter='build']) > .plan-archive__offer { display: none; }
 @media (max-width: 640px), (pointer: coarse) {
   .plan-archive__btn { min-height: 44px; }

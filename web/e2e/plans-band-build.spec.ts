@@ -239,6 +239,9 @@ test('Archive on the plan page: its confirm says what archiving does now, the al
   await expect(archive).toBeVisible();
   await expect(archive).toHaveText('Archive plan');
   await expect(archive).toHaveClass(/\bpp-btn--secondary\b/u);
+  // Quiet: no larger than Challenge it beside it (owner ruling 2026-12-19, look C).
+  const [archiveBox, challengeBox] = [(await archive.boundingBox())!, (await room.locator('#plan-challenge-go').boundingBox())!];
+  expect([Math.abs(archiveBox.height - challengeBox.height) <= 1, Math.abs(archiveBox.y - challengeBox.y) <= 1]).toEqual([true, true]);
   await expect(room.locator('#plan-stage [data-step="build"] .plan-stage__chip')).toHaveText('2 of 5 merged');
   await expect(room.locator('#plan-archive-offer')).toBeHidden();
 
