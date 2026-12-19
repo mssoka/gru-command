@@ -97,7 +97,7 @@ export type PlanStreamEvent =
 export type PlannerLedger = Pick<
   LedgerApi,
   'addPlanOwnerMessage' | 'sendPlanNotes' | 'pendingPlanMessages' | 'listPlanMessages' | 'getPlanView' | 'beginPlannerTurn' | 'endPlannerTurn' | 'recordPlannerReply' | 'recordPlanNotice' | 'getPlanMessageMedia' | 'getPlanPicture'
-  | 'plannerUnreadOwnerAnswers' | 'plannerOwedAnswers' | 'planAnswerWakeClaims' | 'claimPlanAnswerWakes' | 'plannerTurnCutWithAnswers'
+  | 'plannerUnreadOwnerAnswers' | 'plannerOwedAnswers' | 'planAnswerWakeClaims' | 'claimPlanAnswerWakes' | 'plannerTurnCutWithAnswers' | 'plansWithRunningPlannerRead'
 >;
 
 export interface PlannerOptions {
@@ -1078,6 +1078,7 @@ export function createPlanner(options: PlannerOptions): Planner {
       return sent;
     },
     wakePendingTurns(): void {
+      const restarted = new Set<string>();
       for (const planId of options.pendingTurnPlans?.() ?? []) {
         let view: PlanView;
         try {
@@ -1095,8 +1096,21 @@ export function createPlanner(options: PlannerOptions): Planner {
         if (pendingConflictAnswers(view).length > 0 || ledger.plannerTurnCutWithAnswers(planId)) {
           if (clearAnswerTimer(planId)) announce(planId);
           schedule(planId);
+          restarted.add(planId);
         } else if (ledger.planAnswerWakeClaims(planId).length > 0) {
           wakeOnOwnerAnswer(planId);
+        }
+      }
+      // Every other turn the stop cut off ends here, as a stop of hers ends
+      // one: a read that says it runs then means a turn of hers is on (the
+      // picture and write paths ask), and a later answer's wake is an
+      // answer's, not a cut turn's.
+      for (const planId of ledger.plansWithRunningPlannerRead()) {
+        if (restarted.has(planId) || running?.planId === planId || queue.includes(planId)) continue;
+        try {
+          ledger.endPlannerTurn(planId);
+        } catch (error) {
+          log('warn', 'a planner turn the stop cut off could not be ended', { plan_id: planId, error: String(error) });
         }
       }
     },

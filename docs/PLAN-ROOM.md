@@ -534,7 +534,9 @@ check: GC takes her writes only during the turn of the plan they name.
   that. One exception: a turn cut off while owner answers that carry a
   wake claim were unread starts again on boot, once (its read still says
   it runs; a turn that ends, well or not, says it does not), so a restart
-  loses no answer's wake. A turn cut off by supervision restarting her session (when it hangs)
+  loses no answer's wake. The boot ends the read of every other cut turn,
+  so a read says it runs only while a turn of hers is on, and an answer
+  given later wakes as an answer does. A turn cut off by supervision restarting her session (when it hangs)
   is a failed turn: it says "Margo stopped before she finished (…)", and what
   it owed stays owed. None of what she said in that turn is kept.
 - **What she is told about the cards.** Each turn lists what differs from

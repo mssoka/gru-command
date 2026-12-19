@@ -15178,6 +15178,13 @@ export class LedgerApi {
     return unread.some((question) => question.answeredAt !== null && claimed.has(`${question.key}\u0000${question.answeredAt}`));
   }
 
+  /** Planning plans whose newest planner turn still says it runs. Outside
+   * a turn of hers these are turns GC's stop cut off; the boot restarts or
+   * ends each, so that a running read means a turn is on. */
+  plansWithRunningPlannerRead(): readonly string[] {
+    return selectPlansWithRunningPlannerRead(this.db);
+  }
+
   /** Plans whose turns a boot or restart should seed, each once: pending
    * conflict answers (including ones written before wake claims existed,
    * so an upgrade does not lose them), unclaimed owner-answer wake claims,

@@ -1130,6 +1130,7 @@ describe('the planner\'s turns', () => {
       planAnswerWakeClaims: (id) => ledger.planAnswerWakeClaims(id),
       claimPlanAnswerWakes: (id) => ledger.claimPlanAnswerWakes(id),
       plannerTurnCutWithAnswers: (id) => ledger.plannerTurnCutWithAnswers(id),
+      plansWithRunningPlannerRead: () => ledger.plansWithRunningPlannerRead(),
       recordPlannerReply: (id, input) => {
         if (broken) throw new Error('database is locked');
         return ledger.recordPlannerReply(id, input);
@@ -1571,6 +1572,42 @@ describe('the planner wakes on owner answers', () => {
     expect(booted.session.prompts).toEqual([]);
   });
 
+  it('ends on boot the read of a turn a stop cut off that owed only a message, so a later answer still waits out its quiet window', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const f = fixture();
+    const id = f.start();
+    f.ledger.askPlanQuestions(id, [openCard('one'), openCard('two')]);
+    const gate = deferred<PromptTurnVerdict>();
+    f.session().script = () => gate.promise;
+    f.planner.say(id, { text: 'A long turn.' });
+    await tick();
+    expect(f.planner.turnOf(id).state).toBe('thinking');
+    f.planner.dispose(); // GC stops mid-turn
+    gate.resolve(OK);
+    await tick();
+    expect(f.ledger.plansWithRunningPlannerRead()).toEqual([id]);
+    const booted = bootPlanner(f);
+    booted.planner.wakePendingTurns();
+    await booted.planner.idle();
+    // Nothing restarts it (the message waits for the owner), and no turn of
+    // hers is said to run.
+    expect(booted.session.prompts).toEqual([]);
+    expect(f.ledger.plansWithRunningPlannerRead()).toEqual([]);
+    // An answer while a card still waits arms the quiet window as usual...
+    choose(f, id, 'one', 1);
+    await booted.planner.idle();
+    expect([booted.session.prompts.length, booted.planner.turnOf(id).answersWakeAt !== undefined]).toEqual([0, true]);
+    // ...and a restart inside it wakes as an answer does, not as a cut turn.
+    booted.planner.dispose();
+    const again = bootPlanner(f, new StubSession('margo-boot-2'));
+    again.planner.wakePendingTurns();
+    await again.planner.idle();
+    expect([again.session.prompts.length, again.planner.turnOf(id).answersWakeAt !== undefined]).toEqual([0, true]);
+    await vi.advanceTimersByTimeAsync(PLANNER_ANSWER_QUIET_MS);
+    await again.planner.idle();
+    expect(again.session.prompts).toHaveLength(1);
+  });
+
   it('clears the armed quiet window when a turn begins that reads the answers it waited for', async () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
     const f = fixture();
@@ -1717,6 +1754,7 @@ describe('the planner wakes on owner answers', () => {
       planAnswerWakeClaims: (id) => ledger.planAnswerWakeClaims(id),
       claimPlanAnswerWakes: (id) => ledger.claimPlanAnswerWakes(id),
       plannerTurnCutWithAnswers: (id) => ledger.plannerTurnCutWithAnswers(id),
+      plansWithRunningPlannerRead: () => ledger.plansWithRunningPlannerRead(),
       recordPlannerReply: () => { throw new Error('database is locked'); },
     }));
     const id = f.start();
