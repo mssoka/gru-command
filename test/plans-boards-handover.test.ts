@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { planHeistPartHashes } from '../src/plans/build-slice.js';
+import { buildPlannerPrompt } from '../src/plans/planner.js';
 import { ALL, entriesByHeist, handoffFixture, REPO, writeVersion, type HandoffFixture } from './helpers/plans-handoff-fixture.js';
 
 /** Decision boards after a hand-over (#745 review, 2026-12-19): a board's
@@ -331,5 +332,29 @@ describe('a board approval starts no Margo turn (owner ruling 2026-12-19)', () =
     const deck = await h.call('POST', `/api/plans/${drafting}/questions/shop-day/answer`, { answer: { kind: 'option', optionId: 'grid' }, note: null, cardRevision: 1 });
     expect(deck.status, JSON.stringify(deck.body)).toBe(200);
     expect(claimed('shop-day', drafting)).toBe(true);
+  });
+});
+
+describe('Ask for another take on a heist\'s board tells Margo who published it (#745 review)', () => {
+  it('names the publishing heist, and whether it still runs, on the owner\'s words about its board; Margo\'s own board reads as before', async () => {
+    const h = await handoffFixture();
+    const planId = h.agreedPlan();
+    expect((await h.approve(planId, ALL, { blueprintFile: false })).status).toBe(200);
+    const designer = await publishFromDesigner(h);
+    h.ledger.askPlanQuestions(planId, [{ ...BOARD_BODY, key: 'board-colour', kind: 'options', board: { releases: [] } }]);
+    h.ledger.addPlanOwnerMessage(planId, { text: 'Show me a darker list too.', questionKey: 'board-layout' });
+    h.ledger.addPlanOwnerMessage(planId, { text: 'And a warmer colour.', questionKey: 'board-colour' });
+    const prompt = (): string => {
+      const view = h.ledger.getPlanView(planId);
+      return buildPlannerPrompt({
+        plan: view.plan, ops: { baseUrl: 'http://127.0.0.1:7665', configPath: 'config.toml' },
+        owed: h.ledger.pendingPlanMessages(planId), recap: [], answered: [], questions: view.questions,
+      });
+    };
+    expect(h.ledger.getPlanView(planId).questions.find((question) => question.key === 'board-layout')).toMatchObject({ publishedBy: { heist: 'shared-list', jobId: designer, running: true } });
+    expect(prompt()).toContain('The owner says, about the card "board-layout", a decision board the heist "shared-list" published while it builds (GC has no way to pass your words to a running heist: you cannot make its stills again; reword the board with your own drawings, or tell the owner the heist made these options):');
+    expect(prompt()).toContain('The owner says, about the card "board-colour":');
+    h.db.handle.prepare("UPDATE jobs SET status = 'merged' WHERE id = ?").run(designer);
+    expect(prompt()).toContain('The owner says, about the card "board-layout", a decision board the heist "shared-list" published, whose work has ended (');
   });
 });

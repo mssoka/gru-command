@@ -75,7 +75,9 @@ the plan instead of describing it only in words:
   the same content is the same board; a reword while it waits bumps the card
   revision; once the owner has answered or a heist is terminal GC refuses.
 - The heists your board releases wait for the choice, even ones already
-  handed over: GC holds their queued work until the owner decides.
+  handed over: GC holds their queued work until the owner decides. An ask
+  for another take goes to Margo, told that your heist published the board;
+  it does not reach you while you run.
 - The owner compares the options, may add a note or ask for another take, and
   approves once: that records the choice and releases the named heists
   together (one that was handed over before the choice goes again carrying

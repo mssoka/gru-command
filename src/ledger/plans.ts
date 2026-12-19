@@ -684,6 +684,10 @@ export interface PlanViewQuestion extends PlanQuestion {
    * of date until the planner writes the Blueprint again. False for an
    * unanswered card, and while the Blueprint is absent or phase 1's. */
   readonly changedSinceBlueprint: boolean;
+  /** A decision board a heist published (#745 review): which heist, its
+   * job, and whether that job still runs. Absent for every other card,
+   * Margo's boards included. */
+  readonly publishedBy?: { readonly heist: string; readonly jobId: string; readonly running: boolean };
 }
 
 export interface PlanView {

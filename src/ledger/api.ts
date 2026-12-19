@@ -15042,10 +15042,15 @@ export class LedgerApi {
     return {
       plan,
       blueprint,
-      questions: selectQuestions(this.db, id).map((question) => ({
-        ...question,
-        changedSinceBlueprint: knew !== null && question.status === 'answered' && !conflictLeftAsIs(question.card, question.answer) && !sameKnownAnswer(knew.answers[question.key], question),
-      })),
+      questions: selectQuestions(this.db, id).map((question) => {
+        const by = isBoardCard(question.card) ? this.planBoardPublisherOf(id, question.key) : null;
+        const job = by?.kind === 'heist' ? this.getJob(by.jobId) : null;
+        return {
+          ...question,
+          changedSinceBlueprint: knew !== null && question.status === 'answered' && !conflictLeftAsIs(question.card, question.answer) && !sameKnownAnswer(knew.answers[question.key], question),
+          ...(by?.kind === 'heist' ? { publishedBy: { heist: by.heist, jobId: by.jobId, running: job !== null && !isJobTerminal(job.status) } } : {}),
+        };
+      }),
       ...(waitingConflicts.length === 0 ? {} : { waitingConflicts }),
       marks: selectMarks(this.db, id),
       notes: notes.notes,

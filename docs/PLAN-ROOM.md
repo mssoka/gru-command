@@ -2207,6 +2207,14 @@ board and the inline board in FOR YOU share `web/src/ui/plan-board.ts`:
   route into blob URLs, never embedded in the card, events or snapshot.
 - **Ask for another take** sends an owner message about the card
   (`POST /api/plans/:id/messages` with `questionKey`) and does not answer it.
+  It reaches Margo, never the heist: GC has no path that passes words to a
+  running minion (a job amendment changes its contract under owner approval
+  and is read when the job checks it, not a message). So for a board a
+  heist published, the plan view's card carries `publishedBy: {heist,
+  jobId, running}`, and Margo's turn names that heist on the owner's words,
+  says whether it still runs, and that she cannot make its stills again:
+  she rewords the board with her own drawings or tells the owner the heist
+  made those options.
   A note typed on the board is local until approval.
 - **Approve choice and build** posts `POST /api/plans/:id/build/approve` with
   the usual `{surface, revision, sha256, selected, blueprintFile, ...}` plus

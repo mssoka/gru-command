@@ -197,8 +197,9 @@ export interface PlannerPromptInput {
    * ended well gave her (every answered card before such a turn): answered
    * since, changed since, or answered while that turn ran. */
   readonly answered: readonly PlanQuestion[];
-  /** The questions by key, to name the card an owner message is about. */
-  readonly questions: readonly PlanQuestion[];
+  /** The questions by key, to name the card an owner message is about
+   * (and, for a board a heist published, that heist). */
+  readonly questions: readonly (PlanQuestion & Pick<PlanViewQuestion, 'publishedBy'>)[];
   /** What the owner marked or unmarked in the Blueprint since that same
    * read. Marks start no turn. */
   readonly marks?: readonly PlanMarkNews[];
@@ -488,6 +489,17 @@ function mediaHeaderLines(media: { readonly kind: 'picture' | 'clip'; readonly m
  * (the plan's name, its repository, the owner's messages, notes and answers)
  * is quoted line by line, so it can never read as part of what GC says here.
  */
+/** Who published a board the owner's words are about, when a heist did
+ * (#745 review): GC has no path that passes words to a running minion, so
+ * Margo is told whose stills they are and what she can do. */
+function publishedWords(by: PlanViewQuestion['publishedBy']): string {
+  if (by === undefined) return '';
+  const can = 'you cannot make its stills again; reword the board with your own drawings, or tell the owner the heist made these options';
+  return by.running
+    ? `, a decision board the heist "${by.heist}" published while it builds (GC has no way to pass your words to a running heist: ${can})`
+    : `, a decision board the heist "${by.heist}" published, whose work has ended (${can})`;
+}
+
 export function buildPlannerPrompt(input: PlannerPromptInput): string {
   const { plan, ops } = input;
   const url = `${ops.baseUrl}/api/plans/${plan.id}`;
@@ -589,7 +601,7 @@ export function buildPlannerPrompt(input: PlannerPromptInput): string {
   const mediaIssues = input.mediaIssues ?? {};
   for (const message of shown) {
     const card = message.questionKey === null ? undefined : input.questions.find((question) => question.key === message.questionKey);
-    const who = message.about !== null ? aboutLine(message.about, open) : card === undefined ? 'The owner says:' : `The owner says, about the card "${card.key}":`;
+    const who = message.about !== null ? aboutLine(message.about, open) : card === undefined ? 'The owner says:' : `The owner says, about the card "${card.key}"${publishedWords(card.publishedBy)}:`;
     if (message.body !== '') lines.push('', who, quoted(clipped(message.body, OWED_MESSAGE_CHARS)));
     else if (message.media !== undefined) lines.push('', who, 'The owner sent this with no words.');
     else lines.push('', who, quoted(clipped(message.body, OWED_MESSAGE_CHARS)));
