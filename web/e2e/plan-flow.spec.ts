@@ -1,4 +1,5 @@
 import { expect, test, type Page } from '@playwright/test';
+import { answerQuestions, forYouRow } from './for-you.js';
 
 /**
  * "How it works", the flow diagram (#693 phase 2), against the mock's plan
@@ -36,7 +37,7 @@ async function planWithFlow(page: Page): Promise<void> {
   await expect(page).toHaveURL(/\/plan\/plan-[0-9a-f]{12}$/u);
   await page.locator('#plan-input').fill('A household app that knows what is in the pantry.');
   await page.locator('#plan-send').click();
-  await expect(page.locator('#plan-waiting .plan-q')).toHaveCount(2);
+  await expect(forYouRow(page, 'questions')).toContainText('Margo has 2 questions');
   await expect(page.locator('#plan-turn')).toHaveText('ready');
   await blueprintPane(page);
   await expect(page.locator('#plan-flow')).toBeVisible();
@@ -155,7 +156,7 @@ test('Expand sits on the heading\'s line, under the picture on a phone, never on
 
 test('the deck\'s end screen leads to "How it works": the deck closes and the large view opens', async ({ page }) => {
   await planWithFlow(page);
-  await page.locator('#plan-deck-open').click();
+  await answerQuestions(page);
   const layer = page.locator('#plan-deck-layer');
   await page.emulateMedia({ reducedMotion: 'reduce' });
   await layer.getByRole('button', { name: 'Lock it in' }).click();

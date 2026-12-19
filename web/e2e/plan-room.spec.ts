@@ -1,5 +1,6 @@
 import { expect, test, type Page } from '@playwright/test';
 import { barFootprint } from './bar-footprint.js';
+import { answerQuestions, forYouAct, forYouRow } from './for-you.js';
 
 /**
  * The Plan room page (#693) against the mock's plan routes and scripted
@@ -41,7 +42,7 @@ async function planWithCards(page: Page, name: string): Promise<void> {
   await startPlan(page, name);
   await page.locator('#plan-input').fill('A household app that knows what is in the pantry.');
   await page.locator('#plan-send').click();
-  await expect(page.locator('#plan-waiting .plan-q')).toHaveCount(2);
+  await expect(forYouRow(page, 'questions')).toContainText('Margo has 2 questions');
   await expect(page.locator('#plan-turn')).toHaveText('ready');
 }
 
@@ -77,7 +78,8 @@ test('BUILD → PLAN: start a plan, her reply streams in, the Blueprint renders,
   await pair(page);
   // BUILD is the room shown; PLAN is a plain link to its own address.
   const rooms = page.getByRole('navigation', { name: 'Rooms' });
-  await expect(rooms.locator('[aria-current="page"]')).toHaveAccessibleName('BUILD');
+  // BUILD's tab carries what waits on the owner there, heard with its name.
+  await expect(rooms.locator('[aria-current="page"]')).toHaveAccessibleName(/^BUILD(\s*,\s*\d+ waits? on you)?$/u);
   await rooms.getByRole('link', { name: 'PLAN' }).click();
   await expect(page).toHaveURL(/\/plan$/u);
   await expect(rooms.locator('[aria-current="page"]')).toHaveAccessibleName('PLAN');
@@ -104,7 +106,7 @@ test('BUILD → PLAN: start a plan, her reply streams in, the Blueprint renders,
   // her cards arrive with a `plan` event while she is still thinking, and
   // that read does not end her turn on screen.
   await expect(page.locator('#plan-doc-title')).toHaveText('Blueprint · version 1');
-  await expect(page.locator('#plan-waiting .plan-q')).toHaveCount(2);
+  await expect(forYouRow(page, 'questions')).toContainText('Margo has 2 questions');
   await expect(page.locator('#plan-turn')).toHaveText('thinking');
   await expect(live).toBeVisible();
   await expect(live).toContainText('two questions in your deck.');
@@ -120,10 +122,14 @@ test('BUILD → PLAN: start a plan, her reply streams in, the Blueprint renders,
   await expect(page.locator('#plan-doc-title')).toHaveText('Blueprint · version 1');
   await expect(page.locator('#plan-sections [data-block="what"]')).toContainText('Pantry Pal is one shared pantry list');
   await expect(page.locator('#plan-doc-body li').first()).toHaveText('R1 Both people see the same list on their own phone.');
-  await expect(page.locator('#plan-waiting .plan-q')).toHaveCount(2);
-  await expect(page.locator('#plan-waiting .plan-q').first()).toContainText("Margo's pick: A shared account");
-  await expect(page.locator('#plan-waiting-count')).toHaveText('Waiting on you · 2');
-  await expect(page.locator('#plan-picker option:checked')).toHaveText('Pantry Pal · 2 for you');
+  // FOR YOU, above both panes (owner ruling 2026-12-19, option A): one row
+  // for her cards, its one button; the PLAN tab and the picker count it.
+  await expect(page.locator('#plan-fy-headline')).toHaveText('1 thing waits on you in Pantry Pal');
+  await expect(page.getByRole('region', { name: '1 thing waits on you in Pantry Pal' })).toBeVisible();
+  await expect(forYouAct(page, 'questions')).toHaveAccessibleName('Answer the questions');
+  await expect(page.locator('#plan-waiting-count, #plan-deck-open')).toHaveCount(0);
+  await expect(rooms.getByRole('link', { name: /^PLAN\s*,\s*1 waits on you$/u })).toBeVisible();
+  await expect(page.locator('#plan-picker option:checked')).toHaveText('Pantry Pal · 1 for you');
 
   // The plan's own address reloads to the same plan, conversation and all.
   const address = page.url();
@@ -220,20 +226,20 @@ test('on a phone the room shows Margo or the Blueprint by a switch, with no side
   expect(talk.rooms.top).toBeGreaterThanOrEqual(talk.brand.bottom);
   expect(talk.picker.top).toBeGreaterThanOrEqual(talk.rooms.bottom);
 
-  // The Blueprint: a slim coral "Waiting on you · 2" line with Answer the
-  // deck, six coins with where the reader is under them, and one big Next.
+  // FOR YOU over both views, its short line and one button on screen
+  // (owner ruling 2026-12-19, option A: a phone is a glance).
+  await expect(forYouRow(page, 'questions')).toBeInViewport();
+  await expect(forYouAct(page, 'questions')).toHaveText('Answer');
+  // The Blueprint: six coins with where the reader is under them, and one big Next.
   await show.getByRole('button', { name: 'Blueprint' }).click();
   await expect(page.locator('#plan-talk')).toBeHidden();
   await expect(page.locator('#plan-doc')).toBeVisible();
-  await expect(page.locator('#plan-waiting-count')).toHaveText('Waiting on you · 2');
-  // It opens at its top: the Waiting line under the bar, not behind it.
+  // It opens at its top: FOR YOU under the bar, not behind it.
   expect(await page.evaluate(() => window.scrollY)).toBe(0);
-  await expect(page.locator('#plan-deck-open')).toBeInViewport();
+  await expect(forYouAct(page, 'questions')).toBeInViewport();
   await expect(page.locator('#plan-stage')).toBeHidden();
-  // Version 1 opens at the stop that waits on the owner (owner ruling
-  // 2026-12-19: a tab with a dot first); Back leads to The idea.
-  await expect(page.locator('.plan-road__where')).toHaveText('2 of 6 · How it works');
-  await page.locator('#plan-chapter-back').click();
+  // Version 1 opens on The idea: a waiting card picks no chapter (owner
+  // ruling 2026-12-19, option A).
   await expect(page.locator('.plan-road__where')).toHaveText('1 of 6 · The idea');
   await expect(page.locator('.plan-road__name').first()).toBeHidden();
   await expect(page.locator('#plan-chapter-next')).toHaveText('Next: How it works ›');
@@ -383,12 +389,13 @@ test('at 200% zoom (720 by 450): the Blueprint opens at its top with the chapter
   await page.locator('#plan-show-doc').click();
   await page.locator('#plan-tab-requirements').click();
   await settled(page);
-  // It opens at its top: the Waiting line under the bar (it sat behind it,
-  // the page opened 135px down), and the chapter has half the window, not a line.
+  // It opens at its top: FOR YOU under the bar (the old Waiting line sat
+  // behind it, the page opened 135px down), and the chapter has half the
+  // window, not a line.
   const open = await page.evaluate(() => ({
     scrollY: window.scrollY,
     barBottom: document.getElementById('command-bar')!.getBoundingClientRect().bottom,
-    waiting: document.getElementById('plan-waiting-count')!.getBoundingClientRect().top,
+    waiting: document.getElementById('plan-for-you')!.getBoundingClientRect().top,
     panel: document.getElementById('plan-chapter-panel')!.clientHeight,
   }));
   expect(open.scrollY).toBe(0);
@@ -583,7 +590,7 @@ test('the PLAN and BUILD tabs are in the same place at the same size on BUILD an
   // PLAN with a plan and two cards (the picker in its widest reading), and
   // BUILD paired with its health pill drawn, side by side in one browser.
   await planWithCards(page, 'Pantry Pal');
-  await expect(page.locator('#plan-picker option:checked')).toHaveText('Pantry Pal · 2 for you');
+  await expect(page.locator('#plan-picker option:checked')).toHaveText('Pantry Pal · 1 for you');
   const build = await page.context().newPage();
   await build.goto('/');
   await expect(build.locator('#command-health')).toBeVisible();
@@ -748,7 +755,7 @@ test('the question deck: ask about a card, park it, change one, lock in her pick
   // Motion off where only the outcome matters; on again for the stamp.
   await page.emulateMedia({ reducedMotion: 'reduce' });
   await planWithCards(page, 'Pantry Pal');
-  await page.locator('#plan-deck-open').click();
+  await answerQuestions(page);
   const layer = page.locator('#plan-deck-layer');
   const question = layer.locator('.plan-deck__question');
   await expect(layer).toBeVisible();
@@ -783,7 +790,6 @@ test('the question deck: ask about a card, park it, change one, lock in her pick
   // Park it: the next card comes up, and the parked one comes round again at the end.
   await layer.getByRole('button', { name: 'Park it' }).click();
   await expect(question).toHaveText('How do you two sign in?');
-  await expect(page.locator('#plan-waiting .plan-q').last()).toContainText('Where does the list live?');
 
   // 2 is "Change it": the "What instead?" field takes the focus, empty, and
   // holds exactly what is typed. Enter locks it in.
@@ -822,8 +828,10 @@ test('the question deck: ask about a card, park it, change one, lock in her pick
   // Done: the deck goes, and the Decisions chapter holds both answers.
   await end.getByRole('button', { name: 'Done' }).click();
   await expect(layer).toBeHidden();
-  await expect(page.locator('#plan-waiting-count')).toHaveText('Nothing waits on you');
-  await expect(page.locator('#plan-deck-open')).toBeHidden();
+  // FOR YOU: the questions row is answered (yellow, Margo on it, until she
+  // has read them), and nothing else waits.
+  await expect(forYouRow(page, 'questions')).toHaveCount(0);
+  await expect(page.locator('#plan-fy-headline')).toHaveText(/^Nothing (else )?waits on you in Pantry Pal$/u);
   await page.locator('#plan-tab-decisions').click();
   await expect(page.locator('#plan-sections [data-block="decisions"] .plan-bp__dec-body')).toHaveText([
     /Where does the list live\?A shared account/u,
@@ -835,7 +843,7 @@ test('one card of two answered on a live page: Margo reads the answers when the 
   await page.setViewportSize({ width: 1440, height: 900 });
   await page.emulateMedia({ reducedMotion: 'reduce' });
   await planWithCards(page, 'Pantry Pal');
-  await page.locator('#plan-deck-open').click();
+  await answerQuestions(page);
   const layer = page.locator('#plan-deck-layer');
   await expect(layer.locator('.plan-deck__question')).toHaveText('Where does the list live?');
   await layer.getByRole('button', { name: 'Lock it in' }).click();
@@ -880,7 +888,7 @@ test('dark theme: no deck control fades or dims its yellow while a card is sent,
   await planWithCards(page, 'Pantry Pal');
   await page.locator('#theme-toggle').click();
   await expect(page.locator('html')).toHaveClass(/\bdark\b/u);
-  await page.locator('#plan-deck-open').click();
+  await answerQuestions(page);
   const layer = page.locator('#plan-deck-layer');
   await expect(layer.locator('.plan-deck__question')).toHaveText('Where does the list live?');
   // The page behind is covered, not veiled: its yellows never show through.

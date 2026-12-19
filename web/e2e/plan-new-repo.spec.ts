@@ -1,4 +1,5 @@
 import { expect, test, type Page, type TestInfo } from '@playwright/test';
+import { answerQuestions } from './for-you.js';
 
 /**
  * A plan without a repository (#693 phase 3) against the mock's
@@ -58,7 +59,7 @@ async function agreedPlan(page: Page, game: TestInfo | null = null, formShot = '
   await say(page, 'A household app that knows what is in the pantry.', 1);
   await say(page, 'Go on: slice it into pieces.', 2);
   if (await page.locator('#plan-show-doc').isVisible()) await page.locator('#plan-show-doc').click();
-  await page.locator('#plan-deck-open').click();
+  await answerQuestions(page);
   const layer = page.locator('#plan-deck-layer');
   await layer.getByRole('button', { name: 'Lock it in' }).click();
   await expect(layer.locator('.plan-deck__head .lbl').first()).toHaveText('Question 2 of 2');

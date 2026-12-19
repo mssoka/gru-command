@@ -1,4 +1,5 @@
 import { expect, test, type Page } from '@playwright/test';
+import { answerQuestions, forYouAct, forYouRow } from './for-you.js';
 
 /**
  * The waves view (#693 phase 3) against the mock's plan routes and
@@ -43,7 +44,7 @@ async function agreedPlan(page: Page): Promise<string> {
   await say(page, 'A household app that knows what is in the pantry.', 1);
   await say(page, 'Go on: slice it into pieces.', 2);
   if (await page.locator('#plan-show-doc').isVisible()) await page.locator('#plan-show-doc').click();
-  await page.locator('#plan-deck-open').click();
+  await answerQuestions(page);
   const layer = page.locator('#plan-deck-layer');
   await layer.getByRole('button', { name: 'Lock it in' }).click();
   await expect(layer.locator('.plan-deck__head .lbl').first()).toHaveText('Question 2 of 2');
@@ -410,13 +411,11 @@ test('on a phone the waves are one column read top to bottom, nothing scrolls si
   };
   // Nothing to wait for: no empty line under Approve.
   await expect(build.locator('.plan-waves__why-wait')).toBeHidden();
-  // Waiting on you's own control is a thumb's target too: its row is in the
-  // list under the "Waiting on you" chip (look C).
-  await page.locator('#plan-waiting-count').click();
-  const waiting = page.locator('#plan-waiting .plan-q--build');
-  expect((await waiting.locator('.plan-q__go').boundingBox())!.height).toBeGreaterThanOrEqual(44);
-  await page.keyboard.press('Escape');
-  await expect(page.locator('#plan-wait-pop')).toBeHidden();
+  // FOR YOU's build plan row is a thumb's target too, its short word on a
+  // phone (owner ruling 2026-12-19, option A).
+  const open = forYouAct(page, 'build');
+  await expect(open).toHaveText('Open');
+  expect((await open.boundingBox())!.height).toBeGreaterThanOrEqual(44);
   for (const selector of ['#plan-build .plan-waves__tick', '#plan-build .plan-waves__copy-tick', '#plan-build .plan-waves__go', '#plan-build .plan-waves__card']) {
     expect((await heights(selector)).every((height) => height >= 44), selector).toBe(true);
   }
@@ -434,9 +433,9 @@ test('on a phone the waves are one column read top to bottom, nothing scrolls si
   await build.locator('.plan-waves__go').click();
   await expect(build.locator('.plan-waves__approved')).toHaveText(APPROVED_ALL);
   await expect(card(page, 'shared-list').locator('.plan-waves__row')).toHaveText(QUEUED);
-  // Waiting on you after the approval: a stopped heist's Look at it and a
-  // ready heist's link are each 44px tall; ready is green as on its card,
-  // coral only for what stopped.
+  // After the approval: FOR YOU's row is yellow while GC hands the heists
+  // over. A stopped heist dots Build plan in coral; a ready one is FOR
+  // YOU's green merge row, its link 44px tall.
   const colour = (name: string): Promise<string> => page.evaluate((variable) => {
     const probe = document.createElement('span');
     probe.style.background = `var(${variable})`;
@@ -445,17 +444,18 @@ test('on a phone the waves are one column read top to bottom, nothing scrolls si
     probe.remove();
     return value;
   }, name);
+  await expect(forYouRow(page, 'answered')).toContainText('GC is on it');
   await control(page, '/__plan-build-state?key=shared-list&state=failed');
-  const stopped = page.locator('#plan-waiting .plan-q--build[data-build="shared-list"]');
-  await expect(stopped).toHaveClass(/plan-q--stopped/u);
-  await page.locator('#plan-waiting-count').click();
-  expect((await stopped.locator('.plan-q__go').boundingBox())!.height).toBeGreaterThanOrEqual(44);
-  expect(await stopped.evaluate((node) => getComputedStyle(node).borderLeftColor)).toBe(await colour('--band-needs-you'));
+  const dot = page.locator('#plan-tab-build .plan-road__dot');
+  await expect(dot).toBeVisible();
+  await expect(dot).toHaveAttribute('data-tone', 'wait');
   await control(page, '/__plan-build-state?key=shared-list&state=ready-to-merge');
-  const ready = page.locator('#plan-waiting .plan-q--build[data-build="shared-list"]');
-  await expect(ready).toHaveClass(/plan-q--ready/u);
-  expect((await ready.locator('a.plan-q__go').boundingBox())!.height).toBeGreaterThanOrEqual(44);
+  const ready = forYouRow(page, 'pr');
+  await expect(ready).toContainText('Shared list is ready to merge');
+  await expect(forYouAct(page, 'pr')).toHaveText('PR ↗');
+  expect((await forYouAct(page, 'pr').boundingBox())!.height).toBeGreaterThanOrEqual(44);
   expect(await ready.evaluate((node) => getComputedStyle(node).borderLeftColor)).toBe(await colour('--done'));
+  await expect(dot).toBeHidden();
 });
 
 

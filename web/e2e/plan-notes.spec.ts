@@ -5,8 +5,8 @@ import { expect, test, type Page, type TestInfo } from '@playwright/test';
  * The owner's notes on the Blueprint (#693 phase 4) against the mock's plan
  * routes and scripted planner (web/mock/plans.ts): a note on a whole part
  * by keyboard, one on words selected with the mouse (the bar above them,
- * beside them in their column, over no control), Waiting on you's "2 notes
- * to send" leading to the tray, the tray sent to
+ * beside them in their column, over no control), the Blueprint's first
+ * row's "2 notes to send" leading to the tray, the tray sent to
  * Margo as one message, her turn closing each note honestly (done only
  * where she changed the part, replied otherwise), a reopen, and the tray
  * through a reload; a note being written kept as a draft and moved to her
@@ -15,7 +15,7 @@ import { expect, test, type Page, type TestInfo } from '@playwright/test';
  * offer Add a note from a bar at the bottom of the screen, clear of the
  * system's own selection menu, or at the top when the words or a control
  * are under it; nothing scrolls sideways, every note control is 44px tall,
- * and the note waits where Waiting on you stands.
+ * and the note waits in the Blueprint's first row.
  */
 
 const MOCK_TOKEN = process.env.GRU_MOCK_TOKEN ?? 'dev-token';
@@ -196,10 +196,10 @@ test('notes by keyboard and by selected words go to the tray with no turn, go to
   expect(await words).toEqual({ text: 'Doubles are fine for milk.', on: { part: 'section', key: 'what', quote: 'double', occurrence: 1, revision: 1 } });
   await expect(sections.locator('mark[data-note="N2"]')).toHaveText('double');
   await expect(tray.locator('.plan-notes__count')).toHaveText('2 notes to send');
-  // Waiting on you says so, in the list its chip opens, and leads to the first of them.
+  // The Blueprint's first row says so, and leads to the first of them.
   const waiting = page.locator('#plan-notes-waiting');
-  await expect(waiting).toHaveText('2 notes to sendIn Your notes, under each chapter');
-  await page.locator('#plan-waiting-count').click();
+  await expect(waiting).toHaveText('2 notes to send');
+  await expect(waiting).toHaveAttribute('title', 'In Your notes, under each chapter');
   await waiting.click();
   await expect(tray.locator('[data-note="N1"]')).toBeFocused();
   // Adding notes starts no turn.
@@ -417,11 +417,10 @@ test.describe('on a touch phone', () => {
       expect(heights.length, selector).toBeGreaterThan(0);
       expect(heights.filter((height) => height < 44), selector).toEqual([]);
     }
-    // Where Waiting on you stands on a phone (its line's chip opens the
-    // list), the note waits too, and leads to the tray.
+    // On a phone the Blueprint's first row holds the note that waits, a
+    // thumb's target, and leads to the tray.
     const waiting = page.locator('#plan-notes-waiting');
-    await expect(waiting).toHaveText('1 note to sendIn Your notes, under each chapter');
-    await page.locator('#plan-waiting-count').tap();
+    await expect(waiting).toHaveText('1 note to send');
     expect((await waiting.boundingBox())!.height).toBeGreaterThanOrEqual(44);
     await waiting.tap();
     await expect(sections.locator('.plan-notes [data-note="N1"]')).toBeFocused();
