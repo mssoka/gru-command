@@ -44,7 +44,7 @@ import { mountPlanBoard, type PlanBoardHandle } from './plan-board.js';
 import { PlanPictureShelf } from './plan-pictures.js';
 import { mountPlanStageStrip, type PlanStageStrip } from './plan-stage-strip.js';
 import { ChatTimeline } from './chat-timeline.js';
-import { wireComposerBehavior, type ComposerBehavior } from './chat-composer-behavior.js';
+import { coarsePointerQuery, wireComposerBehavior, type ComposerBehavior } from './chat-composer-behavior.js';
 
 /** How the page puts the question deck up: `mountPlanDeck` from
  * ./plan-deck.ts, or a test double. The page owns the handlers; the deck
@@ -539,7 +539,7 @@ export class PlanRoomView {
       event.preventDefault();
       void this.send();
     });
-    this.composer = wireComposerBehavior({ form: this.composeForm, input: this.composeInput });
+    this.composer = wireComposerBehavior({ form: this.composeForm, input: this.composeInput, coarse: coarsePointerQuery() });
     // A picture or clip can be dropped anywhere on the composer. The
     // browser's own file handler never gets the drop, even on an archived plan.
     this.composeForm.addEventListener('dragover', (event) => {

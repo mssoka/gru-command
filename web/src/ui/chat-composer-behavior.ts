@@ -8,31 +8,39 @@
 
 export const COARSE_POINTER_QUERY = '(pointer: coarse)';
 
+export class ComposerBehaviorError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'ComposerBehaviorError';
+  }
+}
+
 export interface ComposerBehaviorOptions {
   readonly form: HTMLFormElement;
   readonly input: HTMLTextAreaElement;
-  /** The live coarse-pointer query; ChatView keeps the one it already has. */
-  readonly coarse?: Pick<MediaQueryList, 'matches' | 'addEventListener'>;
+  /** The live coarse-pointer query; required, so a browser without
+   * matchMedia fails loud instead of silently acting like a fine pointer. */
+  readonly coarse: Pick<MediaQueryList, 'matches' | 'addEventListener'>;
 }
 
 export interface ComposerBehavior {
   readonly autosize: () => void;
 }
 
-function coarseQuery(): Pick<MediaQueryList, 'matches' | 'addEventListener'> {
-  if (typeof window.matchMedia === 'function') {
-    try {
-      return window.matchMedia(COARSE_POINTER_QUERY);
-    } catch {
-      // Fall through to a fine-pointer query.
-    }
+/** The caller's own coarse-pointer query, from window.matchMedia; throws a
+ * named error when the browser has no matchMedia. */
+export function coarsePointerQuery(): Pick<MediaQueryList, 'matches' | 'addEventListener'> {
+  if (typeof window.matchMedia !== 'function') {
+    throw new ComposerBehaviorError(`wireComposerBehavior needs window.matchMedia to read ${COARSE_POINTER_QUERY}`);
   }
-  return { matches: false, addEventListener: () => {} };
+  return window.matchMedia(COARSE_POINTER_QUERY);
 }
 
 export function wireComposerBehavior(options: ComposerBehaviorOptions): ComposerBehavior {
-  const { form, input } = options;
-  const coarse = options.coarse ?? coarseQuery();
+  const { form, input, coarse } = options;
+  if (coarse === undefined || coarse === null || typeof coarse.matches !== 'boolean') {
+    throw new ComposerBehaviorError(`wireComposerBehavior needs the coarse-pointer query from window.matchMedia("${COARSE_POINTER_QUERY}")`);
+  }
   // True while an Enter press that was intercepted (sent) is still held
   // down: its auto-repeats must keep suppressing the native default even
   // when modifiers change mid-hold.

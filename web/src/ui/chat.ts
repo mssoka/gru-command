@@ -209,11 +209,6 @@ export class ChatView {
   private pendingResetView: PendingResetView | null = null;
   private controlsConnected = false;
   private requestControl: ((action: ControlAction) => boolean) | null = null;
-  /** True while an Enter press that was intercepted (sent) is still held
-   * down: its auto-repeats must keep suppressing the native default even
-   * when modifiers change mid-hold (an Enter hold followed by Shift). A
-   * hold that started as Shift+Enter keeps its native newline repeats. */
-
   constructor(
     private readonly onSend: (
       text: string,

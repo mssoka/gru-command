@@ -30,6 +30,7 @@ import { PANTRY_AGREED, exampleDocument } from '../../mock/plan-examples.js';
 import { PLANNER_NAME } from '../lib/plan-deck.js';
 import { BLUEPRINT_EMPTY_TEXT, BLUEPRINT_SHOWN_EVENT, type BlueprintView, type PlanBlueprintParts } from './plan-blueprint.js';
 import { mountPlanDeck, type PlanDeckOptions } from './plan-deck.js';
+import { ComposerBehaviorError, coarsePointerQuery, wireComposerBehavior } from './chat-composer-behavior.js';
 import {
   LAST_PLAN_KEY,
   PlanRoomView,
@@ -690,6 +691,20 @@ describe('the Plan room page', () => {
     await touch.settle();
     expect(touchEnter.defaultPrevented).toBe(false);
     expect(touch.client.say).not.toHaveBeenCalled();
+  });
+
+  it('fails loud rather than guessing a fine pointer when the coarse query is missing', () => {
+    const form = document.createElement('form');
+    const input = document.createElement('textarea');
+    expect(() => wireComposerBehavior({ form, input } as unknown as Parameters<typeof wireComposerBehavior>[0])).toThrow(ComposerBehaviorError);
+    const original = window.matchMedia;
+    Object.defineProperty(window, 'matchMedia', { configurable: true, value: undefined });
+    try {
+      expect(() => wireComposerBehavior({ form, input, coarse: undefined as never })).toThrow(ComposerBehaviorError);
+      expect(() => coarsePointerQuery()).toThrow(ComposerBehaviorError);
+    } finally {
+      Object.defineProperty(window, 'matchMedia', { configurable: true, value: original });
+    }
   });
 
   it('grows the composer with its content and collapses it when empty, as Gru\'s does', async () => {
