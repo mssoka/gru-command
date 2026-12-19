@@ -3039,6 +3039,12 @@ describe('the build in the Plan room', () => {
     ]);
     expect(archiveWords('Pantry Pal', { cardsWaiting: 0, building: 0, conflictHeld: 0, buildUnknown: false }).points).toEqual([]);
     expect(archiveEffects({ ...view, questions: [] }, null, 'GC did not answer. Check the connection and try again.').buildUnknown).toBe(true);
+    // The build view read before, kept when its last read failed: its heists
+    // may have moved since, so none is counted; the confirm says only that
+    // GC can't tell (review 2026-12-19, planui #5).
+    const stale = archiveEffects({ ...view, questions: [] }, one, 'GC did not answer. Check the connection and try again.');
+    expect(stale).toEqual({ cardsWaiting: 0, building: 0, conflictHeld: 0, buildUnknown: true });
+    expect(archiveWords('Pantry Pal', stale).points).toEqual(['GC can\'t tell how its build stands right now: heists being built keep going, and any held on a plan conflict are binned.']);
     const unreadable = buildRead();
     const unknown = archiveEffects(view, { ...unreadable, status: { ...unreadable.status!, summary: { ...unreadable.status!.summary, unreadable: true } } }, null);
     expect(unknown).toEqual({ cardsWaiting: 1, building: 0, conflictHeld: 0, buildUnknown: true });

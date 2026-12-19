@@ -164,7 +164,9 @@ Blueprint (one text) and What changed? are not paged.
   over, not merged, stopped or held) and the heists held on a plan
   conflict ("1 heist held on a plan conflict is binned: its minion stops,
   and it is not merged.", counted by the build status's `conflictHeld`),
-  or that GC can't tell how its build stands when that read failed.
+  or, when the build status is unreadable or the page's last read of the
+  build view failed, only that GC can't tell how its build stands (the
+  heists the page read before may have moved, so none is counted).
   **Archive it** calls `POST /api/plans/:id/archive`; **Keep it open**,
   Escape, ✕ and the scrim change nothing. Archived, the page shows the
   plan as it shows any archived plan (the notice, the quiet "archived"

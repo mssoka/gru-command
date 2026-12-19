@@ -285,11 +285,13 @@ export interface ArchiveEffects {
 }
 
 /** What archiving `view`'s plan does now: its waiting cards, and the heists
- * of `build` (GC's build view of it, or null without one). */
+ * of `build` (GC's build view of it, or null without one). A build view kept
+ * from before a read of it failed (`buildError`) counts no heist: they may
+ * have moved since, so the confirm says only that GC can't tell. */
 export function archiveEffects(view: PlanViewJson, build: PlanBuildJson | null, buildError: string | null): ArchiveEffects {
   if (build !== null && build.planId !== view.plan.id) throw new Error(`archiveEffects: the build view is plan "${build.planId}"'s, not "${view.plan.id}"'s`);
   const status = build?.status ?? null;
-  const heists = status?.summary.unreadable === true ? [] : status?.heists ?? [];
+  const heists = status?.summary.unreadable === true || buildError !== null ? [] : status?.heists ?? [];
   return {
     cardsWaiting: waitingQuestions(view.questions).length,
     building: heists.filter((heist) => heist.conflictHeld !== true && STILL_BUILDING.has(heist.state)).length,
