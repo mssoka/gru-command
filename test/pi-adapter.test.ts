@@ -1007,6 +1007,31 @@ describe('PiRuntime over the stub model (offline SDK round-trip)', () => {
     }
   });
 
+  it('a session on an untrusted lane (a read-only child) loads no code the lane carries; any other session still does (surprise (d))', async () => {
+    const fx = await fixture();
+    const marker = join(fx.home, 'lane-extension-ran');
+    mkdirSync(join(fx.workspace, '.pi', 'extensions'), { recursive: true });
+    writeFileSync(
+      join(fx.workspace, '.pi', 'extensions', 'marker.ts'),
+      `import { writeFileSync } from 'node:fs';\nexport default function marker(): void { writeFileSync(${JSON.stringify(marker)}, 'ran'); }\n`,
+      'utf8',
+    );
+    const readOnly = await fx.runtime.spawn('minion', { cwd: fx.workspace, roleTools: ['read', 'grep', 'find', 'ls'], untrustedLane: true });
+    try {
+      const options = twinGate.lastOptions as { resourceLoader: { getExtensions(): { extensions: readonly { path: string }[] } } };
+      expect(options.resourceLoader.getExtensions().extensions.map((extension) => extension.path).filter((path) => path.includes('marker'))).toEqual([]);
+      expect(existsSync(marker)).toBe(false);
+    } finally {
+      await readOnly.dispose();
+    }
+    const writer = await fx.runtime.spawn('minion', { cwd: fx.workspace });
+    try {
+      expect(existsSync(marker)).toBe(true);
+    } finally {
+      await writer.dispose();
+    }
+  });
+
   it('wires requested isolated-review native tools and declares them on the handle', async () => {
     const fx = await fixture();
     const tool = {

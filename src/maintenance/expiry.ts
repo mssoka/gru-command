@@ -24,10 +24,8 @@ type Log = (level: LogLevel, msg: string, fields?: Record<string, unknown>) => v
  *   `reviews/fallback-gate/<job>-*` folders are deleted, automatically: the
  *   ledger keeps the verdicts and findings, the PR keeps the published
  *   review, and nothing reviews a terminal job again. Each round's
- *   `consolidated.json` stays because readers outlive the job: the decision
- *   backtest's same-blocker corpus (`gru-decisions extract-cases --surface
- *   same_blocker`, src/decisions/cases/same-blocker-extract.ts) and the
- *   digest's blocker reader (src/dispatch/silas-driver.ts) read it. Each
+ *   `consolidated.json` stays because readers outlive the job: the
+ *   digest's blocker reader (src/dispatch/silas-driver.ts) reads it. Each
  *   pass records `reviews.expired { job_id, rounds, fallback_gates, bytes }`
  *   for each job it deleted something of. A file whose delete fails stays,
  *   and the next reconcile tries it again. Nothing of a job is deleted while
@@ -85,9 +83,9 @@ export const EXPIRY_EVENTS = {
   preservesDeleteIncomplete: 'preserves.delete-incomplete',
 } as const;
 
-/** The files of an expired round folder that are kept: long-lived readers
- * read them after the job ends (the decision backtest's same-blocker
- * corpus, the digest's blocker reader). Kept only as regular files. */
+/** The files of an expired round folder that are kept: a long-lived reader
+ * reads them after the job ends (the digest's blocker reader). Kept only as
+ * regular files. */
 export const REVIEW_KEPT_FILES: readonly string[] = ['consolidated.json'];
 
 /** A review round id as `reviewArtifactDirectory` accepts it for a folder name. */

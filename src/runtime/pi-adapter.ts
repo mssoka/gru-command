@@ -1045,9 +1045,16 @@ export class PiRuntime implements AgentRuntime {
         model: model ? `${model.provider}/${model.id}` : 'pi default resolution (no settings default named)',
         thinkingLevel: thinkingLevel ?? 'default',
       });
-      const isolatedSettings = reviewMode === undefined
-        ? undefined
-        : SettingsManager.inMemory({}, { projectTrusted: false });
+      // Surprise (d): an untrusted lane (a read-only child) gets the same
+      // trust switch an isolated review gets, and nothing more: the lane's
+      // project is not trusted, so no `.pi/` extension, package, skill,
+      // prompt or setting it carries loads; the owner's global settings
+      // and extensions still do.
+      const isolatedSettings = reviewMode !== undefined
+        ? SettingsManager.inMemory({}, { projectTrusted: false })
+        : options.untrustedLane === true
+          ? SettingsManager.create(cwd, this.agentDir, { projectTrusted: false })
+          : undefined;
       // Issue #283: the lane-bound GC-managed BMAD runtime rides beside the
       // project's own skills and wins a name collision. Review sessions
       // never carry it (they load no skills at all).

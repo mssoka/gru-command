@@ -25,7 +25,7 @@
  */
 
 import { createServer } from 'node:net';
-import { spawn, spawnSync } from 'node:child_process';
+import { spawn } from 'node:child_process';
 import { get as httpGet } from 'node:http';
 import { chmodSync, existsSync, mkdtempSync, mkdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -130,9 +130,6 @@ export async function startRealService({
   workspace: existingWorkspace,
   managedRepos = [],
   model = 'anthropic/claude-sonnet-4-5',
-  decisionsEnabled = false,
-  decisionSurfaceMode,
-  decisionKey,
   nodeImport,
   notifyWake,
   reviewEnabled = true,
@@ -184,10 +181,6 @@ export async function startRealService({
       // production uses (B1). Tests can select an unknown/text-only ref to
       // exercise the conservative decline through the real service.
       `default = "${model}"`,
-      ...(decisionsEnabled ? ['[decisions.jev]', 'enabled = true'] : []),
-      ...(decisionSurfaceMode !== undefined
-        ? ['[decisions.surfaces.event_triage]', `mode = ${JSON.stringify(decisionSurfaceMode)}`]
-        : []),
       // Wake-on-alert tests need the policy ON (the default in production,
       // explicit here so the hermetic config pins the behavior).
       ...(notifyWake !== undefined
@@ -203,17 +196,6 @@ export async function startRealService({
   // Owner-only like the wizard writes it: the file holds the pairing token,
   // and the service refuses [env] values in a file others can read.
   chmodSync(join(home, 'config.toml'), 0o600);
-
-  if (decisionKey !== undefined) {
-    const provisionEnv = { ...process.env, GRU_COMMAND_HOME: home };
-    delete provisionEnv.OPENROUTER_API_KEY;
-    const provisioned = spawnSync(
-      process.execPath,
-      [join(REPO_ROOT, 'dist', 'decisions', 'cli.js'), 'credentials', 'set', '--stdin'],
-      { cwd: REPO_ROOT, env: provisionEnv, input: `${decisionKey}\n`, encoding: 'utf8' },
-    );
-    if (provisioned.status !== 0) failLoud(`decision credential provisioning failed: ${provisioned.stderr}`);
-  }
 
   const childEnv = {
     ...process.env,

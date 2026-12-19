@@ -1640,9 +1640,7 @@ binned) for **14 days**, GC empties each of its round folders
 nothing: the ledger keeps the verdicts and findings, the PR keeps the
 published review, and nothing reviews a terminal job again. Each round's
 `consolidated.json` (small JSON, kept only as a regular file) stays because
-its readers outlive the job: the decision backtest's labelled-case corpus
-(`gru-decisions extract-cases --surface same_blocker --artifact-root
-<data_dir>/reviews`) and the digest's blocker reader. When a job ended is the
+its reader outlives the job: the digest's blocker reader. When a job ended is the
 time of its newest `job.status` to that status; a time GC cannot read is
 never old (one warn). Each pass records `reviews.expired { job_id, rounds,
 fallback_gates, bytes }` for each job it deleted something of. A file whose

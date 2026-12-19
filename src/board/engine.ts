@@ -7,7 +7,7 @@ import type { AgentHandle, AgentState } from '../runtime/types.js';
 import type { AgentEventEnvelope } from '../runtime/registry.js';
 import type { EventBus } from '../events/bus.js';
 import type { AgentSupervisionView } from '../supervision/supervisor.js';
-import type { DecisionRuntimeStatus } from '../decisions/runtime.js';
+import type { DecisionRuntimeStatus } from '../decisions/status.js';
 import type { DeployDriftView } from './deploy-drift.js';
 import type { RepoOverviewView } from '../repos/overview.js';
 import type { VerificationQueueView } from '../verify/scheduler.js';

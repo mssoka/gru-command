@@ -602,7 +602,7 @@ export class ClaudeCodeRuntime implements AgentRuntime {
       const mcpMode = this.config.runtimes.policies['claude-code']?.mcp ?? DEFAULT_CLAUDE_MCP_MODE;
       const shellRole = roleDef.tools.includes('bash');
       const ambientMcp: HandleParams['ambientMcp'] =
-        reviewMode !== undefined || mcpMode === 'none' || options.roleTools !== undefined ? { mode: 'none' }
+        reviewMode !== undefined || mcpMode === 'none' || options.roleTools !== undefined || options.untrustedLane === true ? { mode: 'none' }
           : mcpMode === 'user' ? { mode: 'user' } : shellRole ? { mode: 'project' } : { mode: 'none' };
       if (reviewMode === undefined && mcpMode === 'project' && options.roleTools === undefined && !shellRole) {
         this.log('info', 'mcp = "project": a role without a shell loads no project MCP servers', { role });
@@ -702,6 +702,7 @@ export class ClaudeCodeRuntime implements AgentRuntime {
             ? roleDef.systemPrompt
             : `${roleDef.systemPrompt}\n\n${managedSkillsPromptNote(managed, 'claude-code')}`),
           isolatedReview: reviewMode !== undefined,
+          ...(reviewMode === undefined && options.untrustedLane === true ? { untrustedLane: true } : {}),
           ...(managed !== undefined ? { managedPluginDir: managed.root } : {}),
           ...(reviewSettings?.file !== undefined ? { reviewSettingsFile: reviewSettings.file } : {}),
           ...(verificationSettings !== undefined ? {
@@ -906,6 +907,10 @@ interface HandleParams {
   readonly tools: readonly string[];
   readonly systemPrompt: string;
   readonly isolatedReview?: boolean;
+  /** Surprise (d): the session's lane is untrusted (a read-only child):
+   * only user settings load, so no project or local settings, hooks or
+   * plugins the lane carries; no slash commands or skills. */
+  readonly untrustedLane?: boolean;
   readonly reviewSettingsFile?: string;
   /** Private worker-verification native ask routing + explanation (issue #315). */
   readonly verificationSettingsFile?: string;
@@ -995,6 +1000,11 @@ export function claudeTurnArgs(params: HandleParams, resume: boolean): string[] 
     ];
     if (allowed.length > 0) args.push('--allowedTools', allowed.join(','));
     if (params.mcpConfigFile !== undefined) args.push('--mcp-config', params.mcpConfigFile);
+  }
+  if (params.untrustedLane === true && !params.isolatedReview) {
+    // The review isolation switches, but the owner's user settings (auth,
+    // env, their own hooks) still load: only what the lane carries stays out.
+    args.push('--setting-sources', 'user', '--disable-slash-commands', '--no-chrome');
   }
   if (!params.isolatedReview) {
     const mcp = params.ambientMcp ?? { mode: 'none' };

@@ -16,7 +16,6 @@ import type { GruAwareness } from './chat/awareness.js';
 import type { createBoardServer } from './board/server.js';
 import type { LedgerDb } from './ledger/db.js';
 import type { Supervisor } from './supervision/supervisor.js';
-import type { DecisionRuntime } from './decisions/runtime.js';
 import type { BobScheduler } from './dispatch/bob-scheduler.js';
 import type { DreamScheduler } from './lessons/dream.js';
 import type { SilasDriver } from './dispatch/silas-driver.js';
@@ -48,6 +47,9 @@ export interface ServiceShutdownState {
   chat?: ChatServer;
   /** The Plan room (#693): its open streams end and the planner's queue stops. */
   planRoom?: { dispose(): void };
+  /** #161 (6): the child-result waker; its queued wakes stop and a wake
+   * turn in flight is aborted before the runtime turns die. */
+  childResultWaker?: { dispose(): void };
   /** #704: lanes' open waits for their reviews and CI. They answer
    * `service_stopping` just before the runtime stops the sessions that made
    * them, and every later wait is answered so at once. */
@@ -56,7 +58,6 @@ export interface ServiceShutdownState {
   board?: Awaited<ReturnType<typeof createBoardServer>>;
   ledgerDb?: LedgerDb;
   supervisor?: Supervisor;
-  decisions?: DecisionRuntime;
   bob?: BobScheduler;
   dream?: DreamScheduler;
   /** Vector's raid planning (#351): its plan cadence and decision follow-through stop. */
@@ -642,6 +643,13 @@ export function startServiceShutdown(options: ServiceShutdownOptions): void {
           logger.error('plan room shutdown failed', { error: String(error) });
         }
       }
+      if (state.childResultWaker !== undefined) {
+        try {
+          state.childResultWaker.dispose();
+        } catch (error) {
+          logger.error('child result waker shutdown failed', { error: String(error) });
+        }
+      }
       // After chat: the awareness layer's deferred-wake timer must not
       // outlive the sink it would call (idempotent, never fatal).
       recordStage('awareness');
@@ -658,14 +666,6 @@ export function startServiceShutdown(options: ServiceShutdownOptions): void {
           await state.board.dispose();
         } catch (error) {
           logger.error('board server shutdown failed', { error: String(error) });
-        }
-      }
-      recordStage('decisions');
-      if (state.decisions !== undefined) {
-        try {
-          state.decisions.dispose();
-        } catch (error) {
-          logger.error('decision runtime dispose failed', { error: String(error) });
         }
       }
       recordStage('supervisor');

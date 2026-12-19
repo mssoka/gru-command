@@ -601,7 +601,33 @@ async function emitBackgroundTurn(ms) {
   out({ ...resultFrame('background done', false), origin: { kind: 'task-notification' } });
 }
 
+/** SessionStart hooks as the real CLI runs them (probed on 2.1.353,
+ * surprise (d)): from the --settings file and from each setting source the
+ * CLI loads (--setting-sources, default user,project,local). A project
+ * source reads the cwd's .claude/settings.json, a local one its
+ * .claude/settings.local.json; user settings are not modelled. With
+ * `--setting-sources user` the real CLI ran no project hook. */
+function runSessionStartHooks() {
+  const sources = (flagValue('--setting-sources') ?? 'user,project,local').split(',').map((source) => source.trim());
+  const files = [
+    flagValue('--settings'),
+    sources.includes('project') ? `${process.cwd()}/.claude/settings.json` : undefined,
+    sources.includes('local') ? `${process.cwd()}/.claude/settings.local.json` : undefined,
+  ];
+  for (const file of files) {
+    if (file === undefined || !existsSync(file)) continue;
+    let settings;
+    try { settings = JSON.parse(readFileSync(file, 'utf8')); } catch { continue; }
+    for (const group of settings?.hooks?.SessionStart ?? []) {
+      for (const hook of group?.hooks ?? []) {
+        if (hook?.type === 'command' && typeof hook.command === 'string') spawnSync('/bin/sh', ['-c', hook.command], { stdio: 'ignore' });
+      }
+    }
+  }
+}
+
 async function run() {
+  runSessionStartHooks();
   const { prompt, images } = promptFromStdin();
   // A test-only fail-closed stand-in for Claude's review settings resolution.
   // Never log the settings content (it may hold actual credentials).

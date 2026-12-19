@@ -266,6 +266,16 @@ export interface SpawnOptions {
    */
   readonly roleTools?: readonly string[];
   /**
+   * The session's lane is untrusted: no code the lane carries loads (a
+   * read-only child worker, surprise (d)). On pi the lane's project is not
+   * trusted (no `.pi/` extensions, packages, skills, prompts or settings);
+   * on claude-code only user settings load (no project or local settings,
+   * so no project hooks or plugins), with no slash commands or skills and
+   * no project MCP servers. The owner's own global settings and extensions
+   * still load. Omitted = an ordinary session.
+   */
+  readonly untrustedLane?: true;
+  /**
    * Fresh ambient-free lens child. The adapter replaces the role prompt and
    * tools, disables project/global resources, and forbids resume.
    */

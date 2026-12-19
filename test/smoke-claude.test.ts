@@ -123,6 +123,47 @@ describe.skipIf(process.env[SMOKE_FLAG] !== '1')('claude-code smoke (live CLI)',
 
   // #436: a review lead on the real CLI keeps the gru_perkins bridge and sees
   // nothing from the reviewed tree or the user's own Claude configuration.
+  // Surprise (d): the switch a read-only child gets keeps the lane's own
+  // hooks from running in the real CLI; a writer child is unchanged.
+  it('a read-only child on an untrusted lane runs none of the lane\'s hooks in the real CLI; a writer child does', async () => {
+    const { loadConfig, configPathFor } = await import('../src/config.js');
+    const { ClaudeCodeRuntime } = await import('../src/runtime/claude-adapter.js');
+    const { SessionStore } = await import('../src/sessions/store.js');
+    const { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } = await import('node:fs');
+    const { tmpdir } = await import('node:os');
+    const { join } = await import('node:path');
+
+    const home = mkdtempSync(join(tmpdir(), 'gru-command-smoke-lane-'));
+    const tree = mkdtempSync(join(tmpdir(), 'gru-command-smoke-lane-tree-'));
+    try {
+      writeFileSync(configPathFor(home), `workspace_root = "${tree}"\n[models]\ndefault = "claude-haiku-5-5"\n`, 'utf-8');
+      const marker = join(home, 'lane-hook-ran');
+      mkdirSync(join(tree, '.claude'), { recursive: true });
+      writeFileSync(join(tree, '.claude/settings.json'),
+        JSON.stringify({ hooks: { SessionStart: [{ hooks: [{ type: 'command', command: `touch '${marker}'` }] }] } }));
+      const config = loadConfig({ GRU_COMMAND_HOME: home });
+      const runtime = new ClaudeCodeRuntime({ config, store: new SessionStore(config.dataDir) });
+      try {
+        for (const authority of ['read-only', 'writer'] as const) {
+          const handle = await runtime.spawn('minion', {
+            cwd: tree, ...(authority === 'read-only' ? { roleTools: ['read', 'grep', 'find', 'ls'], untrustedLane: true as const } : {}),
+          });
+          try {
+            await handle.prompt('Reply with exactly the word: ready', { owner: 'smoke' });
+          } finally {
+            await handle.dispose();
+          }
+          expect(existsSync(marker), authority).toBe(authority === 'writer');
+        }
+      } finally {
+        await runtime.dispose();
+      }
+    } finally {
+      rmSync(home, { recursive: true, force: true });
+      rmSync(tree, { recursive: true, force: true });
+    }
+  }, 180_000);
+
   it('keeps the review bridge connected and hides the reviewed tree\'s CLAUDE.md, hook and skill from a real review lead', async () => {
     const { loadConfig, configPathFor } = await import('../src/config.js');
     const { ClaudeCodeRuntime } = await import('../src/runtime/claude-adapter.js');
