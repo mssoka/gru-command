@@ -163,6 +163,10 @@ interface MockPlan {
   /** The same, as the read of her last turn that ended well (GC's
    * `planner_dealt`); null before one. */
   dealt: Record<string, string> | null;
+  /** Board choices an approval recorded, by card key, with their
+   * `answeredAt`: GC writes them with no wake claim, so they owe her no
+   * turn (owner ruling 2026-12-19). */
+  approvedBoardAnswers?: Record<string, string>;
   /** The same, as the current revision's writer knew them (GC's `knew`). */
   knew: Record<string, string>;
   readonly streams: Set<(event: PlanStreamEventJson) => void>;
@@ -321,7 +325,8 @@ function wakeIfDeckDone(entry: MockPlan): void {
  * not read, and conflict answers no version is drawn from. Each card once. */
 function owedAnswersOf(entry: MockPlan): readonly PlanQuestionJson[] {
   const unread = entry.questions.filter((question) => question.status === 'answered' && question.answeredBy === 'owner' && question.answer !== null
-    && !conflictLeftAsIs(question.card, question.answer) && entry.dealt?.[question.key] !== JSON.stringify({ answer: question.answer, note: question.note }));
+    && !conflictLeftAsIs(question.card, question.answer) && entry.dealt?.[question.key] !== JSON.stringify({ answer: question.answer, note: question.note })
+    && !(question.card.board !== undefined && entry.approvedBoardAnswers?.[question.key] === question.answeredAt));
   const listed = new Set(unread.map((question) => question.key));
   return [...unread, ...pendingConflicts(entry).filter((question) => !listed.has(question.key))];
 }
@@ -3158,6 +3163,7 @@ function approveBuild(entry: MockPlan, body: Record<string, unknown>): PlanBuild
         answeredBy: 'owner', answeredAt: now(), parkedAt: null,
       };
       entry.questions[decisionCheck.index] = next;
+      entry.approvedBoardAnswers = { ...(entry.approvedBoardAnswers ?? {}), [boardDecisionInput.key]: next.answeredAt! };
       boardHistoryPush(entry, boardDecisionInput.key, {
         kind: 'answered', at: next.answeredAt!, cardRevision: next.cardRevision, by: 'owner', optionId: boardDecisionInput.optionId,
         note: boardDecisionInput.note, says: describeCardAnswer(next.card, next.answer!), changed: previous.status === 'answered',
@@ -3740,6 +3746,10 @@ export function planControl(path: string, query: URLSearchParams = new URLSearch
         { id: 'list', label: 'A list', consequence: 'One item a row, running low on top: quickest to read in the shop.', tradeoffs: 'Slower to tap than cards.', pictures: [refs.list] },
         { id: 'grid', label: 'A grid', consequence: 'Cards two across with bigger pictures: easiest to spot at a glance.', tradeoffs: 'Fewer items fit on one screen.', pictures: [refs.grid] },
         { id: 'scan', label: 'Scan first', consequence: 'Opens the camera straight away: fastest to add something.', tradeoffs: 'Browsing what you have takes an extra tap.', pictures: [refs.scan] },
+        // `?options=4` adds a fourth option, the most a board compares.
+        ...(query.get('options') === '4'
+          ? [{ id: 'tiles', label: 'Big tiles', consequence: 'One big tile a row with its picture: easiest with wet hands.', tradeoffs: 'Only a few items show at once.', pictures: [refs.grid] }]
+          : []),
       ],
       recommendedOption: 'list',
       recommendation: 'A list: the shop is where you check it, and one row reads quickest.',
