@@ -340,6 +340,36 @@ describe('plan conflicts: the answer turn and the amendment', () => {
       .toBe('Held by you: the owner answered the conflict about R1: the change waits for your approval on the Plan page');
   });
 
+  it('marks the heist held for a plan conflict in the build status, the one archiving bins, and no other blocked heist', async () => {
+    const h = await handoffFixture();
+    const planId = h.agreedPlan();
+    expect((await h.approve(planId, ALL)).status).toBe(200);
+    const shared = start(h, 'shared-list');
+    const quick = start(h, 'quick-add');
+    h.ledger.reportPlanConflict({
+      jobId: shared.id, by: 'minion',
+      body: { ...REPORT, part: 'requirement-R1', says: 'Both people see the same list on their own phone.' },
+    });
+    expect(h.ledger.holdPlanConflictJob(shared.id)).not.toBeNull();
+    // Blocked for another reason: held, but archiving leaves it be.
+    h.ledger.setJobStatus(quick.id, 'blocked');
+    const reader = createBuildStatusReader({
+      ledger: h.ledger, bus: h.bus, repoPath: (name) => managedRepoPathByName(join(h.root, 'workspace'), [REPO], name),
+      workflow: () => h.intake.workflow(),
+    });
+    closes.push(() => reader.dispose());
+    const read = () => reader.status(h.ledger.getPlanView(planId).plan)!;
+    const before = read();
+    expect(before.heists.filter((heist) => heist.state === 'held').map((heist) => heist.key).sort()).toEqual(['quick-add', 'shared-list']);
+    expect(before.heists.filter((heist) => heist.conflictHeld === true).map((heist) => heist.key)).toEqual(['shared-list']);
+    expect(before.heists.find((heist) => heist.key === 'quick-add')).not.toHaveProperty('conflictHeld');
+    h.ledger.archivePlan(planId);
+    const after = read();
+    expect(after.heists.find((heist) => heist.key === 'shared-list')).toMatchObject({ state: 'failed', words: 'Failed: its job was binned' });
+    expect(after.heists.find((heist) => heist.key === 'quick-add')?.state).toBe('held');
+    expect(after.heists.some((heist) => heist.conflictHeld === true)).toBe(false);
+  });
+
   it('the owner\'s answer starts a Margo turn that writes version N+1, and FOR YOU names the version and the heist', async () => {
     const h = await handoffFixture();
     const planId = h.agreedPlan();

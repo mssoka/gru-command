@@ -130,6 +130,9 @@ export interface BuildStatusInput {
   /** For a plan GC created a repository for: the set-up heist's key and the
    * note its card shows about CI; null without one. */
   readonly setUp?: { readonly key: string; readonly ciNote: string | null } | null;
+  /** The job ids held for a plan conflict now (`planConflictHeld`): each
+   * heist on one says so (`conflictHeld`). Absent: none. */
+  readonly conflictHeld?: ReadonlySet<string>;
 }
 
 /** An entry's status before it is a heist's: the state and its facts. */
@@ -316,7 +319,9 @@ export function buildStatus(input: BuildStatusInput): BuildStatus | null {
   };
   const ours = planned.map((heist) => statusOf(heist.key)!);
   const dropped = [...records.keys()].filter((key) => !inPlan.has(key)).flatMap((key) => statusOf(key) ?? []);
-  const heists = [...ours, ...dropped];
+  // A heist whose job is held for a plan conflict says so: archiving the
+  // plan bins that job (the Plan page's Archive confirm counts them).
+  const heists = [...ours, ...dropped].map((heist) => (heist.jobId !== null && input.conflictHeld?.has(heist.jobId) === true ? { ...heist, conflictHeld: true as const } : heist));
   // Every pull request of the plan that waits for the owner, as FOR YOU
   // offers them: a dropped heist's and a change's too.
   const ready = [...memo.values()].filter((entry) => entry.state === 'ready-to-merge').length;

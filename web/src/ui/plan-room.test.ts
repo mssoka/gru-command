@@ -33,6 +33,9 @@ import { mountPlanDeck, type PlanDeckOptions } from './plan-deck.js';
 import {
   LAST_PLAN_KEY,
   PlanRoomView,
+  allMergedOffer,
+  archiveEffects,
+  archiveWords,
   planIdFromPath,
   planPath,
   waitingQuestions,
@@ -202,6 +205,13 @@ function harness(options: { path?: string | null; mountDeck?: PlanDeckMount; sto
       blueprintFile: { path: '.gru-command/plans/plan.md', current: false }, approvals: [], mergedBy: 'owner', notesWaiting: [],
     })),
     approveBuild: vi.fn(async (): Promise<PlanBuildApprovedJson> => { throw new PlanClientError('build_not_ready', 'nothing to approve', 409); }),
+    // Archives on the plan as the route does, so a read after it sees it.
+    archive: vi.fn(async (planId: string) => {
+      const view = views.get(planId)!;
+      const plan = { ...view.plan, status: 'archived' as const };
+      views.set(planId, { ...view, plan });
+      return plan;
+    }),
     // Both record on the plan as the routes do, so a read after them sees it.
     answer: vi.fn(async (planId: string, key: string, input: { answer: PlanAnswerJson; note?: string | null; cardRevision: number }) =>
       record(planId, key, (question) => ({ ...question, status: 'answered', answer: input.answer, note: input.note ?? null, answeredBy: 'owner', answeredAt: 't' }))),
@@ -2360,6 +2370,138 @@ describe('the build in the Plan room', () => {
     h.client.messages.mockResolvedValueOnce({ messages: [], turn: { state: 'thinking', partial: '' }, owed: 0, owedAnswers: 0 });
     await h.view.start();
     expect(drawn.at(-1)!.turn).toBe('thinking');
+  });
+
+  /** GC's build view with `held` heists held on a plan conflict. */
+  const withConflictHeld = (read: PlanBuildJson, held: readonly string[]): PlanBuildJson => ({
+    ...read,
+    status: { ...read.status!, heists: read.status!.heists.map((heist) => (held.includes(heist.key) ? { ...heist, state: 'held' as const, conflictHeld: true as const } : heist)) },
+  });
+  const dialog = (): HTMLElement | null => document.querySelector<HTMLElement>('.gru-modal__card');
+
+  it('Archive: a secondary button on a plan not archived, whose confirm says what archiving does now; only its confirm archives, and the page then shows the plan archived', async () => {
+    const native = vi.spyOn(window, 'confirm');
+    const h = harness();
+    withAgreed(h);
+    // Three cards wait; one heist is merged, three are being built, one is
+    // held on a plan conflict.
+    h.client.build.mockResolvedValue(withConflictHeld(buildRead({ 'shared-list': 'merged', 'barcode-scanning': 'working', 'live-updates': 'ready-to-merge' }), ['quick-add']));
+    await h.view.start();
+    const button = h.$<HTMLButtonElement>('#plan-archive-open');
+    expect(h.$('#plan-archive').hidden).toBe(false);
+    expect([button.textContent, button.className]).toEqual(['Archive plan', 'pp-btn pp-btn--secondary plan-archive__btn']);
+    // It stands under Where this stands, not as the page's main action.
+    expect(h.$('#plan-stage').contains(button)).toBe(true);
+    expect(h.$('#plan-archive-offer').hidden).toBe(true);
+
+    button.click();
+    const card = dialog()!;
+    expect(card.querySelector('.gru-modal__title')?.textContent).toBe('Archive Pantry Pal?');
+    expect(card.querySelector('.gru-modal__text')?.textContent).toBe(`This closes Pantry Pal for good: it takes no more changes, ${PLANNER_NAME} stops working on it, and it leaves PLANS.`);
+    expect([...card.querySelectorAll('.gru-modal__point')].map((point) => point.textContent)).toEqual([
+      '3 cards still waiting stay unanswered.',
+      '3 heists still being built keep going.',
+      '1 heist held on a plan conflict is binned: its minion stops, and it is not merged.',
+    ]);
+    expect([card.querySelector('.gru-modal__confirm')?.textContent, card.querySelector('.gru-modal__cancel')?.textContent]).toEqual(['Archive it', 'Keep it open']);
+    // Keep it open: nothing is archived.
+    card.querySelector<HTMLButtonElement>('.gru-modal__cancel')!.click();
+    await h.settle();
+    expect(h.client.archive).not.toHaveBeenCalled();
+    expect(h.$('#plan-archive').hidden).toBe(false);
+
+    button.focus();
+    button.click();
+    dialog()!.querySelector<HTMLButtonElement>('.gru-modal__confirm')!.click();
+    await h.settle();
+    expect(h.client.archive).toHaveBeenCalledWith(PLAN);
+    expect(native).not.toHaveBeenCalled();
+    // Archived, as the page shows an archived plan: the notice, the chip, a
+    // composer that takes nothing, open cards listed without coral, no Archive.
+    expect(h.$('.plan-room__notice').hidden).toBe(false);
+    expect(h.text('.plan-room__notice')).toBe('This plan is archived: it is kept as it was and takes no more changes.');
+    expect(h.text('#plan-turn')).toBe('archived');
+    expect(h.$<HTMLButtonElement>('#plan-send').disabled).toBe(true);
+    expect(h.text('#plan-waiting-count')).toBe('3 left open');
+    expect(h.$('#plan-archive').hidden).toBe(true);
+    // The focus stays in the column the button stood in.
+    expect(document.activeElement).toBe(h.$('#plan-side'));
+  });
+
+  it('offers Archive in one quiet line once every heist is merged, and only then; it archives nothing by itself and goes with the archive', async () => {
+    const h = harness();
+    withAgreed(h);
+    const allMerged = buildRead(Object.fromEntries(KEYS.map((key) => [key, 'merged' as const])));
+    h.client.build.mockResolvedValue(buildRead({ 'shared-list': 'merged' }));
+    await h.view.start();
+    expect(h.$('#plan-archive-offer').hidden).toBe(true);
+    h.client.build.mockResolvedValue(allMerged);
+    h.stream().onEvent({ type: 'plan' });
+    await h.settle();
+    const offer = h.$('#plan-archive-offer');
+    expect([offer.hidden, offer.textContent]).toEqual([false, 'All 5 heists merged. Archive this plan to take it off PLANS.']);
+    // Beside the same Archive button, under the Build plan step that says it.
+    expect(offer.parentElement).toBe(h.$('#plan-archive-open').parentElement);
+    expect(h.$('#plan-stage [data-step="build"] .plan-stage__chip').textContent).toBe('all 5 merged');
+    // Not a FOR YOU row: nothing more waits on the owner.
+    expect(h.root.querySelectorAll('#plan-waiting .plan-q--build')).toHaveLength(0);
+    expect(h.client.archive).not.toHaveBeenCalled();
+
+    h.$<HTMLButtonElement>('#plan-archive-open').click();
+    expect([...dialog()!.querySelectorAll('.gru-modal__point')].map((point) => point.textContent)).toEqual(['3 cards still waiting stay unanswered.']);
+    dialog()!.querySelector<HTMLButtonElement>('.gru-modal__confirm')!.click();
+    await h.settle();
+    expect([h.$('#plan-archive').hidden, h.$('#plan-archive-offer').hidden]).toEqual([true, true]);
+  });
+
+  it('says GC\'s words in the notice when the archive is refused, and leaves the plan open with Archive pressable again', async () => {
+    const h = harness();
+    withAgreed(h);
+    h.client.build.mockResolvedValue(buildRead());
+    await h.view.start();
+    const refused = gate<never>();
+    h.client.archive.mockReturnValueOnce(refused.promise);
+    h.$<HTMLButtonElement>('#plan-archive-open').click();
+    dialog()!.querySelector<HTMLButtonElement>('.gru-modal__confirm')!.click();
+    await h.settle();
+    // While it is sent, a second press sends nothing.
+    expect(h.$<HTMLButtonElement>('#plan-archive-open').disabled).toBe(true);
+    refused.fail(new PlanClientError('plan_not_found', `no plan "${PLAN}"; GET /api/plans lists them`, 404));
+    await h.settle();
+    expect(h.text('.plan-room__notice')).toBe(`Pantry Pal was not archived. no plan "${PLAN}"; GET /api/plans lists them`);
+    expect(h.$('.plan-room__notice').hidden).toBe(false);
+    expect([h.$('#plan-archive').hidden, h.$<HTMLButtonElement>('#plan-archive-open').disabled]).toEqual([false, false]);
+    expect(h.text('#plan-turn')).toBe('ready');
+  });
+
+  it('has no Archive on a plan already archived', async () => {
+    const h = harness();
+    const view = h.views.get(PLAN)!;
+    h.views.set(PLAN, { ...view, plan: { ...view.plan, status: 'archived' } });
+    await h.view.start();
+    expect(h.$('#plan-archive').hidden).toBe(true);
+  });
+
+  it('words Archive\'s confirm and offer by what the page holds: one or many, nothing, or a build GC can\'t read', () => {
+    const view = { ...harness().views.get(PLAN)!, questions: [card('only', 1)] };
+    expect(archiveWords('Pantry Pal', archiveEffects(view, null, null)).points).toEqual(['1 card still waiting stays unanswered.']);
+    const one = withConflictHeld(buildRead({ 'shared-list': 'working', 'barcode-scanning': 'merged', 'quick-add': 'merged', 'live-updates': 'failed', 'offline-ticks': 'merged' }), ['offline-ticks', 'live-updates']);
+    // A conflict-held heist counts once, as held, whatever its state reads.
+    expect(archiveEffects({ ...view, questions: [] }, one, null)).toEqual({ cardsWaiting: 0, building: 1, conflictHeld: 2, buildUnknown: false });
+    expect(archiveWords('Pantry Pal', { cardsWaiting: 0, building: 1, conflictHeld: 2, buildUnknown: false }).points).toEqual([
+      '1 heist still being built keeps going.',
+      '2 heists held on a plan conflict are binned: their minions stop, and they are not merged.',
+    ]);
+    expect(archiveWords('Pantry Pal', { cardsWaiting: 0, building: 0, conflictHeld: 0, buildUnknown: false }).points).toEqual([]);
+    expect(archiveEffects({ ...view, questions: [] }, null, 'GC did not answer. Check the connection and try again.').buildUnknown).toBe(true);
+    const unreadable = buildRead();
+    const unknown = archiveEffects(view, { ...unreadable, status: { ...unreadable.status!, summary: { ...unreadable.status!.summary, unreadable: true } } }, null);
+    expect(unknown).toEqual({ cardsWaiting: 1, building: 0, conflictHeld: 0, buildUnknown: true });
+    expect(archiveWords('Pantry Pal', unknown).points.at(-1)).toBe('GC can\'t tell how its build stands right now: heists being built keep going, and any held on a plan conflict are binned.');
+    expect(() => archiveEffects(view, buildRead({}, OTHER), null)).toThrow(`archiveEffects: the build view is plan "${OTHER}"'s, not "${PLAN}"'s`);
+    const summaryOf = (total: number, merged: number, unreadable = false): BuildSummary => ({ total, merged, ready: 0, failed: 0, held: 0, started: true, unreadable });
+    expect(allMergedOffer(summaryOf(1, 1))).toBe('Its one heist is merged. Archive this plan to take it off PLANS.');
+    expect([allMergedOffer(summaryOf(5, 4)), allMergedOffer(summaryOf(0, 0)), allMergedOffer(summaryOf(5, 5, true)), allMergedOffer(null)]).toEqual([null, null, null, null]);
   });
 });
 

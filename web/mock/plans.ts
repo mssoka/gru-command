@@ -190,6 +190,8 @@ interface MockPlan {
   conflicts: Map<string, MockConflictMeta>;
   /** Heists the test says are held for a plan conflict, by heist key: the reason. */
   conflictHeld: Map<string, string>;
+  /** Heists whose conflict-held job archiving the plan binned, as GC does. */
+  binned: Set<string>;
   /** Conflict reports waiting for a free place among the four open cards. */
   waitingConflicts: MockWaitingConflict[];
   /** Decision board history, by card key: published, answered, approved (#745). */
@@ -1961,7 +1963,7 @@ async function handle(req: IncomingMessage, res: ServerResponse, url: URL): Prom
     const at = now();
     const id = `plan-${planSeq.toString(16).padStart(12, '0')}`;
     const record: PlanRecordJson = withGameMode({ id, name, repo: typeof repo === 'string' ? repo : null, status: 'planning', blueprintRevision: 0, createdAt: at, updatedAt: at });
-    plans.set(id, { record, blueprint: null, revisions: [], marks: [], notes: [], notesAdded: 0, helpers: [], research: [], films: [], pictures: [], ownerMedia: new Map(), spotSeq: new Map(), sentPictureOrder: new Map(), questions: [], messages: [], partial: '', turnRead: null, knew: {}, streams: new Set(), approvals: [], handed: new Map(), bases: new Map(), copyFor: null, handedBy: new Map(), conflicts: new Map(), conflictHeld: new Map(), waitingConflicts: [], boards: new Map() });
+    plans.set(id, { record, blueprint: null, revisions: [], marks: [], notes: [], notesAdded: 0, helpers: [], research: [], films: [], pictures: [], ownerMedia: new Map(), spotSeq: new Map(), sentPictureOrder: new Map(), questions: [], messages: [], partial: '', turnRead: null, knew: {}, streams: new Set(), approvals: [], handed: new Map(), bases: new Map(), copyFor: null, handedBy: new Map(), conflicts: new Map(), conflictHeld: new Map(), binned: new Set(), waitingConflicts: [], boards: new Map() });
     json(res, 201, { plan: record });
     return;
   }
@@ -2116,7 +2118,15 @@ async function handle(req: IncomingMessage, res: ServerResponse, url: URL): Prom
     return;
   }
   if (part === 'archive') {
+    // Archiving an archived plan changes nothing, as on GC.
+    if (entry.record.status === 'archived') {
+      json(res, 200, { plan: withGameMode(entry.record) });
+      return;
+    }
     entry.record = { ...entry.record, status: 'archived', updatedAt: now() };
+    // Every plan-conflict hold is released and its blocked job binned.
+    for (const key of entry.conflictHeld.keys()) entry.binned.add(key);
+    entry.conflictHeld.clear();
     if (clearAnswerTimer(entry.record.id)) emit(entry, { type: 'turn', ...turnOf(entry.record.id) });
     for (const run of entry.research.filter((candidate) => candidate.running)) {
       updateResearchRun(entry, run.id, (candidate) => ({
@@ -2449,6 +2459,8 @@ function stateWords(state: HeistState, waitsOn: readonly { readonly title: strin
 /** Why a heist failed or is held, in the words GC's status function uses
  * for a job that ended without a pull request, and one Gru parked. */
 const FAILED_REASON = 'it ended without a pull request to merge';
+/** GC's words for a heist whose job was binned (archiving bins a conflict-held one). */
+const BINNED_REASON = 'its job was binned';
 const HELD_REASON = 'Gru parked it: ask Gru why, or to start it again';
 
 /** How a heist handed over stands against the version it was approved on,
@@ -2507,7 +2519,8 @@ function buildStatus(entry: MockPlan, doc: Doc): BuildStatus {
       ? { state: base.state, revision: base.handed.revision }
       : { state: current, revision: approvedAs };
     const forcedHeld = entry.conflictHeld.get(heist.key);
-    const state = forcedHeld !== undefined && !OVER.has(shown.state) ? 'held' : shown.state;
+    const binned = entry.binned.has(heist.key) && !OVER.has(shown.state);
+    const state = binned ? 'failed' : forcedHeld !== undefined && !OVER.has(shown.state) ? 'held' : shown.state;
     const note = state !== 'merged' && buildCiReason !== null && heist.key === 'set-up' && created !== null
       ? mockCiNote(buildCiReason, `${MOCK_ACCOUNT}/${created.name}`)
       : null;
@@ -2528,15 +2541,16 @@ function buildStatus(entry: MockPlan, doc: Doc): BuildStatus {
       state,
       requirements: heist.covers,
       steps: (doc.flow?.steps ?? []).filter((step) => step.requirements.some((id) => heist.covers.includes(id))).map((step) => step.id),
-      words: forcedHeld !== undefined && state === 'held' ? `Held by you: ${forcedHeld}` : stateWords(state, state === 'waiting' ? waitingOn : []),
+      words: binned ? `Failed: ${BINNED_REASON}` : forcedHeld !== undefined && state === 'held' ? `Held by you: ${forcedHeld}` : stateWords(state, state === 'waiting' ? waitingOn : []),
       waitingOn: state === 'waiting' ? waitingOn : [],
-      reason: state === 'failed' ? FAILED_REASON : state === 'held' ? (forcedHeld ?? HELD_REASON) : null,
+      reason: binned ? BINNED_REASON : state === 'failed' ? FAILED_REASON : state === 'held' ? (forcedHeld ?? HELD_REASON) : null,
       heldBy: state === 'held' ? (forcedHeld !== undefined ? 'owner' : 'gru') : null,
       jobId: state === 'planned' ? null : `job-${index + 1}`,
       prUrl,
       revision: state === 'planned' ? null : shown.revision,
       changed,
       ...(note === null ? {} : { ciNote: note }),
+      ...(forcedHeld !== undefined && state === 'held' ? { conflictHeld: true as const } : {}),
     };
   });
   // Dropped heists come after the plan's, as GC's status function puts them.

@@ -54,6 +54,9 @@ export interface ConfirmOptions {
   readonly body: string;
   readonly confirmLabel: string;
   readonly cancelLabel: string;
+  /** Plain lines under the body, one item each: what the confirm does, a
+   * consequence a line. Omitted or empty, no list is drawn. */
+  readonly points?: readonly string[];
   readonly glyph?: string;
   /** Visual weight of the confirm button: `danger` paints the alert fill. */
   readonly tone?: 'accent' | 'danger';
@@ -235,7 +238,13 @@ export function confirmModal(options: ConfirmOptions): Promise<boolean> {
     const actions = el('div', 'gru-modal__actions');
     actions.append(cancel, confirm);
     const content = el('div', 'gru-modal__confirm-card');
-    content.append(text, actions);
+    content.append(text);
+    if (options.points !== undefined && options.points.length > 0) {
+      const list = el('ul', 'gru-modal__points');
+      for (const point of options.points) list.append(el('li', 'gru-modal__point', point));
+      content.append(list);
+    }
+    content.append(actions);
     // Synthetic content has no home: it lives and dies with the dialog.
     const dialog = openModal({
       title: options.title,

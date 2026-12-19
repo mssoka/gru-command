@@ -210,3 +210,198 @@ test('a phone-width band keeps the build count, the green line and the coral one
     expect(box !== null && box.x >= 0 && box.x + box.width <= 390).toBe(true);
   }
 });
+
+/** Nothing in `selector` is cut or spills sideways, and it stays inside the viewport. */
+async function whole(page: Page, selector: string, width: number): Promise<void> {
+  const cut = await page.locator(selector).evaluate((node) => node.scrollWidth - node.clientWidth);
+  expect(cut, selector).toBeLessThanOrEqual(0);
+  const box = await page.locator(selector).boundingBox();
+  expect(box !== null && box.x >= 0 && box.x + box.width <= width, selector).toBe(true);
+}
+
+test('Archive on the plan page: its confirm says what archiving does now, the all-merged line offers it only once every heist is merged, and archiving takes the plan off PLANS', async ({ page, context, request }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await pair(page);
+  const room = await context.newPage();
+  await room.setViewportSize({ width: 1440, height: 900 });
+  const planId = await agreedPlan(room, request);
+  await approveAll(request, planId);
+  // One card waits; two heists are merged, two are being built, and one is
+  // held on a plan conflict.
+  await control(request, `/__plan-conflict?plan=${planId}&key=conflict-r3&part=requirement-R3&label=R3&heistKey=quick-add&heistTitle=Quick%20add`);
+  await control(request, '/__plan-build-state?key=shared-list&state=merged');
+  await control(request, '/__plan-build-state?key=barcode-scanning&state=merged');
+  await control(request, '/__plan-build-state?key=live-updates&state=working');
+  await control(request, '/__plan-build-state?key=quick-add&state=working');
+  await control(request, `/__plan-conflict-held?plan=${planId}&key=quick-add&reason=${encodeURIComponent('the plan and the code disagree about R3: decide on the Plan page')}`);
+
+  const archive = room.locator('#plan-archive-open');
+  await expect(archive).toBeVisible();
+  await expect(archive).toHaveText('Archive plan');
+  await expect(archive).toHaveClass(/\bpp-btn--secondary\b/u);
+  await expect(room.locator('#plan-stage [data-step="build"] .plan-stage__chip')).toHaveText('2 of 5 merged');
+  await expect(room.locator('#plan-archive-offer')).toBeHidden();
+
+  // The themed confirm, never the browser's own.
+  room.on('dialog', (native) => { throw new Error(`a native ${native.type()} dialog opened: ${native.message()}`); });
+  await archive.click();
+  const card = room.locator('.gru-modal__card');
+  await expect(card.locator('.gru-modal__title')).toHaveText('Archive Pantry Pal?');
+  await expect(card.locator('.gru-modal__text')).toHaveText('This closes Pantry Pal for good: it takes no more changes, Margo stops working on it, and it leaves PLANS.');
+  await expect(card.locator('.gru-modal__point')).toHaveText([
+    '1 card still waiting stays unanswered.',
+    '2 heists still being built keep going.',
+    '1 heist held on a plan conflict is binned: its minion stops, and it is not merged.',
+  ]);
+  await card.locator('.gru-modal__cancel').click();
+  await expect(card).toHaveCount(0);
+  await expect(archive).toBeFocused();
+
+  // Every heist merged: one quiet line offers Archive beside the button.
+  await control(request, `/__plan-conflict-held?plan=${planId}&key=quick-add&clear=1`);
+  for (const key of HEISTS) await control(request, `/__plan-build-state?key=${key}&state=merged`);
+  const offer = room.locator('#plan-archive-offer');
+  await expect(offer).toHaveText('All 5 heists merged. Archive this plan to take it off PLANS.');
+  await expect(room.locator('#plan-stage [data-step="build"] .plan-stage__chip')).toHaveText('all 5 merged');
+  // An offer, in no alarm colour: muted ink on the pane.
+  const muted = await room.evaluate(() => {
+    const probe = document.createElement('span');
+    probe.style.color = 'var(--muted)';
+    document.body.append(probe);
+    const colour = getComputedStyle(probe).color;
+    probe.remove();
+    return colour;
+  });
+  await expect(offer).toHaveCSS('color', muted);
+  await expect(offer).toHaveCSS('background-color', 'rgba(0, 0, 0, 0)');
+  // It only offers: the plan is still open, and still on PLANS.
+  await control(request, '/__pulse');
+  await expect(page.locator('#board-plans .board-plan')).toHaveCount(1);
+  await whole(room, '#plan-archive', 1440);
+
+  await archive.click();
+  await expect(card.locator('.gru-modal__point')).toHaveText(['1 card still waiting stays unanswered.']);
+  await card.locator('.gru-modal__confirm').click();
+  // Archived, as the page shows an archived plan; the offer and the button go.
+  await expect(room.locator('.plan-room__notice')).toHaveText('This plan is archived: it is kept as it was and takes no more changes.');
+  await expect(room.locator('#plan-turn')).toHaveText('archived');
+  await expect(room.locator('#plan-send')).toBeDisabled();
+  await expect(room.locator('#plan-archive')).toBeHidden();
+  await expect(offer).toBeHidden();
+  // What was built stays said: archived, the strip still reads all merged.
+  await expect(room.locator('#plan-stage [data-step="build"] .plan-stage__chip')).toHaveText('all 5 merged');
+  const listed = (await (await request.get(`${MOCK_BASE}/api/plans/${planId}`, { headers: AUTH })).json()) as { plan: { status: string } };
+  expect(listed.plan.status).toBe('archived');
+  // A reload still shows it archived, with no Archive.
+  await room.reload();
+  await expect(room.locator('#plan-turn')).toHaveText('archived');
+  await expect(room.locator('#plan-archive')).toBeHidden();
+  // Off PLANS on the board: the last open plan gone, PLANS folds into the
+  // Empty row on the next push, like an empty section, and the band after
+  // FOR YOU is not drawn.
+  await control(request, '/__pulse');
+  await expect(page.locator('#board-plans .board-plan')).toHaveCount(0);
+  await expect(page.locator('#board-plans')).toBeHidden();
+  const folded = page.locator('#board-jobs .board-folded .board-folded__pill').first();
+  await expect(folded).toHaveAttribute('id', 'board-plans-folded');
+  await expect(folded.locator('.board-folded__label')).toHaveText('PLANS');
+  await expect(folded.locator('.board-folded__count')).toHaveText('0');
+  await expect(folded.locator('.board-folded__reason')).toHaveText('no open plans · All plans');
+  await expect(folded).toHaveAccessibleName('PLANS 0, no open plans · All plans');
+  // The band's accent, in the jobs pills' frame.
+  const accent = await page.evaluate(() => getComputedStyle(document.querySelector('.board-band--plans')!).getPropertyValue('--band-accent').trim());
+  expect(accent.length).toBeGreaterThan(0);
+  const inFlightPill = page.locator('#board-section-in-flight.board-folded__pill');
+  if ((await inFlightPill.count()) > 0) {
+    await expect(folded).toHaveCSS('border-top-width', await inFlightPill.evaluate((node) => getComputedStyle(node).borderTopWidth));
+    await expect(folded).toHaveCSS('font-size', await inFlightPill.evaluate((node) => getComputedStyle(node).fontSize));
+  }
+  // The Plans shortcut lands on the pill, and the pill opens All plans.
+  const shortcut = page.locator('#board-nav .board-nav__link[data-nav="plans"]');
+  await expect(shortcut).toHaveAttribute('href', '#board-plans-folded');
+  await expect(shortcut.locator('.board-nav__count')).toHaveText('0');
+  await shortcut.click();
+  await expect(folded).toBeInViewport();
+  await folded.click();
+  // All plans: the Plan room, which opens on the newest plan, as the
+  // band's All plans does.
+  await expect(page).toHaveURL(/\/plan(\/plan-[0-9a-f]{12})?$/u);
+  await expect(page.locator('#plan-room')).toBeVisible();
+});
+
+test('Archive on a phone in the dark theme: the all-merged line and the button fit, the confirm stays on screen, and the plan is archived', async ({ page, context, request }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await pair(page);
+  const room = await context.newPage();
+  await room.setViewportSize({ width: 390, height: 844 });
+  await room.addInitScript(() => localStorage.setItem('gru-theme', 'dark'));
+  const planId = await agreedPlan(room, request);
+  await expect(room.locator('html')).toHaveClass(/\bdark\b/u);
+  await approveAll(request, planId);
+  for (const key of HEISTS) await control(request, `/__plan-build-state?key=${key}&state=merged`);
+  const offer = room.locator('#plan-archive-offer');
+  await expect(offer).toHaveText('All 5 heists merged. Archive this plan to take it off PLANS.');
+  const archive = room.locator('#plan-archive-open');
+  await archive.scrollIntoViewIfNeeded();
+  await whole(room, '#plan-archive', 390);
+  await whole(room, '#plan-archive-offer', 390);
+  // A thumb's target.
+  expect((await archive.boundingBox())!.height).toBeGreaterThanOrEqual(44);
+  // Muted text on the dark pane reads at 4.5:1 or more.
+  const contrast = await offer.evaluate((node) => {
+    const rgb = (value: string): number[] => (value.match(/[\d.]+/gu) ?? []).slice(0, 3).map(Number);
+    const lum = (value: string): number => {
+      const [r, g, b] = rgb(value).map((channel) => {
+        const c = channel / 255;
+        return c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4;
+      });
+      return 0.2126 * r! + 0.7152 * g! + 0.0722 * b!;
+    };
+    let back: Element | null = node;
+    let fill = 'rgba(0, 0, 0, 0)';
+    while (back !== null && /rgba\(0, 0, 0, 0\)|transparent/u.test(fill)) {
+      fill = getComputedStyle(back).backgroundColor;
+      back = back.parentElement;
+    }
+    const [a, b] = [lum(getComputedStyle(node).color), lum(fill)].sort((x, y) => y - x);
+    return (a! + 0.05) / (b! + 0.05);
+  });
+  expect(contrast).toBeGreaterThanOrEqual(4.5);
+
+  await archive.click();
+  const card = room.locator('.gru-modal__card');
+  await expect(card.locator('.gru-modal__title')).toHaveText('Archive Pantry Pal?');
+  const box = (await card.boundingBox())!;
+  expect(box.x >= 0 && box.x + box.width <= 390 && box.y >= 0 && box.y + box.height <= 844).toBe(true);
+  await card.locator('.gru-modal__confirm').click();
+  await expect(room.locator('#plan-turn')).toHaveText('archived');
+  await expect(room.locator('#plan-archive')).toBeHidden();
+  await control(request, '/__pulse');
+  await expect(page.locator('#board-plans .board-plan')).toHaveCount(0);
+  // On the phone's BUILD, in the dark: PLANS folds into the Empty row,
+  // whole, a target of 24px or more, its words at 4.5:1 or more.
+  await page.locator('html').evaluate(() => localStorage.setItem('gru-theme', 'dark'));
+  await page.reload();
+  await expect(page.locator('html')).toHaveClass(/\bdark\b/u);
+  const folded = page.locator('#board-plans-folded');
+  await expect(folded).toBeVisible();
+  await expect(page.locator('#board-plans')).toBeHidden();
+  await folded.scrollIntoViewIfNeeded();
+  const pillBox = (await folded.boundingBox())!;
+  expect(pillBox.x >= 0 && pillBox.x + pillBox.width <= 390).toBe(true);
+  expect(pillBox.height).toBeGreaterThanOrEqual(24);
+  const ratio = await folded.evaluate((node) => {
+    const rgb = (value: string): number[] => (value.match(/[\d.]+/gu) ?? []).slice(0, 3).map(Number);
+    const lum = (value: string): number => {
+      const [r, g, b] = rgb(value).map((channel) => {
+        const c = channel / 255;
+        return c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4;
+      });
+      return 0.2126 * r! + 0.7152 * g! + 0.0722 * b!;
+    };
+    const label = node.querySelector('.board-folded__label')!;
+    const [a, b] = [lum(getComputedStyle(label).color), lum(getComputedStyle(node).backgroundColor)].sort((x, y) => y - x);
+    return (a! + 0.05) / (b! + 0.05);
+  });
+  expect(ratio).toBeGreaterThanOrEqual(4.5);
+});

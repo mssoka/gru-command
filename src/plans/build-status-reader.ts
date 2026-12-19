@@ -60,7 +60,7 @@ import { SET_UP_CI_SILENT_MS, setUpCiNotRunWords, setUpCiReason, setUpCiWords } 
  */
 
 export type BuildStatusLedger = Pick<LedgerApi,
-  | 'planBuildStatesOf' | 'planBuildCardsOf' | 'planConflictRaisers' | 'listApprovedIntakeReviews' | 'listPlanBuildApprovals' | 'getPlanBlueprint' | 'planBuildSource'
+  | 'planBuildStatesOf' | 'planBuildCardsOf' | 'planConflictRaisers' | 'planConflictHeld' | 'listApprovedIntakeReviews' | 'listPlanBuildApprovals' | 'getPlanBlueprint' | 'planBuildSource'
   | 'pipelineEntryStatuses' | 'jobsByIds' | 'latestJobEventSeqs' | 'latestJobEventsOfKind' | 'latestEventByPayloadField'
   | 'listRounds' | 'latestRoundEvent' | 'workRevisionState' | 'latestJobEvent' | 'listPlans' | 'planRepoCreationsOf'>;
 
@@ -687,6 +687,8 @@ export function createBuildStatusReader(options: BuildStatusReaderOptions): Buil
     const jobs = jobIds.length === 0 ? new Map<string, JobSummary>() : ledger.jobsByIds(jobIds);
     const review = gates([...jobs.values()]);
     const held = holds(entries);
+    // Jobs held for a plan conflict: archiving their plan bins them.
+    const conflictHeld = new Set([...jobs.values()].filter((job) => job.status === 'blocked' && ledger.planConflictHeld(job.id)).map((job) => job.id));
     const out = new Map<string, PlanRead>();
     /** The job each entry of these heists became: whichever approval made it. */
     const jobsOf = (heists: readonly HandedOverHeist[]): ReadonlyMap<string, string> => {
@@ -710,7 +712,7 @@ export function createBuildStatusReader(options: BuildStatusReaderOptions): Buil
         const setUp = setUpCiOf(creations.get(plan.id), newest.document, heists, entries, jobs);
         const status = buildStatus({
           revision: newest.revision, document: newest.document, identities: newest.identities, handedOver: heists,
-          entries, jobs, holds: held, review: review.answers, approvable, amend, ...(setUp === null ? {} : { setUp }),
+          entries, jobs, holds: held, review: review.answers, approvable, amend, conflictHeld, ...(setUp === null ? {} : { setUp }),
         });
         let expires = Number.POSITIVE_INFINITY;
         for (const heist of status?.heists ?? []) if (heist.jobId !== null) expires = Math.min(expires, review.expiry.get(heist.jobId) ?? Number.POSITIVE_INFINITY);
