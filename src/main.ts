@@ -636,8 +636,9 @@ async function main(): Promise<number> {
   });
   // Break Room: one Book of Lessons entry per UTC day, cached in memory so
   // frequent board snapshots never re-read chapters. The GIPHY beta key
-  // reaches the browser through [env] (GIPHY requires client-side calls).
-  const breakRoomGiphyKey = (process.env['GIPHY_API_KEY'] ?? '').trim() || null;
+  // reaches the browser through the snapshot (GIPHY requires client-side
+  // calls); the boot step keeps it out of every child's environment.
+  const breakRoomGiphyKey = boot.giphyApiKey;
   let breakRoomDay: string | null = null;
   let breakRoomLesson: DailyLessonView | null = null;
   let breakRoomReadFailedDay: string | null = null;

@@ -241,7 +241,7 @@ const PINS: Record<string, number> = {
   'config-defaults.test.ts': 50,
   'config-managed-repos.test.ts': 6,
   'config-env-service.test.ts': 2,
-  'config-env.test.ts': 25,
+  'config-env.test.ts': 26,
   'config-generate.test.ts': 29,
   'config.test.ts': 91,
   'creation-continuation-custody.test.ts': 46,
