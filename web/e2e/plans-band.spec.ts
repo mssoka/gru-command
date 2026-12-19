@@ -1,4 +1,5 @@
 import { expect, test, type Page } from '@playwright/test';
+import { forYouRow } from './for-you.js';
 
 /**
  * The PLANS band and FOR YOU's plan row (#693 phase 2) against the mock's
@@ -56,7 +57,7 @@ test('Margo asks: one FOR YOU row for the plan and its stage in PLANS; Open the 
   const planPath = new URL(room.url()).pathname;
   await room.locator('#plan-input').fill('A household app that knows what is in the pantry.');
   await room.locator('#plan-send').click();
-  await expect(room.locator('#plan-waiting .plan-q')).toHaveCount(2);
+  await expect(forYouRow(room, 'questions')).toContainText('Margo has 2 questions');
   await expect(room.locator('#plan-turn')).toHaveText('ready');
 
   // BUILD hears of it on the next push: one row for two cards, and the band.
@@ -108,7 +109,8 @@ test('Margo asks: one FOR YOU row for the plan and its stage in PLANS; Open the 
   await expect(end).toBeVisible();
   await end.getByRole('button', { name: 'Done' }).click();
   await expect(layer).toBeHidden();
-  await expect(page.locator('#plan-waiting-count')).toHaveText('Nothing waits on you');
+  await expect(forYouRow(page, 'questions')).toHaveCount(0);
+  await expect(page.locator('#plan-fy-headline')).toHaveText(/^Nothing (else )?waits on you in Pantry Pal$/u);
   await expect(strip.locator('[aria-current="step"]')).toHaveText('Shapedrafting');
   await expect(strip.locator('[data-step="decide"]')).toHaveText('Decidenone waiting');
 
@@ -146,7 +148,7 @@ test('a phone-width BUILD: the plan row and the PLANS band fit with nothing cut 
   await page.locator('#plan-new-start').click();
   await page.locator('#plan-input').fill('A household app.');
   await page.locator('#plan-send').click();
-  await expect(page.locator('#plan-waiting .plan-q')).toHaveCount(2);
+  await expect(forYouRow(page, 'questions')).toContainText('Margo has 2 questions');
   await page.goto('/');
   const row = page.locator('#board-owner .board-owner__row--plan');
   await expect(row).toHaveCount(1);

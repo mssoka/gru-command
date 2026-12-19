@@ -289,6 +289,10 @@ class WavesView implements BlueprintPartHandle {
   private layer: HTMLDialogElement | null = null;
   /** Holds the waves' place on the Blueprint while the large view is up. */
   private readonly away = el('div', 'plan-waves__away');
+  /** Where FOR YOU's build plan row has the waves, while it has them. */
+  private lentTo: HTMLElement | null = null;
+  /** Their place on the chapter while they are lent. */
+  private readonly lentLine = el('p', 'plan-waves__lent', 'The build plan is open under FOR YOU, at the top of the page.');
   private readonly media: MediaQueryList | null = typeof matchMedia === 'function' ? matchMedia(PHONE) : null;
   private readonly onMedia = (): void => this.placeLines();
 
@@ -317,7 +321,8 @@ class WavesView implements BlueprintPartHandle {
     this.draw();
   }
 
-  /** "Waiting on you" leads here: Approve in view, with the focus on it. */
+  /** FOR YOU's See the whole build plan and the end card's Go to Approve
+   * lead here: Approve in view, with the focus on it. */
   showApprove(): boolean {
     const go = this.root.querySelector<HTMLElement>('[data-focus="approve"]');
     if (go === null) return false;
@@ -326,7 +331,36 @@ class WavesView implements BlueprintPartHandle {
     return true;
   }
 
-  /** "Waiting on you" leads here: a heist's panel, open, with the focus in it. */
+  /** FOR YOU's build plan row (owner ruling 2026-12-19, option A): the
+   * waves drawn under the row, at the page's width, Approve in view; their
+   * place on the chapter holds a line saying where they are. `null` puts
+   * them back. As the large view does, the one root moves, so the ticks,
+   * the open panel and the focus go with it. */
+  lend(host: HTMLElement | null): boolean {
+    if (this.disposed) return false;
+    if (host === null) {
+      if (this.lentTo === null) return false;
+      this.lentTo = null;
+      if (this.layer === null) this.mount.replaceChildren(this.root);
+      this.draw();
+      return true;
+    }
+    if (this.doc() === null) return false;
+    if (this.layer !== null) this.closeLarge(false);
+    this.lentTo = host;
+    this.mount.replaceChildren(this.lentLine);
+    host.replaceChildren(this.root);
+    this.draw();
+    const go = this.root.querySelector<HTMLElement>('[data-focus="approve"]');
+    if (go !== null) {
+      go.closest<HTMLElement>('.plan-waves__approve')?.scrollIntoView?.({ block: 'nearest' });
+      go.focus({ preventScroll: true });
+    }
+    return true;
+  }
+
+  /** The end card's Look at it leads here: a heist's panel, open, with the
+   * focus in it. */
   showHeist(key: string): boolean {
     if (this.doc()?.build.heists.some((heist) => heist.key === key) !== true) return false;
     this.openPanel(key, true);
@@ -335,6 +369,10 @@ class WavesView implements BlueprintPartHandle {
 
   dispose(): void {
     if (this.layer !== null) this.closeLarge(false);
+    if (this.lentTo !== null) {
+      this.lentTo = null;
+      this.root.remove();
+    }
     if (this.talk !== null) this.kept().drafts.set(this.talk.key, this.talk.box.value);
     this.leaveNote();
     this.disposed = true;
@@ -1485,7 +1523,7 @@ class WavesView implements BlueprintPartHandle {
     layer.append(box);
     // The Blueprint keeps the waves' height while they are away, so nothing below them jumps.
     this.away.style.height = `${this.root.offsetHeight}px`;
-    this.mount.replaceChildren(this.away);
+    (this.lentTo ?? this.mount).replaceChildren(this.away);
     box.append(this.root);
     document.body.append(layer);
     if (typeof layer.showModal === 'function') layer.showModal();
@@ -1501,7 +1539,7 @@ class WavesView implements BlueprintPartHandle {
     if (layer === null) return;
     this.layer = null;
     this.tail = 0;
-    this.mount.replaceChildren(this.root);
+    (this.lentTo ?? this.mount).replaceChildren(this.root);
     if (typeof layer.close === 'function' && layer.open) layer.close();
     layer.remove();
     document.body.classList.remove('plan-waves-open');

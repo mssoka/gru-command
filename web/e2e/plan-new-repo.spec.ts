@@ -1,4 +1,5 @@
 import { expect, test, type Page, type TestInfo } from '@playwright/test';
+import { answerQuestions, forYouAct } from './for-you.js';
 
 /**
  * A plan without a repository (#693 phase 3) against the mock's
@@ -58,7 +59,7 @@ async function agreedPlan(page: Page, game: TestInfo | null = null, formShot = '
   await say(page, 'A household app that knows what is in the pantry.', 1);
   await say(page, 'Go on: slice it into pieces.', 2);
   if (await page.locator('#plan-show-doc').isVisible()) await page.locator('#plan-show-doc').click();
-  await page.locator('#plan-deck-open').click();
+  await answerQuestions(page);
   const layer = page.locator('#plan-deck-layer');
   await layer.getByRole('button', { name: 'Lock it in' }).click();
   await expect(layer.locator('.plan-deck__head .lbl').first()).toHaveText('Question 2 of 2');
@@ -188,15 +189,24 @@ test('Approve names the repository GC creates; a failure is one line here and on
   await row.screenshot({ path: info.outputPath('new-repo', '5-for-you.png') });
   await row.getByRole('link', { name: 'Open the build plan' }).click();
   await expect(page).toHaveURL(new RegExp(`${path}$`, 'u'));
+  // It opens under its FOR YOU row (owner ruling 2026-12-19, option A),
+  // the failure and its way on with it.
+  await expect(forYouAct(page, 'repository')).toHaveAttribute('aria-expanded', 'true');
+  const lent = page.locator('#plan-fy-open-repository .plan-waves__approve');
+  const lentBlock = lent.locator('.plan-new-repo');
+  const lentFailure = lentBlock.locator('.plan-new-repo__failure');
+  await expect(lentFailure.locator('.plan-new-repo__failure-words')).toBeVisible();
 
   // Use another name: it is created, and the heists go to the minions.
-  await failure.getByRole('button', { name: 'Use another name' }).click();
-  await expect(block.locator('#plan-new-repo-name')).toBeFocused();
+  await lentFailure.getByRole('button', { name: 'Use another name' }).click();
+  await expect(lentBlock.locator('#plan-new-repo-name')).toBeFocused();
   await page.keyboard.type('pantry-pal-app');
-  await expect(block.locator('#plan-new-repo-sentence')).toHaveText('GC will create a private repository, pantry-pal-app, on GitHub as mona, when you approve.');
-  await expect(failure).toBeHidden();
-  await expect(approve.locator('.plan-waves__go')).toHaveText('Approve');
-  await approve.locator('.plan-waves__go').click();
+  await expect(lentBlock.locator('#plan-new-repo-sentence')).toHaveText('GC will create a private repository, pantry-pal-app, on GitHub as mona, when you approve.');
+  await expect(lentFailure).toBeHidden();
+  await expect(lent.locator('.plan-waves__go')).toHaveText('Approve');
+  await lent.locator('.plan-waves__go').click();
+  // FOR YOU's row turns yellow with what GC did.
+  await expect(page.locator('#plan-for-you .plan-fy__row[data-kind="answered"] .plan-fy__title')).toHaveText('The build plan for Pantry Pal was approved. GC queued 6 heists: 1 can start now, 5 wait for others. A copy of the plan goes into the repository.');
   // Every heist went: what happened is said where Approve was.
   await expect(page.locator('#plan-build .plan-waves__approved')).toHaveText('The build plan for Pantry Pal was approved. GC queued 6 heists: 1 can start now, 5 wait for others. A copy of the plan goes into the repository.');
   await expect(page.locator('#plan-build .plan-new-repo')).toHaveCount(0);

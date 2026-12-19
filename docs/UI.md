@@ -781,7 +781,8 @@ whose card types the client uses too.
   Requirements, How it's built, Decisions, Build plan), one chapter's card
   at a time (its `tabpanel`), Back / "N of 6" / Next under it, Finish and
   an end card at the last. The header's first row holds Where this stands
-  and the **Waiting on you · N** chip with **Answer the deck**; the second
+  and, when there are some, the conflict reports waiting for a place, the
+  notes to send and a Challenge's findings to sort; the second
   the version picker, What changed?, the profile chip, **Archive plan**
   and **Challenge it**. The Blueprint host (`mountPlanBlueprint`) takes the page's slots:
   `bar` for the version picker and What changed?, and `reveal`, which a
@@ -829,15 +830,26 @@ whose card types the client uses too.
   no flow) comes the build plan: the order in words, each heist, and on
   the latest version what holds it back ([PLAN-ROOM.md](./PLAN-ROOM.md),
   "The build plan"; `web/src/ui/plan-build.ts`), then the other sections.
-- **Waiting on you** — the coral chip "Waiting on you · N" opens a list
-  under the header's first row (`#plan-wait-pop`): the open cards in deck
-  order (unparked as asked, then parked), each with her pick or her
-  assumption, **Answer the deck**, the notes to send and the Challenge's
-  findings to sort. Escape, a press outside or a row closes it. With
-  nothing waiting the chip is dashed, "Nothing waits on you", and opens
-  nothing. What was decided, and who recorded it, is the Decisions
-  chapter. An archived plan lists its open cards without the coral
-  ("N left open"): nothing there can be answered.
+- **FOR YOU** — above both panes, at the page's full width
+  (`#plan-for-you`, `web/src/ui/plan-for-you.ts`, styled by
+  `web/src/styles/plan-for-you.css`; owner ruling 2026-12-19, option A):
+  BUILD's band for the plan shown, from BUILD's own rows of the board
+  stream (`web/src/lib/plan-for-you.ts`). A `region` named by its
+  headline ("2 things wait on you in Pantry Pal"), the pill, a link to
+  the rest of BUILD, and one folded row per thing with its kind, words,
+  age and one button. A decision board (the shared `plan-board.ts`) or
+  the build plan's waves open under their row; questions and a conflict
+  card open the deck; a pull request opens on its host. An answer given
+  on the page shows yellow ("Margo is on it", "GC is on it") until it is
+  taken on; nothing waiting is one dashed line; a count change is said
+  once from a polite status line. The PLAN and BUILD tabs carry coral
+  counts on both pages (`web/src/ui/room-tab-counts.ts`, on the tab's
+  corner as the bell's is), and the picker says
+  "· 2 for you" per plan. BUILD's **Open the build plan** arrives with
+  `?build=1` and opens the build plan under this band's row. The **Waiting on you · N** chip, its list
+  (`#plan-wait-pop`) and **Answer the deck** in the header are gone.
+  What was decided, and who recorded it, is the Decisions chapter
+  ([PLAN-ROOM.md](./PLAN-ROOM.md#for-you-on-plan)).
 - **Archive plan** — at the right of the header's second row, before
   Challenge it, on every plan not archived: a quiet secondary button
   (`#plan-archive-open`) whose confirm is the themed `confirmModal`
@@ -857,8 +869,9 @@ whose card types the client uses too.
 mounted by the page with `mountPlanDeck` into a dialog layer over the
 page: a solid backdrop, everything outside the dialog inert (the top
 bar's PLAN and BUILD tabs and theme toggle too), the focus on the card, and
-Close, Done or Escape to put it away (the focus goes back to **Answer the
-deck**, or to the Waiting on you chip when nothing waits). What the owner typed
+Close, Done or Escape to put it away (the focus goes back to the FOR YOU
+button or the end card's **Answer the deck** that opened it, else to FOR
+YOU's first button, or its yellow row once the answers are in). What the owner typed
 and did not send stays for the next time that plan's deck opens, so
 Escape never drops words (a deck closed while an answer or question was
 being sent settles it first: a question sent leaves the box, a refusal

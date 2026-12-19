@@ -346,11 +346,9 @@ describe('a link into a chapter (owner ruling 2026-12-19)', () => {
   });
 });
 
-describe('the chapter a plan opens on (owner ruling 2026-12-19)', () => {
-  it('is the first stop with a dot, else Build plan once approved, else The idea', () => {
-    expect(openingChapter(new Map([['decisions', 'wait'], ['flow', 'wait']]), true)).toBe('flow');
-    expect(openingChapter(new Map([['build', 'ready']]), false)).toBe('build');
-    expect(openingChapter(new Map(), true)).toBe('build');
-    expect(openingChapter(new Map(), false)).toBe('idea');
+describe('the chapter a plan opens on (owner ruling 2026-12-19, option A of plan-for-you)', () => {
+  it('is Build plan once approved, else The idea: a dot no longer picks it (what waits is on FOR YOU)', () => {
+    expect(openingChapter(true)).toBe('build');
+    expect(openingChapter(false)).toBe('idea');
   });
 });

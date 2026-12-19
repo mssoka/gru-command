@@ -526,7 +526,7 @@ describe('FOR YOU plan rows (#693 phase 2)', () => {
       conflictChange: { revision: 4, key: 'conflict-requirement-r3-abc', heistKey: 'shared-list', heistTitle: 'Shared list' },
     });
     expect(ownerPlanRows([changed])[0]).toMatchObject({
-      reason: 'build', headline: 'Version 4 is ready: approve Shared list\'s change', href: '/plan/plan-pantry',
+      reason: 'build', headline: 'Version 4 is ready: approve Shared list\'s change', href: '/plan/plan-pantry?build=1',
     });
   });
 
@@ -552,7 +552,7 @@ describe('FOR YOU plan rows (#693 phase 2)', () => {
     }
     expect(ownerPlanRows([ready])).toEqual([{
       kind: 'plan', actionId: 'owner-plan-build:plan-pantry', reason: 'build', ts: ready.updatedAt, plan: ready,
-      headline: 'The build plan for Pantry Pal is ready', href: '/plan/plan-pantry',
+      headline: 'The build plan for Pantry Pal is ready', href: '/plan/plan-pantry?build=1',
     }]);
     expect(PLAN_BUILD_ROW_CONSEQUENCE).toBe('Nothing is built until you approve it. Read it, untick what should wait, then approve.');
     // Good news, as a ready pull request is: the pill says ready, not question.
@@ -607,7 +607,7 @@ describe('FOR YOU plan rows (#693 phase 2)', () => {
     // One row for the plan: the failure, not "ready".
     expect(ownerPlanRows([failed])).toEqual([{
       kind: 'plan', actionId: 'owner-plan-repository:plan-pantry', reason: 'repository', ts: failure.failedAt, plan: failed,
-      headline: 'GC couldn\'t create pantry-pal for Pantry Pal', href: '/plan/plan-pantry',
+      headline: 'GC couldn\'t create pantry-pal for Pantry Pal', href: '/plan/plan-pantry?build=1',
       words: 'GitHub refused to create pantry-pal: your account may not create repositories there. Nothing was handed over.',
     }]);
     expect(ownerAttention(ownerRows(snapshot({ plans: [failed] })))).toBe('question');

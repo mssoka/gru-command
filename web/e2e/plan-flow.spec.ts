@@ -1,4 +1,5 @@
 import { expect, test, type Page } from '@playwright/test';
+import { answerQuestions, forYouRow } from './for-you.js';
 
 /**
  * "How it works", the flow diagram (#693 phase 2), against the mock's plan
@@ -36,9 +37,12 @@ async function planWithFlow(page: Page): Promise<void> {
   await expect(page).toHaveURL(/\/plan\/plan-[0-9a-f]{12}$/u);
   await page.locator('#plan-input').fill('A household app that knows what is in the pantry.');
   await page.locator('#plan-send').click();
-  await expect(page.locator('#plan-waiting .plan-q')).toHaveCount(2);
+  await expect(forYouRow(page, 'questions')).toContainText('Margo has 2 questions');
   await expect(page.locator('#plan-turn')).toHaveText('ready');
   await blueprintPane(page);
+  // A plan opens on The idea (owner ruling 2026-12-19, option A): the
+  // diagram is in How it works.
+  await page.locator('#plan-tab-flow').click();
   await expect(page.locator('#plan-flow')).toBeVisible();
 }
 
@@ -46,6 +50,21 @@ async function planWithFlow(page: Page): Promise<void> {
  * Blueprint opens on Margo: these tests are about the Blueprint. */
 async function blueprintPane(page: Page): Promise<void> {
   if (await page.locator('#plan-show-doc').isVisible()) await page.locator('#plan-show-doc').click();
+}
+
+/** Margo's two cards answered and her turn over: nothing waits in the
+ * plan, and FOR YOU above the room is its one thin dashed line. Back at How
+ * it works after her new version. */
+async function nothingWaits(page: Page): Promise<void> {
+  await answerQuestions(page);
+  const layer = page.locator('#plan-deck-layer');
+  await layer.getByRole('button', { name: 'Lock it in' }).click();
+  await layer.getByRole('button', { name: 'Lock it in' }).click();
+  await layer.locator('.plan-deck__card--end').getByRole('button', { name: 'Done' }).click();
+  await expect(page.locator('#plan-for-you')).toHaveAttribute('data-state', 'clear');
+  await expect(page.locator('#plan-turn')).toHaveText('ready');
+  await page.locator('#plan-tab-flow').click();
+  await expect(page.locator('#plan-flow')).toBeVisible();
 }
 
 // The large view moves the diagram out of #plan-flow into a layer over the page.
@@ -153,7 +172,7 @@ test('Expand sits on the heading\'s line, under the picture on a phone, never on
 
 test('the deck\'s end screen leads to "How it works": the deck closes and the large view opens', async ({ page }) => {
   await planWithFlow(page);
-  await page.locator('#plan-deck-open').click();
+  await answerQuestions(page);
   const layer = page.locator('#plan-deck-layer');
   await page.emulateMedia({ reducedMotion: 'reduce' });
   await layer.getByRole('button', { name: 'Lock it in' }).click();
@@ -422,6 +441,9 @@ async function chapterDrawing(page: Page): Promise<{ readonly scale: number; rea
 test('in its chapter the drawing fills the free height, keeping its shape, so its words read at 1440 and wider without Expand; ‹ and › move it, Expand still opens it large (owner 2026-12-19)', async ({ page }) => {
   await page.emulateMedia({ reducedMotion: 'reduce' });
   await planWithFlow(page);
+  // Nothing waits: FOR YOU is its thin dashed line (one thing waiting is
+  // the next test's).
+  await nothingWaits(page);
   await expect(page.locator('#plan-tab-flow')).toHaveAttribute('aria-selected', 'true');
   const flow = page.locator('#plan-flow');
   const view = flow.locator('.plan-flow__view');
@@ -467,6 +489,38 @@ test('in its chapter the drawing fills the free height, keeping its shape, so it
   expect(Math.min(wide.viewWidth - wide.canvasWidth, wide.freeUnder)).toBeLessThanOrEqual(20);
   expect(wide.frameBottom).toBeLessThanOrEqual(wide.panelBottom + 1);
   await expect(on).toBeHidden();
+});
+
+test('at 1440 by 900 with one thing waiting the road stays readable under FOR YOU: never under the floor (0.88, a decision\'s title 11px), the chapter scrolling inside itself and ‹ and › as before; the page does not scroll and Margo\'s composer and Next stay in view (lead 2026-12-19)', async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  await planWithFlow(page);
+  await expect(page.locator('#plan-for-you .plan-fy__row')).toHaveCount(1);
+  const flow = page.locator('#plan-flow');
+  const drawn = await chapterDrawing(page);
+  expect(drawn.scale, 'never under the floor').toBeGreaterThanOrEqual(0.88);
+  const smallest = await flow.evaluate((root) => {
+    const svg = root.querySelector('.plan-flow__svg')!;
+    const scale = root.querySelector('.plan-flow__canvas')!.getBoundingClientRect().width / Number(svg.getAttribute('viewBox')!.split(' ')[2]);
+    return Math.min(...[...root.querySelectorAll('.plan-flow__title')].map((title) => parseFloat(getComputedStyle(title).fontSize) * scale));
+  });
+  expect(smallest, 'every step title 11px or more').toBeGreaterThanOrEqual(11);
+  // The chapter scrolls inside itself for the rest of the road; the page
+  // does not, and Margo's composer and Next stay where they are.
+  const panel = page.locator('#plan-chapter-panel');
+  expect(await panel.evaluate((element) => element.scrollHeight > element.clientHeight + 1), 'the chapter scrolls').toBe(true);
+  expect(await page.evaluate(() => document.documentElement.scrollHeight - window.innerHeight), 'the page does not scroll').toBeLessThanOrEqual(0);
+  await expect(page.locator('#plan-input')).toBeInViewport({ ratio: 1 });
+  await expect(page.locator('#plan-chapter-next')).toBeInViewport({ ratio: 1 });
+  // Scrolled to its foot, the whole road is in the chapter.
+  await panel.evaluate((element) => { element.scrollTop = element.scrollHeight; });
+  const foot = await chapterDrawing(page);
+  expect(foot.frameBottom).toBeLessThanOrEqual(foot.panelBottom + 1);
+  // Wider than the column it moves sideways with ‹ and ›, as before.
+  expect(drawn.sideways).toBe(true);
+  await flow.getByRole('button', { name: 'On along the road' }).click();
+  await expect.poll(() => flow.locator('.plan-flow__view').evaluate((element) => element.scrollLeft)).toBeGreaterThan(0);
+  await expect(page.locator('#plan-input')).toBeInViewport({ ratio: 1 });
 });
 
 test('at 1440 behind the scenes on, the whole drawing shows: no lane loses its right edge', async ({ page }) => {
