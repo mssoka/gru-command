@@ -2404,6 +2404,30 @@ describe('the deck on the Plan room page', () => {
     expect(document.activeElement).toBe(button);
   });
 
+  it('puts the focus back on the end card when the deck opened from it is put away', async () => {
+    const h = harness({ mountDeck: mountPlanDeck });
+    const view = h.views.get(PLAN)!;
+    h.views.set(PLAN, { ...view, blueprint: { planId: PLAN, revision: 3, createdAt: 't', format: 2, document: exampleDocument(PANTRY_AGREED) } });
+    await h.view.start();
+    h.$<HTMLButtonElement>('#plan-tab-build').click();
+    h.$<HTMLButtonElement>('#plan-chapter-next').click();
+    const answer = h.$<HTMLButtonElement>('#plan-end-waiting button');
+    answer.focus();
+    answer.click();
+    const layer = h.$('#plan-deck-layer');
+    expect(document.activeElement).toBe(layer.querySelector('.plan-deck__card'));
+    document.activeElement!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+    expect([layer.hidden, document.activeElement === h.$('#plan-end-waiting button')]).toEqual([true, true]);
+    // Every card answered meanwhile: its button went, and the end card takes it.
+    answer.click();
+    h.views.set(PLAN, { ...h.views.get(PLAN)!, questions: [] });
+    h.stream().onEvent({ type: 'plan' });
+    await h.settle();
+    layer.querySelector<HTMLElement>('.plan-deck__card')?.focus();
+    layer.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+    expect([layer.hidden, document.activeElement === h.$('#plan-chapter-end')]).toEqual([true, true]);
+  });
+
   it('Escape never drops typed words: the note and "What instead?" are there again when the deck reopens', async () => {
     const h = harness({ mountDeck: mountPlanDeck });
     await h.view.start();

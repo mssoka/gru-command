@@ -137,7 +137,8 @@ empty card. A phase-1 Blueprint (one text) is not paged.
   each stop, Home and End jump to the first and last.
 - **The end card.** At Build plan, Next reads **Finish** and shows the end
   card, which takes the focus: what waits ("3 questions wait on you." with
-  **Answer the deck**; one question by its words; other things with
+  **Answer the deck**, whose deck gives the focus back to it when put
+  away, or to the card once nothing waits; one question by its words; other things with
   **See what waits**; or "Nothing waits on you. Margo carries on with the
   plan as it is."), how the build plan stands ("Build plan · next up." and
   "It is ready for you to approve." or "A minion is building X.", with

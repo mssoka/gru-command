@@ -378,6 +378,13 @@ export class PlanChapters {
     if (this.ending) this.fillEnd();
   }
 
+  /** Put the focus on the end card's control named `key` (its
+   * `data-focus`), or on the card when its row went. */
+  focusEnd(key: string): void {
+    const twin = this.endRows.querySelector<HTMLElement>(`[data-focus="${CSS.escape(key)}"]`);
+    (twin ?? this.end).focus({ preventScroll: true });
+  }
+
   /** Bring `target` into view from a link: open the chapter it is in (no
    * slide, the focus left where the caller puts it), then flash it. A spot
    * outside every chapter (the notes' tray, the line over an earlier

@@ -367,6 +367,8 @@ export class PlanRoomView {
   /** Enter/newline, touch enterkeyhint and auto-grow, shared with Gru's chat. */
   private readonly composer: ComposerBehavior;
   private stickToBottom = true;
+  /** The deck up was opened from the end card's Answer the deck. */
+  private deckFromEnd = false;
   /** A read of the plan list out for the picker; null with none. */
   private listing: Promise<void> | null = null;
   /** Watches the log's box; null where the browser has no ResizeObserver. */
@@ -1934,13 +1936,18 @@ export class PlanRoomView {
     if (this.deckPlanId !== null) this.closedDecks.set(this.deckPlanId, deck);
     this.deckPlanId = null;
     const hadFocus = this.deckLayer.contains(document.activeElement);
+    const fromEnd = this.deckFromEnd;
+    this.deckFromEnd = false;
     deck.destroy();
     this.deckLayer.replaceChildren();
     this.deckLayer.hidden = true;
     document.body.classList.remove('plan-deck-open');
     this.behindDeck(false);
-    // Back where the owner opened it, or on what waits when nothing does.
-    if (hadFocus) this.waitingFocus().focus({ preventScroll: true });
+    // Back where the owner opened it: the end card's Answer the deck (the
+    // card itself once nothing waits), else Answer the deck by the chip, or
+    // the chip when nothing waits.
+    if (hadFocus && fromEnd && this.chapters.atEnd) this.chapters.focusEnd('end:deck');
+    else if (hadFocus) this.waitingFocus().focus({ preventScroll: true });
   }
 
   // ------------------------------------------------------------------
@@ -2624,7 +2631,11 @@ export class PlanRoomView {
       const answer = el('button', 'pp-btn plan-sm plan-chapter__end-act', 'Answer the deck');
       answer.type = 'button';
       answer.dataset['focus'] = 'end:deck';
-      answer.addEventListener('click', () => this.openDeck());
+      answer.addEventListener('click', () => {
+        this.openDeck();
+        // Put away, the deck gives the focus back here.
+        this.deckFromEnd = this.deck !== null;
+      });
       wait.append(el('span', 'plan-chapter__spacer'), answer);
     } else if (count > 0) {
       wait.dataset['tone'] = 'wait';
