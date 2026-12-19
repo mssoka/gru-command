@@ -162,8 +162,13 @@ band, for this plan (owner ruling 2026-12-19, option A of
   that leaves heists Approve offers now (the build rules' `firstTicks`)
   keeps the build plan open under its row instead: the waves say what was
   approved, with **Approve the rest**.
-- **Nothing waiting** is one thin dashed line: "Nothing waits on you in
-  Pantry Pal".
+- **Nothing waiting** is one thin dashed line, 28 px tall in the page's
+  top padding: "Nothing waits on you in Pantry Pal". The room keeps
+  nearly its full height then.
+- **At 1440 by 900** one waiting row leaves the chapter about 400 px (How
+  it works at its floor size, the chapter scrolling for the rest); three
+  leave it about 290 px, every chapter still usable by scrolling inside
+  it, Margo's composer and Next in view.
 - **Counts.** The PLAN and BUILD tabs carry a coral count on both pages
   (PLAN: what waits in plans; BUILD: its whole band), and each plan in
   the picker says "· 2 for you" or "· nothing waits". None at zero, none
@@ -423,7 +428,12 @@ open, and to change a step.
   there fills the chapter's free height, keeping its shape (owner 2026-12-19:
   at 1440 it was drawn at about half size, 7 px words, with half the
   chapter empty under it), up to full size, so its words read without
-  Expand; Your notes follow it as the chapter scrolls. Wider than the
+  Expand; Your notes follow it as the chapter scrolls. It is never drawn
+  smaller than 0.88 there, where every step title reads at 11 px or more
+  (a decision's, 12.5 in the drawing, is the smallest): when FOR YOU
+  above the room leaves the chapter shorter than that, the road keeps
+  that size and the chapter scrolls inside itself; the page does not, so
+  Margo's composer and Next stay in view (lead ruling 2026-12-19). Wider than the
   column it moves sideways there too: **‹** and **›** under it (keyboard
   stops of their own, which move the road and open nothing), a swipe or
   the trackpad, with no scrollbar. A road that fits the column whole at
