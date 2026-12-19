@@ -3629,6 +3629,16 @@ describe('the Blueprint as six chapters in the room (owner ruling 2026-12-19, lo
     h.$<HTMLButtonElement>('.plan-bp__cdone').click();
     await h.settle();
     expect([marked(), h.$('#plan-chapter-empty').nextElementSibling === h.$('#plan-doc-body')]).toEqual([[], true]);
+    // Finish while comparing puts What changed? away: it is not left pressed
+    // over the end card, and the end card keeps the focus.
+    h.$<HTMLButtonElement>('.plan-bp__comparebtn').click();
+    await h.settle();
+    h.$<HTMLButtonElement>('#plan-tab-build').click();
+    h.$<HTMLButtonElement>('#plan-chapter-next').click();
+    await h.settle();
+    expect([h.$('#plan-chapter-end').hidden, h.$('.plan-bp__comparebtn').getAttribute('aria-pressed'), h.root.querySelector('.plan-bp__compare'), marked()])
+      .toEqual([false, 'false', null, []]);
+    expect(document.activeElement).toBe(h.$('#plan-chapter-end'));
     document.body.replaceChildren();
 
     // A version written before the Blueprint had chapters is compared as

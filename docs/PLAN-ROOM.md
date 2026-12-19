@@ -127,7 +127,8 @@ empty card. A phase-1 Blueprint (one text) is not paged.
   under the comparison ("Nothing in How it works changed from version 2
   to version 3."). Two versions compared as one text (one written before
   the Blueprint had chapters), or that cannot be compared, are shown
-  whole, not paged.
+  whole, not paged. Finish puts What changed? away: the end card is about
+  the plan as it stands.
 
 - **Moving.** Under the card, **‹ Back: <previous>**, "N of 6" and a big
   yellow **Next: <next> ›** (Back is not shown on the first chapter). The

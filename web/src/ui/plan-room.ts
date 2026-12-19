@@ -887,7 +887,12 @@ export class PlanRoomView {
       body: this.docBody,
       version: () => this.view?.blueprint?.revision ?? null,
       endRows: (into) => this.fillEnd(into),
-      onChange: () => this.openWaiting(false),
+      onChange: (_key, ending) => {
+        this.openWaiting(false);
+        // The end card is about the plan as it stands: What changed? is
+        // put away, not left pressed over it.
+        if (ending) this.drawAlone(() => this.blueprint.endComparing());
+      },
     });
     // A phase-1 Blueprint is one text: what was decided is listed under it,
     // as a document lists it in its Decisions chapter.

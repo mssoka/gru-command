@@ -215,6 +215,9 @@ export interface BlueprintPartHandle {
   /** The sections: back to the latest version from an earlier one or What
    * changed?, as Back to the latest does, leaving the focus where it is. */
   showLatest?(): void;
+  /** The sections: put What changed? away, back to the version it
+   * compared, leaving the focus where it is (Finish over a comparison). */
+  endComparing?(): void;
   /** The flow part: open this step's panel, in view, with the focus in it;
    * false when the drawing shown has no such step. */
   showStep?(id: string): boolean;
@@ -288,6 +291,8 @@ export interface PlanBlueprintHost {
    * version: an earlier one or What changed? goes back to the latest
    * first. False when no diagram is drawn, or its part has no full view. */
   showFlow(): boolean;
+  /** What changed? is put away, if it is up; the focus is left where it is. */
+  endComparing(): void;
   /** Margo's turn changed: the build part says whether Approve waits. */
   setTurn(turn: BlueprintTurn): void;
   /** "Waiting on you"'s way to Approve, at the latest version: false when
@@ -545,6 +550,9 @@ export function mountPlanBlueprint(root: HTMLElement, parts: PlanBlueprintParts 
       drawFlow();
       drawBuild();
       sectionsPart.update(view);
+    },
+    endComparing(): void {
+      if (reading.kind === 'compare') sectionsPart?.endComparing?.();
     },
     showApprove(): boolean {
       if (reading.kind !== 'latest') sectionsPart?.showLatest?.();
@@ -1260,6 +1268,12 @@ class SectionsPart implements BlueprintPartHandle {
     this.endCompare();
     this.draw();
     this.find('[data-focus="compare"]')?.focus({ preventScroll: true });
+  }
+
+  endComparing(): void {
+    if (this.disposed || this.comparing === null) return;
+    this.endCompare();
+    this.draw();
   }
 
   // ── The assumption panel ──
