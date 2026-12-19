@@ -48,7 +48,12 @@ The page shows, for the plan picked in the top bar (or a new one started
 there, with or without a managed repository), two panes side by side
 (owner ruling 2026-12-19, look C "Chapters" of
 `.lavish/plan-interface/plan-interface.html`): Margo (about 380 px) and the
-Blueprint (the rest, about 1000 px at 1440). The room fits the window: the
+Blueprint (the rest, about 1000 px at 1440). On a wider desktop the room
+takes the whole window as BUILD does (owner 2026-12-19: "if it's the only
+item it should take the available realestate"): Margo grows to 440 px at
+most and the Blueprint takes the rest, its lines kept readable (The idea's
+blocks side by side, a block and a one-column chapter a page wide at most,
+880 px, and prose 72 characters). The room fits the window: the
 page does not scroll, the conversation's log and a long chapter scroll
 inside their panes, and the composer, the road and Next stay on screen.
 Below 720 px tall, or under 1100 px wide (a phone, 200% zoom), fitting

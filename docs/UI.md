@@ -747,8 +747,12 @@ whose card types the client uses too.
   while it was out stay), attachment chips above the input, and stick-to-bottom with
   **↓ Latest** while the reader is in history (kept when a phone's switch
   shows the log again or its box changes size). The room fits the window at
-  1100px and wider and 720px tall or more: two panes, Margo (380 px) and
-  the Blueprint; the page does not scroll, the log and a long chapter
+  1100px and wider and 720px tall or more: two panes across the whole
+  window, as BUILD is, Margo (380 px, growing to 440 px on a window
+  2000px wide or more) and the Blueprint (the rest; in a wide pane The idea
+  puts its blocks side by side and a block, a one-column chapter, the notes
+  and What changed? keep to a page's width, 880 px, prose to 72
+  characters); the page does not scroll, the log and a long chapter
   scroll inside, and the composer stays at the pane's foot. Shorter or
   narrower, the page scrolls to give the chapter half the window or more,
   opening at its top, and Margo's pane keeps the window's height. A requirement id she names that the

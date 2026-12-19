@@ -343,6 +343,54 @@ test('desktop: the page stays put; the conversation and a long chapter each scro
   expect(await page.locator('#plan-chapter-panel').evaluate((panel) => panel.scrollTop)).toBe(0);
 });
 
+test('a wide desktop window: the room takes the whole window, Margo keeps 380 to 440px and the Blueprint the rest, and its lines stay readable (owner 2026-12-19)', async ({ page }) => {
+  // The card slides on with a slight turn: measured still.
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await pair(page);
+  await page.goto('/plan');
+  await startPlan(page, 'Pantry Pal');
+  await page.locator('#plan-input').fill('A household app that knows what is in the pantry.');
+  await page.locator('#plan-send').click();
+  await expect(page.locator('#plan-doc-title')).toHaveText('Blueprint · version 1');
+  const room = () => page.evaluate(() => {
+    const rect = (selector: string) => document.querySelector(selector)!.getBoundingClientRect();
+    const panes = rect('.plan-room__panes');
+    const blocks = [...document.querySelectorAll<HTMLElement>('#plan-chapter-panel .plan-bp__block')].filter((block) => block.offsetParent !== null);
+    // Each line of prose: a paragraph's width, and a requirement row's.
+    const lines = [...document.querySelectorAll<HTMLElement>('#plan-chapter-panel :is(.plan-bp__md > p, .plan-bp__req)')].filter((line) => line.offsetParent !== null);
+    return {
+      left: Math.round(panes.left),
+      right: Math.round(window.innerWidth - panes.right),
+      margo: Math.round(rect('#plan-talk').width),
+      blueprint: Math.round(rect('.plan-doc').width),
+      blockTops: [...new Set(blocks.map((block) => Math.round(block.getBoundingClientRect().top)))].length,
+      blocks: blocks.length,
+      widest: Math.max(0, ...lines.map((line) => Math.round(line.getBoundingClientRect().width))),
+    };
+  });
+  // At 1440 as the Chapters ruling draws it: Margo 380px, the Blueprint the rest.
+  await page.locator('#plan-tab-idea').click();
+  const narrow = await room();
+  expect([narrow.left, narrow.right, narrow.margo, narrow.blueprint]).toEqual([20, 20, 380, 1014]);
+  // At 2000 and 2560 the room reaches both edges of the window as BUILD does;
+  // Margo grows to 440px and no more.
+  for (const [width, height, margo] of [[2000, 1240, 440], [2560, 1300, 440]] as const) {
+    await page.setViewportSize({ width, height });
+    await page.locator('#plan-tab-idea').click();
+    const idea = await room();
+    expect([idea.left, idea.right, idea.margo], `${width}px`).toEqual([20, 20, margo]);
+    expect(idea.blueprint, `${width}px`).toBe(width - 40 - margo - 6);
+    // The idea's four blocks stand side by side, one row.
+    expect([idea.blocks, idea.blockTops], `${width}px`).toEqual([4, 1]);
+    // No line of prose runs across the pane: a page's width at most.
+    await page.locator('#plan-tab-requirements').click();
+    const requirements = await room();
+    expect(requirements.widest, `${width}px`).toBeGreaterThan(400);
+    expect(requirements.widest, `${width}px`).toBeLessThanOrEqual(880);
+  }
+});
+
 test('desktop short window: the chapter keeps half the window, the page scrolls to the road and Next, and Margo\'s pane stays on screen with its composer (review 2026-12-19)', async ({ page }) => {
   await page.setViewportSize({ width: 1280, height: 560 });
   await pair(page);
