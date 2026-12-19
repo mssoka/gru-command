@@ -357,7 +357,9 @@ export class ResearchPanel {
     this.stage.hidden = nodes.length === 0;
     if (asked && this.askReveal) {
       this.askReveal = false;
-      this.revealTop(this.stage.querySelector<HTMLElement>('.plan-research__ask'));
+      // The whole ask, its question box with it: under FOR YOU the
+      // Blueprint can start low enough that only its title shows.
+      this.revealWhole(this.stage.querySelector<HTMLElement>('.plan-research__ask'));
     }
     if (this.runningReveal) {
       this.runningReveal = false;
