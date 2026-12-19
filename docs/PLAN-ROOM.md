@@ -499,9 +499,12 @@ check: GC takes her writes only during the turn of the plan they name.
   quiet window of 90 seconds since the last answer while cards still wait.
   Each owner answer writes a durable wake claim on its
   `plan.question.answered` event (`wakeClaim`: plan id, card key,
-  `answered_at`), and a wake consumes it with a `plan.answer-wake.claimed`
-  event, so a replay, retry or restart never wakes twice; answers from
-  before wake claims existed wake nobody on boot. An owner answer resets
+  `answered_at`). The turn that reads it spends it as it begins, in the
+  same write as its read, with a `plan.answer-wake.claimed` event, and
+  ends any quiet window armed for it: a replay, retry or restart never
+  wakes twice, and a stop while the turn still waits in the queue or its
+  quiet window keeps the claim for the boot. Answers from before wake
+  claims existed wake nobody on boot. An owner answer resets
   the follow-up limit, as a message does. A keep or star, a conflict card
   answered "Leave the plan as it is", and anything on an archived plan
   start no turn.
@@ -525,7 +528,10 @@ check: GC takes her writes only during the turn of the plan they name.
 - **A turn cut off by a service restart leaves no line.** The message or
   answers are still owed: the conversation says how many are (`owed`,
   `owedAnswers`), with the turn `idle`, and a page offers the retry from
-  that. A turn cut off by supervision restarting her session (when it hangs)
+  that. One exception: a turn cut off while owner answers that carry a
+  wake claim were unread starts again on boot, once (its read still says
+  it runs; a turn that ends, well or not, says it does not), so a restart
+  loses no answer's wake. A turn cut off by supervision restarting her session (when it hangs)
   is a failed turn: it says "Margo stopped before she finished (…)", and what
   it owed stays owed. None of what she said in that turn is kept.
 - **What she is told about the cards.** Each turn lists what differs from

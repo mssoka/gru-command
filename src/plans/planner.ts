@@ -96,13 +96,15 @@ export type PlanStreamEvent =
 export type PlannerLedger = Pick<
   LedgerApi,
   'addPlanOwnerMessage' | 'sendPlanNotes' | 'pendingPlanMessages' | 'listPlanMessages' | 'getPlanView' | 'beginPlannerTurn' | 'endPlannerTurn' | 'recordPlannerReply' | 'recordPlanNotice' | 'getPlanMessageMedia' | 'getPlanPicture'
-  | 'plannerUnreadOwnerAnswers' | 'plannerOwedAnswers' | 'planAnswerWakeClaims' | 'claimPlanAnswerWakes'
+  | 'plannerUnreadOwnerAnswers' | 'plannerOwedAnswers' | 'planAnswerWakeClaims' | 'claimPlanAnswerWakes' | 'plannerTurnCutWithAnswers'
 >;
 
 export interface PlannerOptions {
   readonly ledger: PlannerLedger;
   /** Plans whose turns a boot should seed: unclaimed owner-answer wake
-   * claims (answers from before wake claims existed carry none). */
+   * claims (answers from before wake claims existed carry none), a turn
+   * GC's stop cut off while it owed claimed answers, and conflict answers
+   * no version is drawn from. */
   readonly pendingTurnPlans?: () => readonly string[];
   readonly bus: EventBus;
   /** The supervised planner slot: the live session, or a new one. */
@@ -688,10 +690,11 @@ export function createPlanner(options: PlannerOptions): Planner {
     return true;
   }
 
-  /** Claim pending owner-answer wakes and queue one turn for them. Claims
-   * are consumed before the queue is touched: a replay, a retry or a
-   * restart cannot wake twice on the same answer, while a claim left
-   * unclaimed by a crash during its quiet window is seeded on boot. */
+  /** Queue one turn for pending owner-answer wakes. The claims stay
+   * pending until a turn of hers begins and reads them
+   * (`beginPlannerTurn` spends them with its read), so a stop while the
+   * turn waits in the queue or its quiet window keeps them for the boot,
+   * and once a turn began they never wake again. */
   function wakeForAnswers(planId: string): void {
     if (disposed) return;
     let view: PlanView;
@@ -708,8 +711,8 @@ export function createPlanner(options: PlannerOptions): Planner {
       ledger.claimPlanAnswerWakes(planId);
       return;
     }
-    const claimed = ledger.claimPlanAnswerWakes(planId);
-    if (claimed.length === 0) return;
+    // None pending: a turn of hers began and read them already.
+    if (ledger.planAnswerWakeClaims(planId).length === 0) return;
     followUps.delete(planId);
     schedule(planId);
   }
@@ -845,14 +848,18 @@ export function createPlanner(options: PlannerOptions): Planner {
     // the plan herself: the next turn lists what changed after it, and what
     // she writes records what she knew.
     const read = ledger.beginPlannerTurn(planId);
+    // The turn read every answer given so far and spent their wake claims:
+    // a quiet window armed for them has nothing left to wake her for.
+    if (clearAnswerTimer(planId)) announce(planId);
     let endedWell = false;
     try {
       endedWell = await serveTurn(planId, read, { owed, history, owedIds, through, handle });
       return endedWell && owesFollowUp(planId);
     } finally {
       // A turn that did not end with a reply dealt with nothing, and what is
-      // written after it is outside any turn.
-      if (!endedWell) {
+      // written after it is outside any turn. One GC's stop cut off keeps
+      // its read running: that is how the boot knows the turn never ended.
+      if (!endedWell && !disposed) {
         try {
           ledger.endPlannerTurn(planId);
         } catch (error) {
@@ -1044,12 +1051,15 @@ export function createPlanner(options: PlannerOptions): Planner {
         }
         if (view.plan.status !== 'planning') continue;
         followUps.delete(planId);
-        if (ledger.planAnswerWakeClaims(planId).length > 0) wakeOnOwnerAnswer(planId);
         // A conflict answer with a change (including one recorded before
-        // wake claims existed) owes its turn at once: the minion is held.
-        if (pendingConflictAnswers(view).length > 0) {
+        // wake claims existed) owes its turn at once: the minion is held. So
+        // does a turn the stop cut off while it owed claimed answers: it had
+        // begun already. Other claimed answers wake as an answer does.
+        if (pendingConflictAnswers(view).length > 0 || ledger.plannerTurnCutWithAnswers(planId)) {
           if (clearAnswerTimer(planId)) announce(planId);
           schedule(planId);
+        } else if (ledger.planAnswerWakeClaims(planId).length > 0) {
+          wakeOnOwnerAnswer(planId);
         }
       }
     },
