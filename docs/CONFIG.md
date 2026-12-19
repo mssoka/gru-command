@@ -187,7 +187,9 @@ The section is optional. Without it, nothing changes.
   the key is sent to paired browsers through the board snapshot. The boot
   step reads it and removes it from the environment, so it never reaches a
   process the service starts (agents, hooks, test runs). Use a dedicated
-  beta key and keep the config private as with any `[env]` value.
+  beta key and keep the config private as with any `[env]` value. With a
+  key, the daily card's writer (`[lessons] daily_card_writer`) also asks
+  for the GIF's moods; without one it writes the line alone.
 - **When it applies.** The service reads `[env]` once, at boot, right after
   it loads the config and before it starts any provider, client or child
   process. Every boot reads it: `gru start`, `gru restart`, `gru update`,
@@ -509,7 +511,7 @@ managed_repos = ["project-a", "project-c"]
 # GRU_COMMAND_HOME setups emit their exact absolute dir by design.
 data_dir = "~/.gru-command"
 # New default settings this file has been checked against, applied at service start; leave this line as it is.
-defaults_version = 3
+defaults_version = 4
 
 [server]
 # Bind address. Loopback is safest; use a LAN address (or 0.0.0.0 for all
@@ -782,6 +784,11 @@ chapter_cap_bytes = 4096
 index_cap_bytes = 1024
 # Maximum pointer lines injected into one briefing/directive.
 max_references = 3
+# The Break Room card: once a day, one small session on Bob's model
+# writes a sentence of plain wisdom for the day's lesson (and, with a
+# GIPHY key, the moods for its GIF). false = no call; the card shows
+# GC's own words for the lesson's mood.
+daily_card_writer = true
 
 [silas]
 # Hosted ops session (Silas): closes the delivered→PR→review loop and
