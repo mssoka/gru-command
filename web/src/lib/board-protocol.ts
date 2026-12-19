@@ -733,12 +733,26 @@ export interface BreakRoomLessonView {
   readonly text: string;
 }
 
+/** The card's line for the day's lesson (src/lessons/daily-card.ts): one
+ * sentence of plain wisdom, written for the lesson in Gru's voice (`gru`)
+ * or GC's own words for its mood (`code`), and the GIF moods the browser
+ * searches in order ("minions <mood>", then plain "minions"). */
+export interface BreakRoomCardView {
+  readonly adage: string;
+  readonly source: 'gru' | 'code';
+  readonly gif: readonly string[];
+}
+
 export interface BreakRoomView {
   /** UTC day (`YYYY-MM-DD`) the lesson was selected for. */
   readonly date: string;
   readonly lesson: BreakRoomLessonView | null;
   /** GIPHY beta key for the browser's client-side call; null when unset. */
   readonly giphyApiKey: string | null;
+  /** Absent on servers from before the daily card; null without a lesson
+   * (or when a malformed card was dropped). The card then shows the
+   * lesson's title. */
+  readonly card?: BreakRoomCardView | null;
 }
 
 /** Managed repository overview (owner-approved compact rows A): one
@@ -1927,7 +1941,24 @@ function isBreakRoomLessonView(value: unknown): value is BreakRoomLessonView {
   );
 }
 
-function isBreakRoomView(value: unknown): value is BreakRoomView {
+/** The server's caps (src/lessons/daily-card.ts): 140 characters, two
+ * written moods and the code-only one, each one lowercase word. */
+const BREAK_ROOM_ADAGE_MAX_CHARS = 140;
+const BREAK_ROOM_GIF_MOODS_MAX = 3;
+
+function isBreakRoomCardView(value: unknown): value is BreakRoomCardView {
+  return (
+    isRecord(value) &&
+    typeof value.adage === 'string' && hasVisibleCharacters(value.adage) && value.adage.length <= BREAK_ROOM_ADAGE_MAX_CHARS &&
+    (value.source === 'gru' || value.source === 'code') &&
+    Array.isArray(value.gif) && value.gif.length <= BREAK_ROOM_GIF_MOODS_MAX &&
+    value.gif.every((mood) => typeof mood === 'string' && /^[a-z]{3,12}$/u.test(mood) && !mood.startsWith('minion'))
+  );
+}
+
+/** The block without its card: what is checked first, so a malformed card
+ * alone never hides the lesson. */
+function isBreakRoomBlock(value: unknown): value is BreakRoomView {
   if (!isRecord(value)) return false;
   if (typeof value.date !== 'string' || !/^\d{4}-\d{2}-\d{2}$/u.test(value.date)) return false;
   if (!(value.lesson === null || isBreakRoomLessonView(value.lesson))) return false;
@@ -1936,12 +1967,18 @@ function isBreakRoomView(value: unknown): value is BreakRoomView {
   return true;
 }
 
+function isBreakRoomView(value: unknown): value is BreakRoomView {
+  return isBreakRoomBlock(value) && (value.card === undefined || value.card === null || isBreakRoomCardView(value.card));
+}
+
 /** The crew rail's Break Room is decoration: a malformed block (a hand-edited
  * lesson the validator refuses, say) is dropped, so the card hides, never
- * the whole snapshot. Anything else passes through unchanged for
- * `isValidSnapshot` to judge. */
+ * the whole snapshot; a malformed card alone is dropped from a block that
+ * is otherwise fine, so the lesson still shows. Anything else passes
+ * through unchanged for `isValidSnapshot` to judge. */
 export function withoutMalformedBreakRoom(value: unknown): unknown {
   if (!isRecord(value) || value.breakRoom === undefined || value.breakRoom === null || isBreakRoomView(value.breakRoom)) return value;
+  if (isBreakRoomBlock(value.breakRoom)) return { ...value, breakRoom: { ...value.breakRoom, card: null } };
   return { ...value, breakRoom: null };
 }
 

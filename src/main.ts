@@ -125,6 +125,8 @@ import { uploadsDirNeedsHardening } from './attachments/resolver.js';
 import { JournalStore } from './lessons/journal.js';
 import { BibleStore } from './lessons/bible.js';
 import { DailyLessonCache } from './lessons/daily.js';
+import { DailyCardStore } from './lessons/daily-card-store.js';
+import { DailyCardWriter, dailyCardSessionDir } from './lessons/daily-card-writer.js';
 import { createBibleReferences } from './lessons/references.js';
 import {
   DreamEngine,
@@ -644,11 +646,6 @@ async function main(): Promise<number> {
     stamp: () => statSync(bible.chaptersDir).mtimeMs,
     onReadFailed: (error) => logger.log('warn', 'Break Room lesson could not be read — retrying at most once a minute', { error: String(error) }),
   });
-  const breakRoomView = (): BreakRoomView | null => {
-    if (!config.lessons.enabled) return null;
-    const { date, lesson } = dailyLessons.view();
-    return { date, lesson, giphyApiKey: breakRoomGiphyKey };
-  };
   const lessonsCapture = createSessionLessonsCapture({
     journal,
     log: (level, msg, fields) => logger.log(level, msg, fields),
@@ -750,6 +747,46 @@ async function main(): Promise<number> {
     },
     prepareWorkerTurn: laneHooks.beforeWorkerTurn,
   });
+  // The Break Room card's daily line (owner rulings 2026-12-19): one small
+  // isolated session on Bob's role and model per UTC day and lesson, in
+  // Gru's voice, cached durably. The snapshot only reads the cache; the
+  // session runs from the writer's own timer (started below with the other
+  // helpers), takes a place and a review turn only when both are free now,
+  // and never waits for either, so it never holds up a minion.
+  const dailyCardStore = new DailyCardStore(join(config.dataDir, 'break-room', 'cards.json'), (level, msg, fields) => logger.log(level, msg, fields));
+  dailyCardStore.load();
+  const dailyCardWriter = new DailyCardWriter({
+    store: dailyCardStore,
+    lesson: () => dailyLessons.view(),
+    enabled: () => config.lessons.enabled && config.lessons.dailyCardWriter,
+    wantPhrases: breakRoomGiphyKey !== null,
+    names: () => managedRepos.names(),
+    tryPlace: () => registry.tryReserveResident(),
+    tryTurn: async (id) => {
+      // Only a turn that is free now: the gate calls `queued` at once when
+      // it would wait, and the abort takes the entry out of its queue.
+      const busy = new AbortController();
+      try {
+        return await pacing.gate.acquireReviewTurn({ id, label: 'Break Room card', signal: busy.signal, queued: () => busy.abort() });
+      } catch (error) {
+        if (busy.signal.aborted) return null;
+        throw error;
+      }
+    },
+    spawn: async (policy, place, signal) => {
+      const handle = await registry.spawnWithResident('bob', { cwd: dailyCardSessionDir(join(config.dataDir, 'break-room', 'session')), signal, isolatedReview: policy }, place);
+      ledger.registerAgent({ id: handle.id, role: 'bob', label: 'daily card', sessionFile: handle.sessionFile, parentage: 'top-level' });
+      return handle;
+    },
+    dispose: (handle) => registry.disposeHandle(handle),
+    limitPatterns: compileRateLimitPatterns(config.pacing),
+    log: (level, msg, fields) => logger.log(level, msg, fields),
+  });
+  const breakRoomView = (): BreakRoomView | null => {
+    if (!config.lessons.enabled) return null;
+    const { date, lesson } = dailyLessons.view();
+    return { date, lesson, giphyApiKey: breakRoomGiphyKey, card: dailyCardWriter.card(date, lesson) };
+  };
   // How each plan's build stands (#693 phase 3): the PLANS band, the job
   // rows, the plan routes and the Plan room's stream read it. A head GC
   // merges by itself (#702) is "merging", never one for the owner: the same
@@ -2368,6 +2405,8 @@ async function main(): Promise<number> {
     limitPatterns: compileRateLimitPatterns(config.pacing),
     log: (level, msg, fields) => logger.log(level, msg, fields),
   });
+  dailyCardWriter.start();
+  serviceStop.signal.addEventListener('abort', () => { void dailyCardWriter.stop(); }, { once: true });
   // Research filming (#722): GC's camera films a page the owner confirmed
   // from a Research answer, local or public, with a fresh session and no
   // proxy or allowlist, bounded by caps; nothing runs without the press.
