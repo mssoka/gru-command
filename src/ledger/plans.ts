@@ -1710,6 +1710,30 @@ export function selectPlansWithPendingPlanAnswerWakes(db: DatabaseSync): readonl
   return rows.map((row) => text(row['id'], 'plans.id')).filter((id) => selectPendingPlanAnswerWakeClaims(db, id).length > 0);
 }
 
+/** Every owner answer of one plan that carries a wake claim, spent or not,
+ * by its identity (card key and `answeredAt`, joined by a NUL): what tells
+ * an answer that may wake her from one recorded before wake claims existed. */
+export function selectPlanAnswerWakeIdentities(db: DatabaseSync, planId: string): ReadonlySet<string> {
+  const rows = db.prepare(
+    "SELECT json_extract(payload, '$.wakeClaim.key') AS key, json_extract(payload, '$.wakeClaim.answeredAt') AS answered_at FROM events WHERE kind = 'plan.question.answered' AND json_extract(payload, '$.planId') = ? AND json_type(payload, '$.wakeClaim') = 'object'",
+  ).all(planId) as Row[];
+  const ids = new Set<string>();
+  for (const row of rows) {
+    if (typeof row['key'] === 'string' && typeof row['answered_at'] === 'string') ids.add(`${row['key']}\u0000${row['answered_at']}`);
+  }
+  return ids;
+}
+
+/** Planning plans whose newest planner turn still says it runs: outside a
+ * turn that is a turn GC's stop cut off (a turn that ends, well or not,
+ * says it no longer runs). */
+export function selectPlansWithRunningPlannerRead(db: DatabaseSync): readonly string[] {
+  const rows = db.prepare(
+    "SELECT id FROM plans WHERE status = 'planning' AND json_extract(planner_read, '$.running') = 1",
+  ).all() as Row[];
+  return rows.map((row) => text(row['id'], 'plans.id'));
+}
+
 /** The read of the plan's newest planner turn (`read`), and of the newest
  * one that ended well (`dealt`); null before there was one. */
 export function selectPlannerReads(db: DatabaseSync, planId: string): { readonly read: PlannerTurnRead | null; readonly dealt: PlannerRead | null } {

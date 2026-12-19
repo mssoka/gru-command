@@ -444,7 +444,7 @@ describe('plan conflicts: the answer turn and the amendment', () => {
     expect(h.ledger.planAnswerWakeClaims(planId)).toEqual([]);
     expect(h.ledger.plansWithPendingPlannerTurns()).toEqual([planId]);
     const session = new StubSession('margo-restart');
-    session.script = (self) => { self.say('Version 2 is written.'); return { ok: true, error: null }; };
+    session.script = (self) => { drawConflictAnswer(h, planId, outcome.key); self.say('Version 2 is written.'); return { ok: true, error: null }; };
     const planner = createPlanner({
       ledger: h.ledger, bus: h.bus,
       slot: { ensure: async () => session as unknown as AgentHandle },
@@ -456,6 +456,75 @@ describe('plan conflicts: the answer turn and the amendment', () => {
     await planner.idle();
     expect(session.prompts).toHaveLength(1);
     expect(session.prompts[0]).toContain('Write version 2 of the Blueprint');
+  });
+
+  it('gives the owner\'s conflict answer and note once in her turn\'s message', async () => {
+    const h = await handoffFixture();
+    const planId = h.agreedPlan();
+    expect((await h.approve(planId, ALL)).status).toBe(200);
+    const quick = start(h, 'quick-add');
+    const outcome = h.ledger.reportPlanConflict({ jobId: quick.id, by: 'minion', body: REPORT });
+    const session = new StubSession('margo-conflict-once');
+    session.script = (self) => { drawConflictAnswer(h, planId, outcome.key); self.say('Version 2 is written.'); return { ok: true, error: null }; };
+    const planner = createPlanner({
+      ledger: h.ledger, bus: h.bus,
+      slot: { ensure: async () => session as unknown as AgentHandle },
+      ops: () => ({ baseUrl: 'http://127.0.0.1:7665', configPath: '/srv/gru/config.toml' }),
+    });
+    closes.push(() => planner.dispose());
+    const card = h.ledger.getPlanView(planId).questions.find((question) => question.key === outcome.key)!;
+    h.ledger.answerPlanQuestion(planId, outcome.key, { answer: { kind: 'change', text: 'Typing is enough for the first release.' }, note: 'Scanning can come later.', cardRevision: card.cardRevision });
+    await planner.idle();
+    expect(session.prompts).toHaveLength(1);
+    const prompt = session.prompts[0]!;
+    expect([prompt.split('Typing is enough for the first release.').length - 1, prompt.split('Scanning can come later.').length - 1]).toEqual([1, 1]);
+    expect(prompt).toContain('Write version 2 of the Blueprint');
+  });
+
+  it('follows up when her turn read a conflict answer but wrote no new version, then says so and keeps Ask her again', async () => {
+    const h = await handoffFixture();
+    const planId = h.agreedPlan();
+    expect((await h.approve(planId, ALL)).status).toBe(200);
+    const quick = start(h, 'quick-add');
+    const outcome = h.ledger.reportPlanConflict({ jobId: quick.id, by: 'minion', body: REPORT });
+    expect(h.ledger.holdPlanConflictJob(quick.id)).not.toBeNull();
+    const session = new StubSession('margo-conflict-read');
+    const planner = createPlanner({
+      ledger: h.ledger, bus: h.bus,
+      slot: { ensure: async () => session as unknown as AgentHandle },
+      ops: () => ({ baseUrl: 'http://127.0.0.1:7665', configPath: '/srv/gru/config.toml' }),
+    });
+    closes.push(() => planner.dispose());
+    session.script = (self) => {
+      if (session.prompts.length === 1) {
+        // The owner answers the conflict while she works on their message,
+        // and she reads the plan again (as her role says) before she replies:
+        // her turn read the answer, yet writes no version from it.
+        h.ledger.plannerReadsPlan(planId);
+        h.ledger.answerPlanQuestion(planId, outcome.key, { answer: { kind: 'change', text: 'Typing is enough for now.' }, cardRevision: 1 });
+        h.ledger.plannerReadsPlan(planId);
+      }
+      // Asked again by the owner, she writes it.
+      if (session.prompts.length === 4) drawConflictAnswer(h, planId, outcome.key);
+      self.say('Answered your question about sharing.');
+      return { ok: true, error: null };
+    };
+    planner.say(planId, { text: 'Can two people share one list?' });
+    await planner.idle();
+    // Two turns follow by themselves, each asked for version 2; then GC says so.
+    expect(session.prompts).toHaveLength(3);
+    for (const prompt of session.prompts.slice(1)) expect(prompt).toContain('Write version 2 of the Blueprint');
+    expect(h.ledger.listPlanMessages(planId).at(-1)).toMatchObject({ author: 'notice', body: 'Margo has not drawn your latest answer into the plan yet. Try again when you are ready.' });
+    expect(h.ledger.planConflictHeld(quick.id)).toBe(true);
+    // What she owes counts the conflict answer, so the page offers Ask her again, and the retry carries it.
+    expect(h.ledger.plannerUnreadOwnerAnswers(planId)).toEqual([]);
+    expect(h.ledger.plannerOwedAnswers(planId).map((question) => question.key)).toEqual([outcome.key]);
+    planner.retry(planId);
+    await planner.idle();
+    expect(session.prompts).toHaveLength(4);
+    expect(session.prompts[3]).toContain('Write version 2 of the Blueprint');
+    expect(h.ledger.getPlanView(planId).blueprint?.revision).toBe(2);
+    expect(h.ledger.plannerOwedAnswers(planId)).toEqual([]);
   });
 
   it('keeps a conflict change immediate while another card waits, coalesced with the answer already pending', async () => {
@@ -471,7 +540,7 @@ describe('plan conflicts: the answer turn and the amendment', () => {
     const outcome = h.ledger.reportPlanConflict({ jobId: quick.id, by: 'minion', body: REPORT });
     const conflict = h.ledger.getPlanView(planId).questions.find((question) => question.key === outcome.key)!;
     const session = new StubSession('margo-conflict-now');
-    session.script = (self) => { self.say('Drawn.'); return { ok: true, error: null }; };
+    session.script = (self) => { drawConflictAnswer(h, planId, outcome.key); self.say('Drawn.'); return { ok: true, error: null }; };
     const planner = createPlanner({
       ledger: h.ledger, bus: h.bus,
       slot: { ensure: async () => session as unknown as AgentHandle },
@@ -722,6 +791,19 @@ type Doc = {
 
 function pantryPalAgreedDocument(): Record<string, unknown> {
   return JSON.parse(JSON.stringify(PANTRY_AGREED.sent)) as Record<string, unknown>;
+}
+
+/** Margo writes the next version from the owner's conflict answer about
+ * R3: R3 says typed letters, and the card's key is in the steps' decidedBy. */
+function drawConflictAnswer(h: HandoffFixture, planId: string, key: string): void {
+  const blueprint = h.ledger.getPlanView(planId).blueprint;
+  if (blueprint?.format !== 2) throw new Error('drawConflictAnswer needs a format-2 Blueprint');
+  const doc = JSON.parse(JSON.stringify(blueprint.document)) as Doc;
+  doc.requirements = doc.requirements.map((requirement) => requirement['id'] === 'R3'
+    ? { ...requirement, text: 'Adding something takes a few typed letters.' } : requirement);
+  doc.flow!.steps = doc.flow!.steps.map((step) => (step['requirements'] as string[]).includes('R3')
+    ? { ...step, decidedBy: [...step.decidedBy, key] } : step);
+  h.ledger.recordPlanBlueprint(planId, { document: doc });
 }
 
 

@@ -38,7 +38,8 @@ cards in the deck. Answers wake one coalesced turn once no card is left
 waiting (parked cards do not count), or after a quiet pause while cards
 still wait. The turn's message names each card answered since your last
 finished turn read the plan (key, question, answer and note) and asks you
-to draw them as decided. An owner answer also starts the follow-up limit
+to draw them as decided; a conflict card's answer comes under its conflict
+instead. Each answer is given once. An owner answer also starts the follow-up limit
 over. A keep, a star, a conflict card answered "Leave the plan as it is",
 and anything on an archived plan start no turn.
 

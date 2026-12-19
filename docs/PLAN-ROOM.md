@@ -54,7 +54,10 @@ inside their panes, and the composer, the road and Next stay on screen.
 
 - **Margo's conversation**: the messages, a composer, her words live while
   she thinks (read from the stream), and **Ask her again** when messages or
-  owner card answers are owed and no turn is running or armed; while a quiet
+  owner card answers are owed and no turn is running or armed (a conflict
+  answer no version is drawn from yet says "Margo has not written version
+  N+1 from your answer yet." instead of "Margo is writing" once she is
+  idle without it); while a quiet
   window is armed the page says "Margo reads your answers when the deck is
   done, or in about a minute." instead. A line says the conversation is about
   this plan only; factory alerts and the Gru chat stay in BUILD. A
@@ -216,8 +219,9 @@ time:
 - **The end screen** lists every answer of the sitting, each with
   **Change**, which reopens the card at its current wording. Answers wake
   Margo in one coalesced turn per deck: at once when no card is left
-  waiting (parked cards do not count), else after the quiet window since the
-  last answer; the turn names each answered card and draws it as decided. A
+  waiting (parked cards do not count, so parking the last one wakes her
+  too), else after the quiet window since the last answer; the turn names
+  each answered card and draws it as decided. A
   conflict card answered "Leave the plan as it is" starts none.
   While the Blueprint has a flow, **See how <plan> works** leads the end
   screen (Done steps back to a quiet button): the deck closes and the
@@ -498,11 +502,16 @@ check: GC takes her writes only during the turn of the plan they name.
   answer on a card starts one too, coalesced per deck: at once when no
   card is left waiting (parked cards do not count as waiting), or after a
   quiet window of 90 seconds since the last answer while cards still wait.
+  The window ends early, waking her at once, when the last waiting card
+  stops waiting another way: parked, withdrawn, or settled by her.
   Each owner answer writes a durable wake claim on its
   `plan.question.answered` event (`wakeClaim`: plan id, card key,
-  `answered_at`), and a wake consumes it with a `plan.answer-wake.claimed`
-  event, so a replay, retry or restart never wakes twice; answers from
-  before wake claims existed wake nobody on boot. An owner answer resets
+  `answered_at`). The turn that reads it spends it as it begins, in the
+  same write as its read, with a `plan.answer-wake.claimed` event, and
+  ends any quiet window armed for it: a replay, retry or restart never
+  wakes twice, and a stop while the turn still waits in the queue or its
+  quiet window keeps the claim for the boot. Answers from before wake
+  claims existed wake nobody on boot. An owner answer resets
   the follow-up limit, as a message does. A keep or star, a conflict card
   answered "Leave the plan as it is", a decision board's choice recorded by
   its approval, and anything on an archived plan start no turn. The board
@@ -515,9 +524,12 @@ check: GC takes her writes only during the turn of the plan they name.
   while she works is shown live and not kept. A reply to a turn that answered
   only one card's question carries that card's key.
 - **One turn at a time**, across all plans, in the order they were asked.
-- **What is said during a turn** is answered by a following turn. At most
-  two turns follow by themselves; after that the rest waits for the owner,
-  so a conversation can never drive itself.
+- **What is said during a turn** is answered by a following turn, and so
+  is a conflict answer the turn read but drew no version from. A card
+  answered during a turn while other cards still wait is not: the quiet
+  window armed for it wakes her once for the deck, so the deck is still
+  one turn. At most two turns follow by themselves; after that the rest
+  waits for the owner, so a conversation can never drive itself.
 - **A turn that cannot start or fails says so** in the conversation, in one
   line, and leaves what it owed (the message, the owner's answers, or both)
   owed; the notice names what is kept ("Your message is kept", "Your answer
@@ -528,7 +540,14 @@ check: GC takes her writes only during the turn of the plan they name.
 - **A turn cut off by a service restart leaves no line.** The message or
   answers are still owed: the conversation says how many are (`owed`,
   `owedAnswers`), with the turn `idle`, and a page offers the retry from
-  that. A turn cut off by supervision restarting her session (when it hangs)
+  that. One exception: a turn cut off while owner answers whose wake
+  claims it spent as it began were unread starts again on boot, once (its
+  read still says it runs; a turn that ends, well or not, says it does
+  not), so a restart loses no answer's wake. An answer given after the cut
+  turn began still holds its claim, and wakes as an answer does, with its
+  quiet window while cards wait. The boot ends the read of every other cut turn,
+  so a read says it runs only while a turn of hers is on, and an answer
+  given later wakes as an answer does. A turn cut off by supervision restarting her session (when it hangs)
   is a failed turn: it says "Margo stopped before she finished (…)", and what
   it owed stays owed. None of what she said in that turn is kept.
 - **What she is told about the cards.** Each turn lists what differs from
@@ -539,7 +558,10 @@ check: GC takes her writes only during the turn of the plan they name.
   off). It lists, on every turn until she writes the Blueprint
   again, each answer the current revision was not drawn from, with the
   steps that rest on it, and each answered card a dashed step still waits
-  on. It names the card when the owner's message was
+  on. Each answer and note is given once in a turn: a conflict answer
+  under its conflict, else under the cards answered since, and a card
+  either already gives is listed among those not drawn from only for the
+  steps that rest on it (none, and it is left out). It names the card when the owner's message was
   sent from one, and the step or assumption, with its revision, when a
   message was sent from the Blueprint.
 - **She writes the Blueprint from a file.** She writes the document to a
@@ -2459,7 +2481,12 @@ does not have to report again. Reporting again still reads the answer as
 **The answer's turn, and the amendment.** Any other conflict answer
 starts one Margo turn (the owner's own act): she writes version N+1 with
 the card's key in `decidedBy` on the steps it decides, and the page says
-"Margo is writing version 4 from your answer". FOR YOU then says
+"Margo is writing version 4 from your answer" while that turn is queued
+or running. A turn that ends without the version (it read the answer and
+wrote none) leaves the answer owed: up to two turns follow by themselves,
+each asked for the version again, then GC says so in one line, and the
+page says "Margo has not written version 4 from your answer yet." with
+**Ask her again**. FOR YOU then says
 "Version 4 is ready: approve Shared list's change" with that change ticked
 already. Approving it is a second approval, on the waves page as before.
 Step 6 handles the other heists as they stand. The raising heist is the
@@ -3191,7 +3218,7 @@ but for a picture's or a message with an owner attachment (14 MiB).
 | `POST /api/plans/:id/questions/:key/park` | page | | `{question}` |
 | `POST /api/plans/:id/questions/:key/withdraw` | planner | | `{question}`; `card_in_blueprint` while a step names the card |
 | `POST /api/plans/:id/questions/:key/settle` | planner | `{answer, note, cardRevision}` | `{question}` |
-| `GET /api/plans/:id/messages?after=<id>` | page | | `{messages, turn, owed, owedAnswers}`; `after` reads only newer messages; `owed` counts the owner's messages no turn has answered and `owedAnswers` counts owner card answers her last finished turn has not read (both offer Ask her again); an owner message may carry `media` |
+| `GET /api/plans/:id/messages?after=<id>` | page | | `{messages, turn, owed, owedAnswers}`; `after` reads only newer messages; `owed` counts the owner's messages no turn has answered and `owedAnswers` counts owner card answers her last finished turn has not read, and conflict cards answered with a change that no version is drawn from yet (both offer Ask her again); an owner message may carry `media` |
 | `POST /api/plans/:id/messages` | page | `{text, questionKey?, about?, media?}` (`media: {content_base64, name?}`, body at most 14 MiB, text may be empty with media) | `202 {message, turn}`; the planner's turn follows; `media_unsupported`, `media_too_large`, `media_full`, `plan_archived` |
 | `GET /api/plans/:id/messages/:messageId/media` | page | | the bytes of the owner's picture or clip, its fixed type, `nosniff`, `default-src 'none'; sandbox`; `media_gone` |
 | `POST /api/plans/:id/messages/retry` | page | | `202 {turn}`, or `nothing_owed` |
