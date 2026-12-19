@@ -93,7 +93,7 @@ export type PlanServerLedger = Pick<
   | 'withdrawPlanQuestion'
   | 'listPlanMessages'
   | 'pendingPlanMessages'
-  | 'plannerUnreadOwnerAnswers'
+  | 'plannerOwedAnswers'
   | 'reportPlanConflict'
   | 'addPlanNote'
   | 'changePlanNote'
@@ -509,7 +509,7 @@ export function createPlanServer(options: PlanServerOptions): PlanServer {
         messages: ledger.listPlanMessages(planId, after === null ? 0 : Number(after)),
         turn: planner.turnOf(planId),
         owed: ledger.pendingPlanMessages(planId).length,
-        owedAnswers: ledger.plannerUnreadOwnerAnswers(planId).length,
+        owedAnswers: ledger.plannerOwedAnswers(planId).length,
       });
       return;
     }

@@ -611,15 +611,30 @@ Two section-truth rules keep the bands honest (2026-09-29):
   landing view, with chat one FAB tap away.
 - **Break Room (crew rail)** — below Managed repositories in the CREW
   tab: a collapsible card with today's deterministic Book of Lessons
-  entry and, when `GIPHY_API_KEY` is set in the service environment (for
+  entry (picked per UTC day; the Book is read again when a chapter is
+  written, and the day's lesson stays, with its current text, while it is
+  in the Book; a Book that cannot be read is read again at most once a
+  minute) and, when `GIPHY_API_KEY` is set in the service environment (for
   example through `[env]` in `config.toml`), one minion GIF from GIPHY.
   The browser calls GIPHY's search endpoint (`q=minions`, `rating=pg`)
-  client-side once when the card is shown (beta key, 100 calls/hour) and
-  deterministically picks one result for the UTC day; repeated snapshots
-  reuse the card and do not refetch. The card shows “Powered by GIPHY”
-  and the GIF credit link; with no key, an API failure, or reduced-motion
+  client-side once when the card is shown (beta key, 100 calls/hour),
+  asking for exactly one result at the UTC day's place in the top 25
+  (`limit=1`, `offset`) with only the fields the card shows (`fields`,
+  every rendition kept, so the reduced-motion still is there): about 10 KB
+  instead of 237 KB for 25 results, and GIPHY's order stands; repeated snapshots
+  reuse the card and do not refetch. A call that fails for a passing
+  reason (no network, a 429 or a 5xx) is tried again when the page comes
+  back online, is shown again, is expanded, or gets a later snapshot (no
+  sooner than 30 s after the last try), at most 3 calls per card; a
+  refused key or an answer with no usable GIF is not retried. The card shows “Powered by GIPHY”
+  and the GIF credit link (the board's pages send `Referrer-Policy:
+  same-origin`, so GIPHY's media hosts never learn the board's address);
+  with no key, an API failure, or reduced-motion
   it shows the lesson alone or GIPHY's still rendition. `breakRoom` is
-  optional in the snapshot, so an older server hides the card.
+  optional in the snapshot, so an older server hides the card. A malformed
+  block hides the card, never the board: the server cuts the lesson to
+  what the board accepts (a title with nothing visible reads as the
+  chapter's slug), and the board drops a block it still refuses.
 - **Transcripts (E6)** — drawer from the crew rail / transcripts list:
   newest-first paging, server-side search with jump-to-entry, wrap
   toggle (long lines unwrap, never clip), collapsed thinking.
@@ -703,8 +718,12 @@ whose card types the client uses too.
   her reply, so the reply is never shown twice. The recorded messages are
   a polite `role=log` into which only a new message is put, so a screen
   reader reads each once; the live bubble sits outside it, so her words
-  are not read out one by one. When messages are owed and she is idle,
-  **Ask her again** calls `messages/retry`. A line says the conversation
+  are not read out one by one. When messages or answers are owed and she
+  is idle, **Ask her again** calls `messages/retry`; a conflict answer no
+  version is drawn from yet reads "Margo is writing version N+1 from your
+  answer." only while her turn is queued or running, and "Margo has not
+  written version N+1 from your answer yet." beside Ask her again once she
+  is idle without it. A line says the conversation
   is about this plan only. It shares Gru's chat look and behaviour: a small
   time under every bubble with day and gap dividers (`web/src/ui/chat-timeline.ts`),
   bubbles matching Gru's including the calm long-reply treatment, entries

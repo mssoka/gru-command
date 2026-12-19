@@ -13,6 +13,7 @@ import {
   isValidLessonProposal,
   isValidLessonProposalDecision,
   isValidSnapshot,
+  withoutMalformedBreakRoom,
   parseBoardServerFrame,
   type BoardSnapshot,
   type DecisionStatusView,
@@ -364,7 +365,8 @@ export class BoardClient {
     const request = ++this.fetchSeq;
     const epoch = this.snapshotEpoch;
     try {
-      const snapshot = await this.snapshotWithinDeadline();
+      // A malformed Break Room hides the card, never the board.
+      const snapshot = withoutMalformedBreakRoom(await this.snapshotWithinDeadline());
       if (!isValidSnapshot(snapshot)) throw new Error('board api returned a malformed snapshot');
       // Only the newest answer, and only if no pushed snapshot arrived since
       // it was asked for: an older HTTP answer never overwrites newer truth.
