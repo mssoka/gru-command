@@ -223,6 +223,10 @@ test('on a phone the room shows Margo or the Blueprint by a switch, with no side
   await expect(page.locator('#plan-waiting-count')).toHaveText('Waiting on you · 2');
   await expect(page.locator('#plan-deck-open')).toBeInViewport();
   await expect(page.locator('#plan-stage')).toBeHidden();
+  // Version 1 opens at the stop that waits on the owner (owner ruling
+  // 2026-12-19: a tab with a dot first); Back leads to The idea.
+  await expect(page.locator('.plan-road__where')).toHaveText('2 of 6 · How it works');
+  await page.locator('#plan-chapter-back').click();
   await expect(page.locator('.plan-road__where')).toHaveText('1 of 6 · The idea');
   await expect(page.locator('.plan-road__name').first()).toBeHidden();
   await expect(page.locator('#plan-chapter-next')).toHaveText('Next: How it works ›');
@@ -289,6 +293,9 @@ test('desktop: the page stays put; the conversation and a long chapter each scro
   await page.locator('#plan-send').click();
   await expect(page.locator('#plan-doc-title')).toHaveText('Blueprint · version 1');
   await expect(page.locator('#plan-log .plan-msg--planner:not(#plan-live)')).toHaveCount(1);
+  // It opens at the stop that waits on the owner; The idea is the long one.
+  await expect(page.locator('#plan-tab-flow')).toHaveAttribute('aria-selected', 'true');
+  await page.locator('#plan-tab-idea').click();
   await expect(page.locator('#plan-tab-idea')).toHaveAttribute('aria-selected', 'true');
 
   const top = await roomGeometry(page);

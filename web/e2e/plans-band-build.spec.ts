@@ -341,6 +341,12 @@ test('Archive on a phone in the dark theme: the all-merged line and the button f
   for (const key of HEISTS) await control(request, `/__plan-build-state?key=${key}&state=merged`);
   const offer = room.locator('#plan-archive-offer');
   await expect(offer).toHaveText('All 5 heists merged. Archive this plan to take it off PLANS.');
+  // The phone opened on Margo (the plan began with no Blueprint): Archive
+  // is in the Blueprint's header and the offer opens its Build plan
+  // chapter (owner ruling 2026-12-19, look C).
+  await room.locator('#plan-show-doc').click();
+  await room.locator('#plan-tab-build').click();
+  await expect(offer).toBeVisible();
   const archive = room.locator('#plan-archive-open');
   await archive.scrollIntoViewIfNeeded();
   await whole(room, '#plan-archive', 390);

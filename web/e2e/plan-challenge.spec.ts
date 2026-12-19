@@ -42,6 +42,9 @@ async function planWithBlueprint(page: Page): Promise<void> {
   await expect(page.locator('#plan-log .plan-msg--planner:not(#plan-live)')).toHaveCount(1);
   await expect(page.locator('#plan-turn')).toHaveText('ready');
   await expect(page.locator('#plan-doc-title')).toHaveText('Blueprint · version 1');
+  // Version 1 opens at the stop that waits on the owner (How it works);
+  // these tests read The idea. A phone stays on Margo until asked.
+  if (await page.locator('#plan-tab-idea').isVisible()) await chapter(page, 'idea');
 }
 
 /** A card that came by itself has been seen: its buttons count. */
@@ -477,13 +480,13 @@ test.describe('on a touch phone, with a finger on the Blueprint', () => {
     await control(page, '/__plan-challenge-three');
     await planWithBlueprint(page);
     await blueprintPane(page);
+    await chapter(page, 'idea');
     await control(page, '/__plan-challenge-many');
     await control(page, '/__plan-challenge-hold');
     await page.locator('#plan-challenge-go').click();
     await page.locator('.plan-challenge__start').click();
     await expect(page.locator('.plan-challenge__reading .plan-challenge__state')).toHaveText(['Reading', 'Reading', 'Reading']);
     // A finger rests on the words of a section in the middle of the screen.
-    await chapter(page, 'idea');
     const words = page.locator('#plan-sections .plan-doc__md p').first();
     await words.evaluate((node) => { (node as HTMLElement).dataset['mine'] = 'yes'; node.scrollIntoView({ block: 'center' }); });
     const box = (await words.boundingBox())!;

@@ -41,6 +41,9 @@ async function planWithBlueprint(page: Page): Promise<void> {
   await expect(page.locator('#plan-log .plan-msg--planner:not(#plan-live)')).toHaveCount(1);
   await expect(page.locator('#plan-turn')).toHaveText('ready');
   await expect(page.locator('#plan-doc-title')).toHaveText('Blueprint · version 1');
+  // Version 1 opens at the stop that waits on the owner (How it works);
+  // these tests begin in The idea. A phone stays on Margo until asked.
+  if (await page.locator('#plan-tab-idea').isVisible()) await chapter(page, 'idea');
 }
 
 /** Where the bar for selected words is once it has moved in, against the
