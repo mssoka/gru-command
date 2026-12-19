@@ -112,6 +112,7 @@ interface Conversation {
   readonly messages: readonly { readonly author: string }[];
   readonly turn: { readonly state: string; readonly partial: string };
   readonly owed: number;
+  readonly owedAnswers: number;
 }
 
 /** Reads the plan's stream into a list of event names, deltas folded. */

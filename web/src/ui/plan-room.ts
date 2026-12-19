@@ -327,6 +327,8 @@ export class PlanRoomView {
   private readonly messageNodes = new Map<number, HTMLElement>();
   private turn: PlanTurnJson = { state: 'idle', partial: '' };
   private owed = 0;
+  /** Owner card answers the planner's last finished turn has not read. */
+  private owedAnswers = 0;
   private liveTurn: LiveTurn = { partial: '', working: null, settling: false };
   private deck: PlanDeckHandle | null = null;
   private deckPlanId: string | null = null;
@@ -744,6 +746,7 @@ export class PlanRoomView {
     this.log.replaceChildren();
     this.turn = { state: 'idle', partial: '' };
     this.owed = 0;
+    this.owedAnswers = 0;
     this.liveTurn = { partial: '', working: null, settling: false };
     this.composeStatus.textContent = '';
     this.deckStatus.textContent = '';
@@ -941,6 +944,7 @@ export class PlanRoomView {
     }
     this.messages.sort((a, b) => a.id - b.id);
     this.owed = conversation.owed;
+    this.owedAnswers = conversation.owedAnswers;
     // The stream is the live truth while it runs; a read only says what the
     // turn is doing before the stream has spoken, or while it is down.
     if (!this.streamLive) {
@@ -1744,12 +1748,16 @@ export class PlanRoomView {
       }
       this.live.replaceChildren(...parts);
     }
-    const retry = state === 'idle' && !live.settling && this.owed > 0 && this.view?.plan.status === 'planning';
+    const retry = state === 'idle' && !live.settling && (this.owed > 0 || this.owedAnswers > 0) && this.view?.plan.status === 'planning';
     this.retryRow.hidden = !retry;
     if (retry) {
-      this.retryText.textContent = this.owed === 1
-        ? `${PLANNER_NAME} has not answered your last message.`
-        : `${PLANNER_NAME} has not answered your last ${this.owed} messages.`;
+      const messages = this.owed === 1 ? 'message' : `${this.owed} messages`;
+      const answers = this.owedAnswers === 1 ? 'answer' : `${this.owedAnswers} answers`;
+      this.retryText.textContent = this.owed > 0 && this.owedAnswers > 0
+        ? `${PLANNER_NAME} has not answered your last ${messages} or drawn your ${answers} into the plan yet.`
+        : this.owed > 0
+          ? `${PLANNER_NAME} has not answered your last ${messages}.`
+          : `${PLANNER_NAME} has not drawn your last ${answers} into the plan yet.`;
     }
     if (stick) this.scrollToEnd();
   }

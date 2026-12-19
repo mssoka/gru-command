@@ -48,9 +48,10 @@ The page shows, for the plan picked in the top bar (or a new one started
 there, with or without a managed repository):
 
 - **Margo's conversation**: the messages, a composer, her words live while
-  she thinks (read from the stream), and **Ask her again** when messages
-  are owed and no turn is running. A line says the conversation is about
-  this plan only; factory alerts and the Gru chat stay in BUILD.
+  she thinks (read from the stream), and **Ask her again** when messages or
+  owner card answers are owed and no turn is running. A line says the
+  conversation is about this plan only; factory alerts and the Gru chat stay
+  in BUILD.
 - **The Blueprint**: the current revision, as a formatted page. The pane
   holds two mounts (`web/src/ui/plan-blueprint.ts`): **How it works**
   (`#plan-flow`, the flow diagram, below; hidden while the revision has no
@@ -404,16 +405,18 @@ check: GC takes her writes only during the turn of the plan they name.
   two turns follow by themselves; after that the rest waits for the owner,
   so a conversation can never drive itself.
 - **A turn that cannot start or fails says so** in the conversation, in one
-  line, and leaves the message owed. Nothing sends it again: not GC, and not
-  supervision ([SUPERVISION.md](./SUPERVISION.md)), which never replays her
-  turns. The owner does, with `messages/retry`, which carries everything
-  still owed.
-- **A turn cut off by a service restart leaves no line.** The message is
-  still owed: the conversation says how many are (`owed`), with the turn
-  `idle`, and a page offers the retry from that. A turn cut off by
-  supervision restarting her session (when it hangs) is a failed turn: it
-  says "Margo stopped before she finished (…)", and the message stays owed.
-  None of what she said in that turn is kept.
+  line, and leaves what it owed (the message, the owner's answers, or both)
+  owed; the notice names what is kept ("Your message is kept", "Your answer
+  is kept", "Your answers are kept" or both). Nothing sends it again: not
+  GC, and not supervision ([SUPERVISION.md](./SUPERVISION.md)), which never
+  replays her turns. The owner does, with `messages/retry`, which carries
+  everything still owed.
+- **A turn cut off by a service restart leaves no line.** The message or
+  answers are still owed: the conversation says how many are (`owed`,
+  `owedAnswers`), with the turn `idle`, and a page offers the retry from
+  that. A turn cut off by supervision restarting her session (when it hangs)
+  is a failed turn: it says "Margo stopped before she finished (…)", and what
+  it owed stays owed. None of what she said in that turn is kept.
 - **What she is told about the cards.** Each turn lists what differs from
   the read of her last turn that ended well ("What her turn read", below):
   each card answered or answered again since, by its key, question, answer
@@ -3000,7 +3003,7 @@ but for a picture's or a message with an owner attachment (14 MiB).
 | `POST /api/plans/:id/questions/:key/park` | page | | `{question}` |
 | `POST /api/plans/:id/questions/:key/withdraw` | planner | | `{question}`; `card_in_blueprint` while a step names the card |
 | `POST /api/plans/:id/questions/:key/settle` | planner | `{answer, note, cardRevision}` | `{question}` |
-| `GET /api/plans/:id/messages?after=<id>` | page | | `{messages, turn, owed}`; `after` reads only newer messages; `owed` counts the owner's messages no turn has answered; an owner message may carry `media` |
+| `GET /api/plans/:id/messages?after=<id>` | page | | `{messages, turn, owed, owedAnswers}`; `after` reads only newer messages; `owed` counts the owner's messages no turn has answered and `owedAnswers` counts owner card answers her last finished turn has not read (both offer Ask her again); an owner message may carry `media` |
 | `POST /api/plans/:id/messages` | page | `{text, questionKey?, about?, media?}` (`media: {content_base64, name?}`, body at most 14 MiB, text may be empty with media) | `202 {message, turn}`; the planner's turn follows; `media_unsupported`, `media_too_large`, `media_full`, `plan_archived` |
 | `GET /api/plans/:id/messages/:messageId/media` | page | | the bytes of the owner's picture or clip, its fixed type, `nosniff`, `default-src 'none'; sandbox`; `media_gone` |
 | `POST /api/plans/:id/messages/retry` | page | | `202 {turn}`, or `nothing_owed` |

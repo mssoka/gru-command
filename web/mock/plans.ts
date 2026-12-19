@@ -784,7 +784,8 @@ async function serveTurn(entry: MockPlan, mine: number): Promise<boolean> {
   if (failNext) {
     // She stops before she writes anything: GC records why, the message stays owed.
     failNext = false;
-    record(entry, 'notice', 'Margo stopped before she finished (the mock was told to fail this turn). Your message is kept: ask her again.', null);
+    const kept = owed(entry).length === 0 && viewQuestions(entry).some((question) => question.status === 'answered' && question.answeredBy === 'owner' && question.changedSinceBlueprint) ? 'Your answers are kept' : 'Your message is kept';
+    record(entry, 'notice', `Margo stopped before she finished (the mock was told to fail this turn). ${kept}: ask her again.`, null);
     touch(entry);
     entry.partial = '';
     emit(entry, { type: 'plan' });
@@ -2034,7 +2035,8 @@ async function handle(req: IncomingMessage, res: ServerResponse, url: URL): Prom
   }
   if (method === 'GET' && part === 'messages' && key === undefined) {
     const after = Number(url.searchParams.get('after') ?? '0');
-    json(res, 200, { messages: entry.messages.filter((message) => message.id > after), turn: turnOf(entry.record.id), owed: owed(entry).length });
+    const owedAnswers = viewQuestions(entry).filter((question) => question.status === 'answered' && question.answeredBy === 'owner' && question.changedSinceBlueprint).length;
+    json(res, 200, { messages: entry.messages.filter((message) => message.id > after), turn: turnOf(entry.record.id), owed: owed(entry).length, owedAnswers });
     return;
   }
   if (method === 'GET' && part === 'messages' && key !== undefined && action === 'media') {

@@ -164,6 +164,7 @@ function harness(options: { path?: string | null; mountDeck?: PlanDeckMount; sto
     return questions.find((question) => question.key === key)!;
   };
   let owed = 0;
+  let owedAnswers = 0;
   let nextId = 10;
   // Her turn as the messages route reports it: a message about the
   // Blueprint starts one, as GC does.
@@ -186,6 +187,7 @@ function harness(options: { path?: string | null; mountDeck?: PlanDeckMount; sto
       messages: (conversations.get(planId) ?? []).filter((message) => message.id > (after ?? 0)),
       turn: { state: turnState, partial: '' },
       owed,
+      owedAnswers,
     })),
     say: vi.fn(async (planId: string, text: string, questionKey?: string | null) => {
       const message = { ...msg(nextId++, 'owner', text, questionKey ?? null), planId };
@@ -339,6 +341,7 @@ function harness(options: { path?: string | null; mountDeck?: PlanDeckMount; sto
   return {
     view, root, client, router, store, streams, stream, $, text, settle, onUnauthorized, views, conversations,
     setOwed: (value: number) => { owed = value; },
+    setOwedAnswers: (value: number) => { owedAnswers = value; },
     setPath: (value: string | null) => { path = value; },
     /** The bubbles of the recorded conversation, in order. */
     said: (): string[] => [...root.querySelectorAll<HTMLElement>('#plan-log .plan-msg')].map((node) => node.textContent ?? ''),
@@ -620,6 +623,23 @@ describe('the Plan room page', () => {
     expect(h.text('.plan-talk__status')).toBe('');
   });
 
+  it('offers to ask again when unread answers are owed and no message waits', async () => {
+    const h = harness();
+    h.setOwedAnswers(1);
+    await h.view.start();
+    expect(h.$('#plan-retry').hidden).toBe(false);
+    expect(h.text('.plan-talk__retry-text')).toBe(`${PLANNER_NAME} has not drawn your last answer into the plan yet.`);
+    h.$<HTMLButtonElement>('#plan-retry button').click();
+    await h.settle();
+    expect(h.client.retry).toHaveBeenCalledWith(PLAN);
+    // Both messages and answers owed: the line names both.
+    const both = harness();
+    both.setOwed(1);
+    both.setOwedAnswers(2);
+    await both.view.start();
+    expect(both.text('.plan-talk__retry-text')).toBe(`${PLANNER_NAME} has not answered your last message or drawn your 2 answers into the plan yet.`);
+  });
+
   it('opens the stream again after it drops and reads what it missed', async () => {
     const h = harness();
     await h.view.start();
@@ -688,7 +708,7 @@ describe('the conversation stays whole while the page and her turn race', () => 
     h.$<HTMLFormElement>('#plan-compose').requestSubmit();
     await h.settle();
     // The slow read answers from before her reply was recorded.
-    slow.open({ messages: [], turn: { state: 'thinking', partial: '' }, owed: 1 });
+    slow.open({ messages: [], turn: { state: 'thinking', partial: '' }, owed: 1, owedAnswers: 0 });
     await h.settle();
     expect(h.said().slice(3)).toEqual([REPLY, 'And one more thing']);
     expect(h.$('#plan-live').hidden).toBe(true);
@@ -706,7 +726,7 @@ describe('the conversation stays whole while the page and her turn race', () => 
     h.conversations.get(PLAN)!.push(msg(4, 'notice', 'Margo stopped before she finished. Ask her again.'));
     h.stream().onEvent({ type: 'turn', state: 'idle', partial: '' });
     await deck.mounts[0]!.options.onAsk(deck.mounts[0]!.options.questions[0]!, 'What does it cost?');
-    slow.open({ messages: [], turn: { state: 'thinking', partial: '' }, owed: 1 });
+    slow.open({ messages: [], turn: { state: 'thinking', partial: '' }, owed: 1, owedAnswers: 0 });
     await h.settle();
     expect(h.said().slice(3)).toEqual(['Margo stopped before she finished. Ask her again.', 'About: Question data-storage?What does it cost?']);
   });
@@ -751,11 +771,11 @@ describe('the conversation stays whole while the page and her turn race', () => 
     h.client.messages.mockImplementationOnce(() => first.promise).mockImplementationOnce(() => second.promise);
     h.stream().onEvent({ type: 'plan' });
     h.stream().onEvent({ type: 'turn', state: 'idle', partial: '' });
-    first.open({ messages: [msg(4, 'planner', REPLY)], turn: { state: 'idle', partial: '' }, owed: 0 });
+    first.open({ messages: [msg(4, 'planner', REPLY)], turn: { state: 'idle', partial: '' }, owed: 0, owedAnswers: 0 });
     await h.settle();
     expect(h.said().filter((text) => text === REPLY)).toHaveLength(1);
     expect(h.$('#plan-live').hidden).toBe(true);
-    second.open({ messages: [], turn: { state: 'idle', partial: '' }, owed: 0 });
+    second.open({ messages: [], turn: { state: 'idle', partial: '' }, owed: 0, owedAnswers: 0 });
   });
 
   it('keeps her words up through a read that began before her turn ended, and a stale read never brings the turn back', async () => {
@@ -771,14 +791,14 @@ describe('the conversation stays whole while the page and her turn race', () => 
     // Her reply is recorded and her turn ends before that read answers.
     h.conversations.get(PLAN)!.push(msg(4, 'planner', 'Got it.'));
     h.stream().onEvent({ type: 'turn', state: 'idle', partial: '' });
-    early.open({ messages: [], turn: { state: 'thinking', partial: 'Got' }, owed: 1 });
+    early.open({ messages: [], turn: { state: 'thinking', partial: 'Got' }, owed: 1, owedAnswers: 0 });
     await h.settle();
     // The stream said she is done: the older read does not say otherwise.
     expect(h.text('#plan-turn')).toBe('ready');
     // That read began before her reply: the bubble stays until a read has it.
     expect(h.$('#plan-live').hidden).toBe(false);
     expect(h.text('#plan-live')).toBe('Got it.');
-    late.open({ messages: [msg(4, 'planner', 'Got it.')], turn: { state: 'idle', partial: '' }, owed: 0 });
+    late.open({ messages: [msg(4, 'planner', 'Got it.')], turn: { state: 'idle', partial: '' }, owed: 0, owedAnswers: 0 });
     await h.settle();
     expect(h.$('#plan-live').hidden).toBe(true);
     expect(h.said().at(-1)).toBe('Got it.');
@@ -833,11 +853,11 @@ describe('the conversation stays whole while the page and her turn race', () => 
     h.client.messages.mockImplementationOnce(() => first.promise).mockImplementationOnce(() => second.promise);
     h.stream().onEvent({ type: 'plan' });
     h.stream().onEvent({ type: 'turn', state: 'idle', partial: '' });
-    first.open({ messages: [notice], turn: { state: 'idle', partial: '' }, owed: 1 });
+    first.open({ messages: [notice], turn: { state: 'idle', partial: '' }, owed: 1, owedAnswers: 0 });
     await h.settle();
     expect(h.$('#plan-live').hidden).toBe(true);
     expect(h.said().at(-1)).toBe('Margo stopped before she finished. Ask her again.');
-    second.open({ messages: [], turn: { state: 'idle', partial: '' }, owed: 1 });
+    second.open({ messages: [], turn: { state: 'idle', partial: '' }, owed: 1, owedAnswers: 0 });
   });
 
   it('keeps her bubble when a read brings only the owner\'s own message: her reply is not read yet', async () => {
@@ -851,11 +871,11 @@ describe('the conversation stays whole while the page and her turn race', () => 
     h.stream().onEvent({ type: 'plan' });
     h.stream().onEvent({ type: 'turn', state: 'idle', partial: '' });
     // The read that began before her turn ended brings a message the owner sent from another tab.
-    first.open({ messages: [msg(4, 'owner', 'From my phone')], turn: { state: 'idle', partial: '' }, owed: 1 });
+    first.open({ messages: [msg(4, 'owner', 'From my phone')], turn: { state: 'idle', partial: '' }, owed: 1, owedAnswers: 0 });
     await h.settle();
     expect(h.$('#plan-live').hidden).toBe(false);
     expect(h.text('#plan-live')).toBe(REPLY);
-    second.open({ messages: [msg(5, 'planner', REPLY)], turn: { state: 'idle', partial: '' }, owed: 0 });
+    second.open({ messages: [msg(5, 'planner', REPLY)], turn: { state: 'idle', partial: '' }, owed: 0, owedAnswers: 0 });
     await h.settle();
     expect(h.$('#plan-live').hidden).toBe(true);
     expect(h.said().slice(3)).toEqual(['From my phone', REPLY]);
@@ -885,7 +905,7 @@ describe('the conversation stays whole while the page and her turn race', () => 
     await new Promise((resolve) => setTimeout(resolve, 0));
     expect(h.text('.plan-room__notice')).toBe('The plan could not be read again. GC did not answer. Check the connection and try again. Trying again…');
     h.client.messages.mockReset();
-    h.client.messages.mockResolvedValue({ messages: [], turn: { state: 'idle', partial: '' }, owed: 0 });
+    h.client.messages.mockResolvedValue({ messages: [], turn: { state: 'idle', partial: '' }, owed: 0, owedAnswers: 0 });
     await h.settle();
     expect(h.client.messages).toHaveBeenCalled();
     expect(h.$('.plan-room__notice').hidden).toBe(true);
@@ -1152,7 +1172,7 @@ describe('the page follows the plan shown, and only it', () => {
           // Open, and silent: no event and no keep-alive ever comes.
           return new Response(new ReadableStream<Uint8Array>({ cancel() { entry.cancelled = true; } }), { status: 200 });
         }
-        if (path.endsWith('/messages')) return json({ messages: [], turn: { state: 'idle', partial: '' }, owed: 0 });
+        if (path.endsWith('/messages')) return json({ messages: [], turn: { state: 'idle', partial: '' }, owed: 0, owedAnswers: 0 });
         if (path === '/api/plans') return json({ plans: [summary(PLAN, 'Pantry Pal')] });
         return json({ plan: summary(PLAN, 'Pantry Pal'), blueprint: null, questions: [], marks: [], notes: [], unreadableNotes: 0, helpers: [], unreadableHelpers: 0, research: [], unreadableResearch: 0, researchSearch: true });
       }) as typeof fetch;
@@ -2276,7 +2296,7 @@ describe('the build in the Plan room', () => {
   it('tells the build plan when Margo is working, so Approve waits for her', async () => {
     const { drawn, parts } = drawing();
     const h = harness({ blueprintParts: parts });
-    h.client.messages.mockResolvedValueOnce({ messages: [], turn: { state: 'thinking', partial: '' }, owed: 0 });
+    h.client.messages.mockResolvedValueOnce({ messages: [], turn: { state: 'thinking', partial: '' }, owed: 0, owedAnswers: 0 });
     await h.view.start();
     expect(drawn.at(-1)!.turn).toBe('thinking');
   });

@@ -228,6 +228,8 @@ export interface PlanConversationJson {
   readonly turn: PlanTurnJson;
   /** The owner's messages no turn has answered yet. */
   readonly owed: number;
+  /** Owner card answers newer than the read of her last finished turn. */
+  readonly owedAnswers: number;
 }
 
 export type PlanStreamEventJson =

@@ -646,15 +646,34 @@ export function createPlanner(options: PlannerOptions): Planner {
 
   const unsubscribeBus = options.bus.subscribe((event: BusEvent) => {
     if (!event.kind.startsWith('plan.')) return;
-    const payload = event.payload as { planId?: unknown; wakeClaim?: unknown } | null;
+    const payload = event.payload as { planId?: unknown; key?: unknown; wakeClaim?: unknown } | null;
     const planId = payload?.planId;
     if (typeof planId !== 'string') return;
     emit(planId, { type: 'plan' });
     if (event.kind === 'plan.archived') clearAnswerTimer(planId);
     if (event.kind === 'plan.question.answered' && typeof payload?.wakeClaim === 'object' && payload.wakeClaim !== null) {
-      wakeOnOwnerAnswer(planId);
+      wakeOnOwnerAnswer(planId, typeof payload.key === 'string' ? payload.key : null);
     }
   });
+
+  /** What is kept after a turn that could not finish, naming answers when
+   * the turn owed answers and no message. */
+  function keptWords(planId: string): string {
+    const messages = ledger.pendingPlanMessages(planId).length;
+    const answers = ledger.plannerUnreadOwnerAnswers(planId).length;
+    if (messages === 0 && answers > 0) return answers === 1 ? 'Your answer is kept' : 'Your answers are kept';
+    if (messages > 0 && answers > 0) return 'Your message and your answers are kept';
+    return 'Your message is kept';
+  }
+
+  /** The follow-up limit's notice, naming answers when no message waits. */
+  function followUpLimitWords(planId: string): string {
+    const messages = ledger.pendingPlanMessages(planId).length;
+    const answers = ledger.plannerUnreadOwnerAnswers(planId).length;
+    if (messages === 0 && answers > 0) return `${answers === 1 ? 'Margo has not drawn your latest answer' : `Margo has not drawn your latest ${answers} answers`} into the plan yet. Try again when you are ready.`;
+    if (messages > 0 && answers > 0) return 'Margo has not answered your latest messages or drawn your latest answers into the plan yet. Try again when you are ready.';
+    return 'Margo has not answered your latest messages yet. Try again when you are ready.';
+  }
 
   function clearAnswerTimer(planId: string): void {
     const timer = answerTimers.get(planId);
@@ -695,7 +714,7 @@ export function createPlanner(options: PlannerOptions): Planner {
    * still wait, wait out the quiet window since the last answer so the
    * whole deck is one turn, not one per card. An owner answer also resets
    * the follow-up budget, as `say()` does. */
-  function wakeOnOwnerAnswer(planId: string): void {
+  function wakeOnOwnerAnswer(planId: string, answerKey: string | null = null): void {
     if (disposed) return;
     followUps.delete(planId);
     let view: PlanView;
@@ -711,8 +730,14 @@ export function createPlanner(options: PlannerOptions): Planner {
     }
     if (ledger.planAnswerWakeClaims(planId).length === 0) return;
     clearAnswerTimer(planId);
+    // A conflict answered with a change starts its turn at once, whatever
+    // else waits: a minion is held on it. It still claims any pending
+    // answers with it, so the deck is one coalesced turn.
+    const conflictChange = answerKey !== null && view.questions.some((question) =>
+      question.key === answerKey && question.card.kind === 'conflict' && question.status === 'answered'
+      && question.answer !== null && !conflictLeftAsIs(question.card, question.answer));
     const waiting = view.questions.some((question) => question.status === 'open' && question.parkedAt === null);
-    if (!waiting) {
+    if (conflictChange || !waiting) {
       wakeForAnswers(planId);
       return;
     }
@@ -747,7 +772,7 @@ export function createPlanner(options: PlannerOptions): Planner {
     } catch (error) {
       // A fault in GC's own bookkeeping: say it, never loop on it.
       log('error', 'plan turn failed inside GC', { plan_id: planId, error: String(error) });
-      notice(planId, `Something went wrong inside GC before Margo could reply (${reasonOf(error)}). Your message is kept; try again when you are ready.`);
+      notice(planId, `Something went wrong inside GC before Margo could reply (${reasonOf(error)}). ${keptWords(planId)}; try again when you are ready.`);
     }
     running = null;
     announce(planId);
@@ -755,7 +780,7 @@ export function createPlanner(options: PlannerOptions): Planner {
       const count = (followUps.get(planId) ?? 0) + 1;
       followUps.set(planId, count);
       if (count <= FOLLOW_UP_TURNS) schedule(planId);
-      else notice(planId, 'Margo has not answered your latest messages yet. Try again when you are ready.');
+      else notice(planId, followUpLimitWords(planId));
     }
     void pump();
   }
@@ -784,7 +809,7 @@ export function createPlanner(options: PlannerOptions): Planner {
       handle = await options.slot.ensure({ intent: 'user' });
     } catch (error) {
       log('warn', 'planner session did not start', { plan_id: planId, error: String(error) });
-      notice(planId, `Margo could not start (${reasonOf(error)}). Your message is kept; try again when you are ready.`);
+      notice(planId, `Margo could not start (${reasonOf(error)}). ${keptWords(planId)}; try again when you are ready.`);
       return false;
     }
     if (disposed) return false;
@@ -959,7 +984,7 @@ export function createPlanner(options: PlannerOptions): Planner {
     if (!verdict.ok) {
       served = null;
       log('warn', 'planner turn failed', { plan_id: planId, error: verdict.error });
-      notice(planId, `Margo stopped before she finished (${reasonOf(verdict.error ?? '')}). Your message is kept; try again when you are ready.`);
+      notice(planId, `Margo stopped before she finished (${reasonOf(verdict.error ?? '')}). ${keptWords(planId)}; try again when you are ready.`);
       return false;
     }
     // After a compaction the session no longer holds the conversation word for word.
@@ -993,7 +1018,11 @@ export function createPlanner(options: PlannerOptions): Planner {
           continue;
         }
         if (view.plan.status !== 'planning') continue;
+        followUps.delete(planId);
         if (ledger.planAnswerWakeClaims(planId).length > 0) wakeOnOwnerAnswer(planId);
+        // A conflict answer with a change (including one recorded before
+        // wake claims existed) owes its turn at once: the minion is held.
+        if (pendingConflictAnswers(view).length > 0) schedule(planId);
       }
     },
     retry(planId): void {

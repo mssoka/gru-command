@@ -1394,6 +1394,69 @@ describe('the planner wakes on owner answers', () => {
     expect(f.session().prompts).toEqual([]);
     expect(f.ledger.plansWithPendingPlannerTurns()).toEqual([]);
   });
+
+  it('names the kept answer when an answer-woken turn cannot start', async () => {
+    const f = fixture();
+    const id = f.start();
+    f.ledger.askPlanQuestions(id, [openCard('one')]);
+    f.ensureWith(() => Promise.reject(new Error('provider login expired')));
+    choose(f, id, 'one', 1);
+    await f.planner.idle();
+    expect(f.talk(id).at(-1)).toEqual(['notice', 'Margo could not start (provider login expired). Your answer is kept; try again when you are ready.']);
+  });
+
+  it('names the kept answer when an answer-woken turn stops before finishing', async () => {
+    const f = fixture();
+    const id = f.start();
+    f.ledger.askPlanQuestions(id, [openCard('one')]);
+    f.session().script = () => ({ ok: false, error: 'the session ended' });
+    choose(f, id, 'one', 1);
+    await f.planner.idle();
+    expect(f.talk(id).at(-1)).toEqual(['notice', 'Margo stopped before she finished (the session ended). Your answer is kept; try again when you are ready.']);
+  });
+
+  it('names the kept answer when GC itself fails inside an answer-woken turn', async () => {
+    const f = fixture((ledger) => ({
+      addPlanOwnerMessage: (id, value) => ledger.addPlanOwnerMessage(id, value),
+      sendPlanNotes: (id, value) => ledger.sendPlanNotes(id, value),
+      pendingPlanMessages: (id) => ledger.pendingPlanMessages(id),
+      listPlanMessages: (id, after) => ledger.listPlanMessages(id, after),
+      getPlanView: (id) => ledger.getPlanView(id),
+      beginPlannerTurn: (id) => ledger.beginPlannerTurn(id),
+      endPlannerTurn: (id) => ledger.endPlannerTurn(id),
+      recordPlanNotice: (id, text) => ledger.recordPlanNotice(id, text),
+      getPlanMessageMedia: (id, messageId) => ledger.getPlanMessageMedia(id, messageId),
+      getPlanPicture: (id, key, version) => ledger.getPlanPicture(id, key, version),
+      plannerUnreadOwnerAnswers: (id) => ledger.plannerUnreadOwnerAnswers(id),
+      planAnswerWakeClaims: (id) => ledger.planAnswerWakeClaims(id),
+      claimPlanAnswerWakes: (id) => ledger.claimPlanAnswerWakes(id),
+      recordPlannerReply: () => { throw new Error('database is locked'); },
+    }));
+    const id = f.start();
+    f.ledger.askPlanQuestions(id, [openCard('one')]);
+    choose(f, id, 'one', 1);
+    await f.planner.idle();
+    expect(f.talk(id).at(-1)).toEqual(['notice', 'Something went wrong inside GC before Margo could reply (database is locked). Your answer is kept; try again when you are ready.']);
+  });
+
+  it('names the unread answers when the follow-up limit is reached on answers and no message waits', async () => {
+    const f = fixture();
+    const id = f.start();
+    f.ledger.askPlanQuestions(id, [openCard('one')]);
+    let turn = 0;
+    f.session().script = (session) => {
+      turn += 1;
+      const answer = turn % 2 === 1 ? { kind: 'your-call' } : { kind: 'text', text: `Answer ${turn}.` };
+      f.db.handle.prepare("UPDATE plan_questions SET status = 'answered', answer = ?, note = NULL, answered_by = 'owner', answered_at = ? WHERE plan_id = ? AND key = 'one'")
+        .run(JSON.stringify(answer), at(turn), id);
+      session.say(`Reply ${turn}.`);
+      return OK;
+    };
+    f.planner.say(id, { text: 'Start.' });
+    await f.planner.idle();
+    expect(f.session().prompts).toHaveLength(3);
+    expect(f.talk(id).at(-1)).toEqual(['notice', 'Margo has not drawn your latest answer into the plan yet. Try again when you are ready.']);
+  });
 });
 
 describe('the planner\'s turn message', () => {

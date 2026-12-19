@@ -15131,12 +15131,14 @@ export class LedgerApi {
     });
   }
 
-  /** Plans whose turns a boot or restart should seed: unclaimed
-   * post-change owner-answer wake claims (answers written before wake
-   * claims carry none, so an upgrade wakes nobody; archived plans carry
-   * no claim list). */
+  /** Plans whose turns a boot or restart should seed, each once: pending
+   * conflict answers (including ones written before wake claims existed,
+   * so an upgrade does not lose them) and unclaimed owner-answer wake
+   * claims. Archived plans are in neither list. */
   plansWithPendingPlannerTurns(): readonly string[] {
-    return selectPlansWithPendingPlanAnswerWakes(this.db).filter((id) => this.plannerUnreadOwnerAnswers(id).length > 0);
+    const conflicts = this.plansWithPendingConflictTurns();
+    const answers = selectPlansWithPendingPlanAnswerWakes(this.db).filter((id) => this.plannerUnreadOwnerAnswers(id).length > 0);
+    return [...new Set([...conflicts, ...answers])];
   }
 
   /**
