@@ -1009,6 +1009,82 @@ describe('board client', () => {
     }
   });
 
+  it('a trailing read overtaken by a newer read still in flight never asks again over it — the chain waits for that read and resumes only if it does not deliver; also when the backoff ends while it is in flight', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      const { client, requests, delivered, settle, open } = scriptedClient();
+      const push = await open();
+      // A refresh loses to a push: a trailing read is owed and asked for.
+      void client.refetchSnapshot();
+      push('stale-1');
+      requests[1]!.answer(tagged('discarded-1'));
+      await settle();
+      expect(requests).toHaveLength(3);
+      // A decision conflict reads the board while that trailing read runs.
+      void client.refetchSnapshot();
+      expect(requests).toHaveLength(4);
+      // The overtaken trailing read answers first and is dropped. The newer
+      // read in flight is the owed answer: no third read races it.
+      requests[2]!.answer(tagged('overtaken-1'));
+      await settle();
+      expect(requests, 'no read over the one in flight').toHaveLength(4);
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(requests).toHaveLength(4);
+      requests[3]!.answer(tagged('current-1'));
+      await settle();
+      expect(delivered.at(-1)).toBe('current-1');
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(requests, 'met: the chain ended').toHaveLength(4);
+
+      // The newer read is discarded too (a push landed while it ran): the
+      // chain resumes once it settles, with exactly one read.
+      void client.refetchSnapshot();
+      push('stale-2');
+      requests[4]!.answer(tagged('discarded-2'));
+      await settle();
+      expect(requests).toHaveLength(6);
+      void client.refetchSnapshot();
+      push('stale-3');
+      requests[5]!.answer(tagged('overtaken-2'));
+      await settle();
+      expect(requests, 'waits for the read in flight').toHaveLength(7);
+      requests[6]!.answer(tagged('discarded-3'));
+      await settle();
+      expect(requests, 'then resumes once').toHaveLength(8);
+      requests[7]!.answer(tagged('authoritative-2'));
+      await settle();
+      expect(delivered.at(-1)).toBe('authoritative-2');
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(requests).toHaveLength(8);
+
+      // The burst spent, the chain waits out its 1 s backoff; a newer read
+      // asked for meanwhile is still in flight when the backoff ends.
+      void client.refetchSnapshot();
+      push('stale-4');
+      requests[8]!.answer(tagged('discarded-4'));
+      await settle();
+      push('stale-5');
+      requests[9]!.answer(tagged('discarded-5'));
+      await settle();
+      push('stale-6');
+      requests[10]!.answer(tagged('discarded-6'));
+      await settle();
+      expect(requests).toHaveLength(11);
+      void client.refetchSnapshot();
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(requests, 'the backoff ends under a read in flight').toHaveLength(12);
+      requests[11]!.answer(tagged('current-3'));
+      await settle();
+      expect(delivered.at(-1)).toBe('current-3');
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(requests).toHaveLength(12);
+      expect(vi.getTimerCount(), 'timers drained').toBe(0);
+      client.stop();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('the newest ordinary refresh that times out, hangs in its body or fails — with no push at all — is asked again on the bounded chain; a refused pairing is not (R9-01)', async () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
     try {

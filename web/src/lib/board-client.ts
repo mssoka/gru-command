@@ -123,6 +123,9 @@ export class BoardClient {
   private trailingGeneration = 0;
   /** In-flight snapshot requests, cancelled by stop() (R7-05). */
   private readonly snapshotRequests = new Set<AbortController>();
+  /** Settles when the newest snapshot read does; null while none is in
+   * flight. A trailing read never overtakes it. */
+  private newestRead: Promise<void> | null = null;
 
   constructor(
     options: BoardClientOptions,
@@ -361,7 +364,17 @@ export class BoardClient {
   }
 
   /** One-shot HTTP snapshot fetch (initial load + reconnect catch-up). */
-  async refetchSnapshot(): Promise<void> {
+  refetchSnapshot(): Promise<void> {
+    const read = this.readSnapshot();
+    const settled = read.then(
+      () => { if (this.newestRead === settled) this.newestRead = null; },
+      () => { if (this.newestRead === settled) this.newestRead = null; },
+    );
+    this.newestRead = settled;
+    return read;
+  }
+
+  private async readSnapshot(): Promise<void> {
     const request = ++this.fetchSeq;
     const epoch = this.snapshotEpoch;
     try {
@@ -436,27 +449,50 @@ export class BoardClient {
     const generation = this.trailingGeneration;
     this.trailingRefetch = true;
     this.trailingRun += 1;
-    void this.refetchSnapshot().finally(() => {
-      if (generation !== this.trailingGeneration) return; // stop() released the chain
-      if (!this.refreshOwed || this.stopped) {
-        this.trailingRefetch = false;
-        this.trailingRun = 0;
-        return;
-      }
-      // Still owed: discarded again, failed, timed out or superseded by a
-      // request that has not delivered (R8-02). R7-04: under sustained
-      // pushes every answer is discarded; a short burst runs back to back,
-      // then the chain backs off (capped), so a GET never loops unbounded.
-      const delay = trailingDelay(this.trailingRun);
-      if (delay === 0) {
-        this.startTrailingRefetch();
-        return;
-      }
-      this.trailingTimer = setTimeout(() => {
-        this.trailingTimer = null;
-        if (generation === this.trailingGeneration && !this.stopped) this.startTrailingRefetch();
-      }, delay);
-    });
+    void this.refetchSnapshot().finally(() => this.continueTrailing(generation));
+  }
+
+  /** A trailing read settled: end the chain, or ask again when still owed. */
+  private continueTrailing(generation: number): void {
+    if (generation !== this.trailingGeneration) return; // stop() or a delivery released the chain
+    if (!this.refreshOwed || this.stopped) {
+      this.trailingRefetch = false;
+      this.trailingRun = 0;
+      return;
+    }
+    // Overtaken by a newer read still in flight: if that one delivers, it
+    // is the owed answer, and asking again now would only discard it. The
+    // chain waits for it and looks again.
+    const newer = this.newestRead;
+    if (newer !== null) {
+      void newer.then(() => this.continueTrailing(generation));
+      return;
+    }
+    // Still owed: discarded again, failed, timed out or superseded by a
+    // request that did not deliver (R8-02). R7-04: under sustained pushes
+    // every answer is discarded; a short burst runs back to back, then the
+    // chain backs off (capped), so a GET never loops unbounded.
+    const delay = trailingDelay(this.trailingRun);
+    if (delay === 0) {
+      this.startTrailingRefetch();
+      return;
+    }
+    this.trailingTimer = setTimeout(() => {
+      this.trailingTimer = null;
+      this.resumeTrailing(generation);
+    }, delay);
+  }
+
+  /** The backoff is over: ask again, unless a newer read is in flight —
+   * then wait for it, as continueTrailing does. */
+  private resumeTrailing(generation: number): void {
+    if (generation !== this.trailingGeneration || this.stopped) return;
+    const newer = this.newestRead;
+    if (newer !== null) {
+      void newer.then(() => this.resumeTrailing(generation));
+      return;
+    }
+    this.startTrailingRefetch();
   }
 
   /** Re-run the bounded decision-provider startup check; no credential crosses HTTP. */
