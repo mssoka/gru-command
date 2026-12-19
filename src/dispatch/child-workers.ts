@@ -1234,7 +1234,7 @@ export class ChildWorkerService {
   restartPolicy(agentId: string, role: string): ChildRestartPolicy | undefined {
     if (role !== 'minion') return undefined;
     const record = this.opts.ledger.childWorkerByAgent(agentId);
-    if (record === null) return undefined; // not a tracked child
+    if (record === null) return this.parentRestartPolicy(agentId);
     if (record.resultState !== null) return { refuse: `child worker "${record.id}" is already terminal` };
     // SETTLED DECISION (issue #161 review round 2): a tracked child is a
     // SINGLE-RUN logical worker. A supervision restart would create a
@@ -1255,6 +1255,19 @@ export class ChildWorkerService {
       payload: { childId: record.id, reason },
     });
     return { refuse: reason };
+  }
+
+  /** A top-level minion's supervision restart is offered its child-worker
+   * tools again, bound to the same id, as its dispatch and re-briefs are
+   * (the registry still decides on the resumed runtime). A blind reviewer,
+   * or a minion with no job, is offered none, as at dispatch. */
+  private parentRestartPolicy(agentId: string): ChildRestartPolicy | undefined {
+    const agent = this.opts.ledger.getAgent(agentId);
+    if (agent === null || agent.role !== 'minion' || agent.parentage === 'child' || agent.parentAgentId !== null || agent.jobId === null) {
+      return undefined;
+    }
+    if (isAdmittedBlind(this.opts.ledger, agent.jobId)) return undefined;
+    return { options: { agentId, nativeTools: this.parentTools(agentId) } };
   }
 
   private track(promise: Promise<unknown>): void {

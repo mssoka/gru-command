@@ -507,7 +507,7 @@ const PINS: Record<string, number> = {
   'assert-formal-verdicts-baseline.test.ts': 5,
   'publication-evidence.test.ts': 13,
   'board-runtime-truth.test.ts': 14,
-  'child-workers.test.ts': 37,
+  'child-workers.test.ts': 38,
   'creation-intent.test.ts': 5,
   'directive-markers.test.ts': 15,
   'directive-recovery-attention.test.ts': 14,

@@ -26,6 +26,7 @@ import { admitBlindReview, recordBlindAdmission } from '../src/dispatch/blind-re
 import { PacingGate } from '../src/runtime/pacing.js';
 import { DiskFloorGate, GIB } from '../src/maintenance/disk.js';
 import type { AgentCapabilities, AgentHandle, AgentState, PromptOptions } from '../src/runtime/types.js';
+import { CHILD_WORKER_TOOL_NAMES } from '../src/runtime/types.js';
 
 const FAKE_CAPABILITIES: AgentCapabilities = {
   streaming: true,
@@ -829,9 +830,33 @@ describe('tracked child workers: lifecycle, results and recovery', () => {
     // terminalization (proof-aware).
     expect(h.ledger.latestEventOfKind('child.restart-refused')).not.toBeNull();
     expect(h.ledger.getChildWorker(admission.record.id)!.resultState).toBeNull();
-    // A non-child agent is not specialized (undefined = default restart).
-    expect(h.service.restartPolicy('parent-1', 'minion')).toBeUndefined();
+    // A non-minion agent is not specialized (undefined = default restart).
+    expect(h.service.restartPolicy('parent-1', 'gru')).toBeUndefined();
     await h.service.cancel(admission.record.id, 'restart-policy test cleanup');
+    h.close();
+  });
+
+  it('a top-level parent\'s supervision restart is offered its child-worker tools again, bound to its id; a blind reviewer or a minion with no job is offered none (#161)', async () => {
+    const h = makeHarness();
+    const policy = h.service.restartPolicy('parent-1', 'minion');
+    expect(policy !== undefined && 'options' in policy).toBe(true);
+    const options = (policy as { options: import('../src/runtime/types.js').SpawnOptions }).options;
+    expect(options.agentId).toBe('parent-1');
+    expect(options.nativeTools?.map((tool) => tool.name)).toEqual(CHILD_WORKER_TOOL_NAMES);
+    // Bound to the restarted parent: a request lands as ITS child.
+    const request = options.nativeTools!.find((tool) => tool.name === 'request_child_worker')!;
+    const asked = JSON.parse((await request.execute({ purpose: 'a second look', authority: 'read-only', task: 'read the diff', idempotency_key: 'k-restart' })).text) as { child_id: string };
+    expect(h.ledger.getChildWorker(asked.child_id)?.parentAgentId).toBe('parent-1');
+    await h.service.cancel(asked.child_id, 'restart-policy test cleanup');
+    h.ledger.registerAgent({ id: 'loose-minion', role: 'minion' });
+    expect(h.service.restartPolicy('loose-minion', 'minion')).toBeUndefined();
+    const targetSha = 'f'.repeat(40);
+    const inputPackage = { baseSha: 'a'.repeat(40), targetSha, files: [{ path: 'src/feature.ts', content: 'export const feature = 1;\n' }] };
+    const admission = admitBlindReview({ ledger: h.ledger, jobId: 'job-1', title: 'review (blind)', deliverable: 'review',
+      briefing: 'Review the immutable package read-only.', targetSha, repoName: 'fixture', inputPackage });
+    if (admission === null) throw new Error('job-1 was not admitted as a blind review');
+    recordBlindAdmission(h.ledger, 'job-1', admission, inputPackage);
+    expect(h.service.restartPolicy('parent-1', 'minion')).toBeUndefined();
     h.close();
   });
 
