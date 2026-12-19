@@ -680,7 +680,12 @@ name) is the one constant `PLANNER_NAME` in `web/src/lib/plan-deck.ts`,
 whose card types the client uses too.
 
 - **Plan picker** (top bar) — every plan, the most recently changed
-  first, with what waits on the owner; **+ New plan** opens the form
+  first, with what waits on the owner. The list is read when the room
+  starts, when the picker opens (a press, or the focus), and after a plan
+  is started or archived, never on a `plan` event; the plan shown is named
+  as its own reads have it, its count from its open cards. A list read
+  that fails says so in the notice and leaves the picker as it was.
+  **+ New plan** opens the form
   (a name and, optionally, one of the managed repositories, read from the
   board's repository overview). With no plans the form is the page. A bare
   `/plan` opens the plan this browser showed last, else the newest, and
@@ -822,8 +827,8 @@ wording.
   muddy brown), so the card flies out of the deck, which clips it. Under
   reduced motion there is no stamp, fly-off or confetti.
 
-A `plan` event, a turn that ends, and a reconnect read the plan and the
-messages again (nothing is replayed): the messages after the newest id a
+A `plan` event, a turn that ends, and a reconnect read the plan, the
+messages and the build again, not the plan list (nothing is replayed): the messages after the newest id a
 read brought, never after one the page added from a write's answer, so a
 message recorded in between is still read. A read still out after 4
 seconds when another is asked for is let go, silently, and the next one

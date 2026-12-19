@@ -250,6 +250,14 @@ function buildReadFailure(error: unknown): string | null {
   return failureWords(error);
 }
 
+/** The plan's open cards as the plan list counts them (`openQuestions`,
+ * src/ledger/plans.ts `selectPlanSummaries`): open and not a conflict,
+ * none on an archived plan. */
+export function openQuestionsOf(view: PlanViewJson): number {
+  if (view.plan.status === 'archived') return 0;
+  return view.questions.filter((question) => question.status === 'open' && question.card.kind !== 'conflict').length;
+}
+
 /** The cards still waiting, in deck order: the unparked ones as asked, then
  * the parked ones, the longest parked first. */
 export function waitingQuestions(questions: readonly PlanQuestionJson[]): readonly PlanQuestionJson[] {
@@ -359,6 +367,8 @@ export class PlanRoomView {
   /** Enter/newline, touch enterkeyhint and auto-grow, shared with Gru's chat. */
   private readonly composer: ComposerBehavior;
   private stickToBottom = true;
+  /** A read of the plan list out for the picker; null with none. */
+  private listing: Promise<void> | null = null;
   /** Watches the log's box; null where the browser has no ResizeObserver. */
   private readonly logResize: ResizeObserver | null;
   /** Her replies that landed while a phone showed the Blueprint, counted on
@@ -573,6 +583,10 @@ export class PlanRoomView {
     this.pickerSelect = el('select', 'pp-input plan-picker__select');
     this.pickerSelect.id = 'plan-picker';
     this.pickerSelect.setAttribute('aria-label', 'Plan');
+    // Opened (a press, or the focus from the keyboard): the list is read
+    // again for the other plans' news, one read at a time.
+    this.pickerSelect.addEventListener('pointerdown', () => void this.readPlans());
+    this.pickerSelect.addEventListener('focus', () => void this.readPlans());
     this.pickerSelect.addEventListener('change', () => {
       const id = this.pickerSelect.value;
       if (id !== '' && id !== this.planId) {
@@ -1152,6 +1166,27 @@ export class PlanRoomView {
     }
   }
 
+  /** Read the plan list again, for the picker: when it opens, and after a
+   * plan is started or archived. A read already out is the one. A failed
+   * read says so; the picker keeps what it had, and its next opening reads
+   * again. */
+  private readPlans(): Promise<void> {
+    this.listing ??= (async () => {
+      try {
+        const plans = await this.client.list();
+        if (this.stopped) return;
+        this.plans = plans;
+        this.renderPicker();
+      } catch (error) {
+        if (this.stopped || this.refused(error)) return;
+        this.say(`The plan list could not be read again. ${failureWords(error)} It is read again when you open it.`);
+      } finally {
+        this.listing = null;
+      }
+    })();
+    return this.listing;
+  }
+
   /** "Not here": pick another plan if there is one, else start one. */
   private notHere(what: string): string {
     const others = this.plans.some((plan) => plan.id !== this.planId);
@@ -1198,10 +1233,11 @@ export class PlanRoomView {
     try {
       // Let go at once when overtaken, though a request has not settled:
       // its late answer is never painted and never merges a message.
-      const [view, conversation, plans, build] = await untilAborted(Promise.all([
+      // The plan list is not read here: only the picker shows it, and it is
+      // read when the picker opens and after a plan is started or archived.
+      const [view, conversation, build] = await untilAborted(Promise.all([
         this.client.view(planId, signal),
         this.client.messages(planId, after, signal),
-        this.client.list(signal),
         // A read of the build view that fails leaves it as it was and says
         // why: the plan itself still reads.
         this.client.build(planId, signal).catch((error: unknown): PlanBuildJson | null => {
@@ -1212,12 +1248,11 @@ export class PlanRoomView {
       if (generation !== this.generation) return;
       // A read of this plan that began after this one painted it already (a
       // first read tried again): it is the newer, so this one is dropped
-      // whole, as an older first read is. What she owes, her turn and the
-      // plan list it brought are older than what is on screen.
+      // whole, as an older first read is. What she owes and her turn it
+      // brought are older than what is on screen.
       if (read <= this.paintedRead) return;
       this.paintedRead = read;
       this.view = view;
-      this.plans = plans;
       if (build !== null) this.build = build;
       this.buildError = buildFailed;
       this.readFailures = 0;
@@ -1642,6 +1677,7 @@ export class PlanRoomView {
       this.plans = [{ ...plan, openQuestions: 0, oldestWaitingAt: null, shape: null }, ...this.plans.filter((known) => known.id !== plan.id)];
       this.router.go(plan.id, false);
       await this.show(plan.id);
+      void this.readPlans();
       this.composeInput.focus();
     } catch (error) {
       if (this.refused(error)) return;
@@ -1941,7 +1977,13 @@ export class PlanRoomView {
   }
 
   private renderPicker(): void {
-    const options = this.plans.map((plan) => {
+    // The plan shown is named as its own reads have it, its count from its
+    // cards: the list is read only when the picker opens.
+    const shownView = this.view !== null && this.view.plan.id === this.planId ? this.view : null;
+    const options = this.plans.map((listed) => {
+      const plan = shownView !== null && listed.id === shownView.plan.id
+        ? { ...listed, name: shownView.plan.name, status: shownView.plan.status, openQuestions: openQuestionsOf(shownView) }
+        : listed;
       const waiting = plan.openQuestions > 0 ? ` · ${plan.openQuestions} for you` : '';
       const archived = plan.status === 'archived' ? ' · archived' : '';
       const option = el('option', '', `${plan.name}${waiting}${archived}`);
@@ -1963,7 +2005,9 @@ export class PlanRoomView {
       pick.disabled = true;
       options.unshift(pick);
     }
-    this.pickerSelect.replaceChildren(...options);
+    // Drawn again only when it changed: a list open on screen is left alone.
+    const said = (list: readonly HTMLOptionElement[]): string => JSON.stringify(list.map((option) => [option.value, option.textContent, option.disabled]));
+    if (said(options) !== said([...this.pickerSelect.options])) this.pickerSelect.replaceChildren(...options);
     this.pickerSelect.hidden = options.length === 0;
     this.pickerSelect.value = shown && this.planId !== null ? this.planId : '';
   }
@@ -2678,6 +2722,7 @@ export class PlanRoomView {
     const hadFocus = document.activeElement === this.archiveButton || document.activeElement === this.endArchive || document.activeElement === document.body;
     this.renderAll();
     if (hadFocus) this.docPane.focus({ preventScroll: true });
+    void this.readPlans();
     await this.refresh();
   }
 

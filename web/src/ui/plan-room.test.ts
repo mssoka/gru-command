@@ -184,7 +184,7 @@ function harness(options: { path?: string | null; mountDeck?: PlanDeckMount; sto
   let turnState: 'idle' | 'thinking' = 'idle';
   const streams: OpenStream[] = [];
   const client = {
-    list: vi.fn(async () => [summary(PLAN, 'Pantry Pal', 2), summary(OTHER, 'Invoice export')]),
+    list: vi.fn(async () => [summary(PLAN, 'Pantry Pal', 3), summary(OTHER, 'Invoice export')]),
     create: vi.fn(async (input: { name: string; repo?: string | null }) => {
       const id = 'plan-0000000000c3';
       views.set(id, { plan: { ...summary(id, input.name), repo: input.repo ?? null }, blueprint: null, questions: [], marks: [], notes: [], unreadableNotes: 0, helpers: [], unreadableHelpers: 0, research: [], unreadableResearch: 0, researchSearch: true });
@@ -378,7 +378,7 @@ describe('the Plan room page', () => {
     expect(h.store.get(LAST_PLAN_KEY)).toBe(PLAN);
     // The picker lists every plan with what waits on the owner.
     const options = [...h.$<HTMLSelectElement>('#plan-picker').options].map((option) => [option.value, option.textContent]);
-    expect(options).toEqual([[PLAN, 'Pantry Pal · 2 for you'], [OTHER, 'Invoice export']]);
+    expect(options).toEqual([[PLAN, 'Pantry Pal · 3 for you'], [OTHER, 'Invoice export']]);
     expect(h.$<HTMLSelectElement>('#plan-picker').value).toBe(PLAN);
     // The conversation: the owner's words as text (never HTML), hers as
     // formatted text, GC's notice as its own line.
@@ -437,7 +437,7 @@ describe('the Plan room page', () => {
     // names the missing plan as if it were there.
     const picker = h.$<HTMLSelectElement>('#plan-picker');
     expect([...picker.options].map((option) => [option.value, option.textContent, option.disabled])).toEqual([
-      ['', 'Pick a plan', true], [PLAN, 'Pantry Pal · 2 for you', false], [OTHER, 'Invoice export', false],
+      ['', 'Pick a plan', true], [PLAN, 'Pantry Pal · 3 for you', false], [OTHER, 'Invoice export', false],
     ]);
     expect(picker.value).toBe('');
   });
@@ -562,6 +562,39 @@ describe('the Plan room page', () => {
     expect(h.view.shownPlanId).toBe('plan-0000000000c3');
     expect(h.$('#plan-new-form').hidden).toBe(true);
     expect(h.text('#plan-log')).toContain(`Tell ${PLANNER_NAME} the idea`);
+  });
+
+  it('reads the plan list when the room starts, after a plan is started or archived, and when the picker opens; a plan event reads the plan, its messages and its build only', async () => {
+    const h = harness();
+    await h.view.start();
+    const listed = (): string[] => [...h.$<HTMLSelectElement>('#plan-picker').options].map((option) => option.textContent ?? '');
+    expect([h.client.list.mock.calls.length, listed()]).toEqual([1, ['Pantry Pal · 3 for you', 'Invoice export']]);
+    // A card is answered in another tab: the plan event reads the plan, and
+    // the shown plan's count in the picker follows its cards.
+    const view = h.views.get(PLAN)!;
+    h.views.set(PLAN, { ...view, questions: view.questions.map((question) => (question.key === 'data-storage' ? { ...question, status: 'answered' as const, answer: { kind: 'option' as const, optionId: 'local' }, answeredBy: 'owner' as const, answeredAt: 't' } : question)) });
+    h.stream().onEvent({ type: 'plan' });
+    await h.settle();
+    expect([h.client.list.mock.calls.length, h.client.view.mock.calls.length, h.client.build.mock.calls.length]).toEqual([1, 2, 2]);
+    expect(listed()).toEqual(['Pantry Pal · 2 for you', 'Invoice export']);
+    // The picker opens (a press focuses it): one read, for the other plans' news.
+    h.client.list.mockResolvedValueOnce([summary(PLAN, 'Pantry Pal', 2), summary(OTHER, 'Invoice export', 1)]);
+    const picker = h.$<HTMLSelectElement>('#plan-picker');
+    picker.dispatchEvent(new Event('pointerdown', { bubbles: true }));
+    picker.dispatchEvent(new Event('focus'));
+    await h.settle();
+    expect([h.client.list.mock.calls.length, listed()]).toEqual([2, ['Pantry Pal · 2 for you', 'Invoice export · 1 for you']]);
+    // Archived: the list is read again.
+    h.$<HTMLButtonElement>('#plan-archive-open').click();
+    document.querySelector<HTMLButtonElement>('.gru-modal__confirm')!.click();
+    await h.settle();
+    expect(h.client.list.mock.calls.length).toBe(3);
+    // A plan started: and again.
+    h.$<HTMLButtonElement>('#plan-new').click();
+    h.$<HTMLInputElement>('#plan-new-name').value = 'Garden planner';
+    h.$<HTMLButtonElement>('#plan-new-start').click();
+    await h.settle();
+    expect([h.view.shownPlanId, h.client.list.mock.calls.length]).toEqual(['plan-0000000000c3', 4]);
   });
 
   it('shows her words while she thinks: working talk, a tool, then her reply, until the recorded reply is read', async () => {
@@ -1156,7 +1189,9 @@ describe('a read that fails and a draw that fails are told apart', () => {
   const WAITS = [1_000, 2_000, 5_000, 10_000, 15_000] as const;
   const SHOWN = 'The plan could not be shown. This Blueprint has a part the page cannot draw. Reload the page, or tell Gru if it keeps happening.';
   /** Every read the page starts: the plan, its messages, the plan list and the build. */
-  const reads = (h: ReturnType<typeof harness>): number[] => [h.client.view, h.client.messages, h.client.list, h.client.build].map((read) => read.mock.calls.length);
+  // A plan's read: the plan, its messages and its build (the plan list is
+  // read only for the picker).
+  const reads = (h: ReturnType<typeof harness>): number[] => [h.client.view, h.client.messages, h.client.build].map((read) => read.mock.calls.length);
   const flush = async (): Promise<void> => {
     for (let i = 0; i < 6; i += 1) await vi.advanceTimersByTimeAsync(0);
   };
@@ -1607,7 +1642,7 @@ describe('the page follows the plan shown, and only it', () => {
     expect(h.streams.filter((stream) => !stream.signal.aborted).map((stream) => stream.planId)).toEqual([OTHER]);
   });
 
-  it('drops a read older than the first read tried again whole: what she owes, her turn and the plan list stay as the newer read left them', async () => {
+  it('drops a read older than the first read tried again whole: what she owes and her turn stay as the newer read left them', async () => {
     const h = harness({ reconnectDelaysMs: [60_000] });
     await h.view.start();
     // A read of Pantry Pal is out, and a second `plan` event folds into it.
@@ -1624,7 +1659,6 @@ describe('the page follows the plan shown, and only it', () => {
     h.setOwed(1);
     const folded = gate<PlanViewJson>();
     h.client.view.mockImplementationOnce(() => folded.promise);
-    h.client.list.mockImplementationOnce(async () => [summary(PLAN, 'Pantry Pal', 2), summary(OTHER, 'Invoice export (old name)')]);
     pantry.open(h.views.get(PLAN)!);
     await h.settle();
     // Margo answers; the tab wakes, and the first read, tried again now,
@@ -1640,7 +1674,6 @@ describe('the page follows the plan shown, and only it', () => {
     await h.settle();
     expect(h.$('#plan-retry').hidden).toBe(true);
     expect(h.said()).toEqual(['Can it export to CSV?', 'Yes, as a CSV file.']);
-    expect([...h.$<HTMLSelectElement>('#plan-picker').options].map((option) => option.textContent)).not.toContain('Invoice export (old name)');
   });
 
   it('tries a failed first read of the plan again after the wait, and at once when the tab wakes', async () => {

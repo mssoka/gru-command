@@ -3235,7 +3235,7 @@ page reads it with `fetch`, not `EventSource`. Events, each with JSON data:
 | `turn` | `{type, state, partial, answersWakeAt?}` | sent first, then at every change of state, including a quiet window armed, cleared or fired |
 | `delta` | `{type, text}` | the planner's next words in the running turn |
 | `tool` | `{type, name}` | she started a tool: what she said so far was working talk, and her reply starts again after it |
-| `plan` | `{type}` | something recorded about the plan changed, or a heist of its build changed state: read the plan, the conversation and the build again |
+| `plan` | `{type}` | something recorded about the plan changed, or a heist of its build changed state: read the plan, the conversation and the build again (the Plan room reads the plan list only for its picker: when it opens, and after a plan is started or archived) |
 
 `type` repeats the event's name. Nothing is replayed. A page that reconnects
 reads the plan and the messages after the last id it has. A page read that
