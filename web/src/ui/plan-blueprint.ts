@@ -189,6 +189,10 @@ export interface BlueprintView {
    * to the latest version, this note in view in the owner's notes, with
    * the focus on it; false when the notes hold no such note. */
   readonly showNote?: (id: string) => boolean;
+  /** Set by the host for the build part when the sections are drawn: this
+   * card's answer in Decisions, in view with the focus on it; false when
+   * Decisions lists no answer to it. */
+  readonly showDecision?: (key: string) => boolean;
 }
 
 /** Words a part held when it went: each with a line that says what they are. */
@@ -220,6 +224,9 @@ export interface BlueprintPartHandle {
   /** The sections: show this requirement in view, with the focus on its
    * row; false when the version shown has no such requirement. */
   showRequirement?(id: string): boolean;
+  /** The sections: this card's answer in Decisions in view, with the focus
+   * on its row; false when Decisions lists no answer to it. */
+  showDecision?(key: string): boolean;
   /** The build part: Approve in view, with the focus on it; false when it
    * is not drawn (nothing to approve, or an earlier version shown). */
   showApprove?(): boolean;
@@ -242,7 +249,17 @@ export interface BlueprintPartHandle {
 }
 
 /** Makes a part in its mount, once per plan shown. */
-export type BlueprintPart = (mount: HTMLElement) => BlueprintPartHandle;
+/** What the page lends the Blueprint beside its mounts. */
+export interface BlueprintSlots {
+  /** Where the sections part puts the version picker and What changed? (the
+   * Blueprint's second header row); left out, at the top of the sections. */
+  readonly bar?: HTMLElement;
+  /** Told of the spot a link is about to bring into view and focus, before
+   * it does: the page opens the chapter it is in (web/src/ui/plan-chapters.ts). */
+  readonly reveal?: (target: HTMLElement) => void;
+}
+
+export type BlueprintPart = (mount: HTMLElement, slots?: BlueprintSlots) => BlueprintPartHandle;
 
 export interface PlanBlueprintParts {
   /** Draws "How it works" (the flow diagram), while the revision has a flow. */
@@ -322,7 +339,7 @@ export const markdownSections: BlueprintPart = (mount) => ({
 });
 
 /** Put the host in `root` (the Blueprint pane's body), replacing what is there. */
-export function mountPlanBlueprint(root: HTMLElement, parts: PlanBlueprintParts = {}): PlanBlueprintHost {
+export function mountPlanBlueprint(root: HTMLElement, parts: PlanBlueprintParts = {}, slots: BlueprintSlots = {}): PlanBlueprintHost {
   const buildMount = el('section', 'plan-doc__build');
   buildMount.id = 'plan-build';
   buildMount.setAttribute('aria-label', BLUEPRINT_BLOCK_TITLES.build);
@@ -400,7 +417,12 @@ export function mountPlanBlueprint(root: HTMLElement, parts: PlanBlueprintParts 
     sectionsPart?.dispose();
     sectionsPart = null;
     sectionsMount.replaceChildren();
+    slots.bar?.replaceChildren();
     reading = LATEST;
+  };
+  /** A mount a link is about to show, while it is drawn. */
+  const reveal = (mount: HTMLElement): void => {
+    if (!mount.hidden) slots.reveal?.(mount);
   };
   const showEmpty = (): void => {
     dropFlow();
@@ -441,7 +463,11 @@ export function mountPlanBlueprint(root: HTMLElement, parts: PlanBlueprintParts 
   };
   const drawsBuild = (blueprint: PlanBlueprintJson | null): boolean =>
     parts.build !== undefined && blueprint?.format === 2 && blueprint.document.build !== null;
-  const showStep = (id: string): boolean => flowPart?.showStep?.(id) ?? false;
+  const showStep = (id: string): boolean => {
+    if (flowPart?.showStep === undefined) return false;
+    reveal(flowMount);
+    return flowPart.showStep(id);
+  };
   const showNote = (id: string): boolean => sectionsPart?.showNote?.(id) ?? false;
   /** The build plan of the version the sections show, as How it works
    * follows it: read only on an earlier one, away during What changed?. */
@@ -461,6 +487,7 @@ export function mountPlanBlueprint(root: HTMLElement, parts: PlanBlueprintParts 
     const hook = {
       ...(flowPart?.showStep === undefined || flowMount.hidden ? {} : { showStep }),
       ...(sectionsPart?.showNote === undefined ? {} : { showNote }),
+      ...(sectionsPart?.showDecision === undefined ? {} : { showDecision: (key: string) => sectionsPart?.showDecision?.(key) ?? false }),
     };
     buildPart.update(shown === view.blueprint ? { ...view, ...hook } : { ...view, ...hook, blueprint: shown!, latest: view.blueprint.revision });
   };
@@ -485,6 +512,7 @@ export function mountPlanBlueprint(root: HTMLElement, parts: PlanBlueprintParts 
     showFlow(): boolean {
       // The deck's way here: the plan as it stands now.
       if (reading.kind !== 'latest') sectionsPart?.showLatest?.();
+      reveal(flowMount);
       if (flowPart?.show === undefined || flowMount.hidden) return false;
       flowPart.show();
       return true;
@@ -512,17 +540,19 @@ export function mountPlanBlueprint(root: HTMLElement, parts: PlanBlueprintParts 
       // Made first, so the diagram knows whether the sections open an
       // assumption; drawn after it. A read that changes what the sections
       // show tells it, and the diagram follows.
-      sectionsPart ??= (parts.sections ?? markdownSections)(sectionsMount);
+      sectionsPart ??= (parts.sections ?? markdownSections)(sectionsMount, slots);
       drawFlow();
       drawBuild();
       sectionsPart.update(view);
     },
     showApprove(): boolean {
       if (reading.kind !== 'latest') sectionsPart?.showLatest?.();
+      reveal(buildMount);
       return buildPart?.showApprove?.() ?? false;
     },
     showHeist(key): boolean {
       if (reading.kind !== 'latest') sectionsPart?.showLatest?.();
+      reveal(buildMount);
       return buildPart?.showHeist?.(key) ?? false;
     },
     showRequirement(id): boolean {
@@ -531,7 +561,7 @@ export function mountPlanBlueprint(root: HTMLElement, parts: PlanBlueprintParts 
     },
     showStep(id): boolean {
       if (reading.kind !== 'latest') sectionsPart?.showLatest?.();
-      return flowPart?.showStep?.(id) ?? false;
+      return showStep(id);
     },
     showAssumption(key): boolean {
       if (reading.kind !== 'latest') sectionsPart?.showLatest?.();
@@ -895,12 +925,22 @@ class SectionsPart implements BlueprintPartHandle {
    * the latest. */
   private noteForm: OpenNote | null = null;
 
-  constructor(private readonly mount: HTMLElement) {
+  /** Where the version picker and What changed? go, when the page gives
+   * a place for them; null: at the top of the sections. */
+  private readonly barMount: HTMLElement | null;
+  /** Told of a spot in the sections before a link brings it into view. */
+  private readonly revealSpot: (target: HTMLElement) => void;
+
+  constructor(private readonly mount: HTMLElement, slots: BlueprintSlots = {}) {
     mount.classList.add('plan-bp');
+    this.barMount = slots.bar ?? null;
+    this.revealSpot = slots.reveal ?? (() => undefined);
     const { signal } = this.listening;
-    mount.addEventListener('click', (event) => this.onClick(event), { signal });
-    mount.addEventListener('keydown', (event) => this.onKey(event), { signal });
-    mount.addEventListener('change', (event) => this.onChange(event), { signal });
+    for (const root of this.barMount === null ? [mount] : [mount, this.barMount]) {
+      root.addEventListener('click', (event) => this.onClick(event), { signal });
+      root.addEventListener('keydown', (event) => this.onKey(event), { signal });
+      root.addEventListener('change', (event) => this.onChange(event), { signal });
+    }
     this.tray = new NotesTray({
       add: (text, target) => this.addNote(text, target, this.latest()),
       change: (note, text) => this.noteWrite((actions) => actions.changeNote(note, text)),
@@ -972,6 +1012,7 @@ class SectionsPart implements BlueprintPartHandle {
     this.disposed = true;
     this.listening.abort();
     this.bar.dispose();
+    this.barMount?.replaceChildren();
     this.mount.classList.remove('plan-bp');
     this.tell(null);
   }
@@ -1000,6 +1041,9 @@ class SectionsPart implements BlueprintPartHandle {
 
   showAssumption(key: string): boolean {
     if (this.disposed || this.comparing !== null || this.assumption(key) === null) return false;
+    // Its row in What Margo assumed, where the panel opens: shown first.
+    const row = this.mount.querySelector<HTMLElement>(`.plan-bp__arow[data-key="${CSS.escape(key)}"]`);
+    if (row !== null) this.revealSpot(row);
     const panel = this.panel;
     if (panel?.key === key && panel.from === 'list') {
       panel.root.querySelector<HTMLElement>('.plan-bp__says')?.focus({ preventScroll: true });
@@ -1010,12 +1054,24 @@ class SectionsPart implements BlueprintPartHandle {
     return true;
   }
 
+  showDecision(key: string): boolean {
+    if (this.disposed || this.comparing !== null) return false;
+    const row = this.mount.querySelector<HTMLElement>(`[data-block="decisions"] .plan-bp__dec[data-key="${CSS.escape(key)}"]`);
+    if (row === null) return false;
+    row.tabIndex = -1;
+    this.revealSpot(row);
+    row.scrollIntoView?.({ block: 'center' });
+    row.focus({ preventScroll: true });
+    return true;
+  }
+
   showRequirement(id: string): boolean {
     if (this.disposed || this.comparing !== null) return false;
     this.showLatest();
     const item = this.mount.querySelector<HTMLElement>(`.plan-bp__req[data-id="${CSS.escape(id)}"]`);
     if (item === null) return false;
     item.tabIndex = -1;
+    this.revealSpot(item);
     item.scrollIntoView?.({ block: 'center' });
     item.focus({ preventScroll: true });
     return true;
@@ -1109,7 +1165,7 @@ class SectionsPart implements BlueprintPartHandle {
   private onClick(event: MouseEvent): void {
     const target = event.target instanceof Element ? event.target : null;
     const control = target?.closest<HTMLElement>('[data-act]');
-    if (control === null || control === undefined || !this.mount.contains(control)) {
+    if (control === null || control === undefined || !this.within(control)) {
       // The innermost mark: a note's blue words in Margo's yellow, or hers
       // in a note's. A click that ends a selection of words is the owner
       // selecting them, not opening anything.
@@ -1129,6 +1185,8 @@ class SectionsPart implements BlueprintPartHandle {
       case 'compare': this.openCompare(); break;
       case 'compare-close': this.closeCompare(); break;
       case 'latest': this.pick(null); break;
+      case 'board': this.view?.actions.openDeckAt(key); break;
+      case 'words': this.showWords(key); break;
     }
   }
 
@@ -1174,7 +1232,7 @@ class SectionsPart implements BlueprintPartHandle {
     this.close(false);
     if (revision !== null) this.load(revision);
     this.draw();
-    if (revision === null) this.mount.querySelector<HTMLElement>('[data-focus="pick"]')?.focus({ preventScroll: true });
+    if (revision === null) this.find('[data-focus="pick"]')?.focus({ preventScroll: true });
   }
 
   private openCompare(): void {
@@ -1200,7 +1258,7 @@ class SectionsPart implements BlueprintPartHandle {
   private closeCompare(): void {
     this.endCompare();
     this.draw();
-    this.mount.querySelector<HTMLElement>('[data-focus="compare"]')?.focus({ preventScroll: true });
+    this.find('[data-focus="compare"]')?.focus({ preventScroll: true });
   }
 
   // ── The assumption panel ──
@@ -1223,6 +1281,16 @@ class SectionsPart implements BlueprintPartHandle {
     this.draw();
     this.panel.root.querySelector<HTMLElement>('.plan-bp__says')?.focus({ preventScroll: true });
     this.panel.root.scrollIntoView?.({ block: 'nearest' });
+  }
+
+  /** An assumption's words in the text, from its panel in What Margo
+   * assumed: brought into view, focused and lit; the panel stays open. */
+  private showWords(key: string): void {
+    const words = this.mount.querySelector<HTMLElement>(`mark[data-focus="text:${CSS.escape(key)}"]`);
+    if (words === null) return;
+    this.revealSpot(words);
+    words.scrollIntoView?.({ block: 'center' });
+    words.focus({ preventScroll: true });
   }
 
   /** Close the panel; `back` puts the focus where it was opened from. */
@@ -1295,7 +1363,20 @@ class SectionsPart implements BlueprintPartHandle {
     if (context === null) {
       where.textContent = `It is not in the text: ${PLANNER_NAME} noted it only in this list.`;
     } else {
-      where.append(el('span', 'plan-bp__where-on', `Where it shows, in ${context.where}: `));
+      // Opened from What Margo assumed, the place is a link to her words in
+      // the text: in another chapter, it opens that one (owner ruling 2026-12-19).
+      const on = el('span', 'plan-bp__where-on');
+      if (panel.from === 'list') {
+        const place = el('button', 'plan-bp__where-go', context.where);
+        place.type = 'button';
+        place.dataset['act'] = 'words';
+        place.dataset['key'] = assumption.key;
+        place.title = 'Show these words where they are';
+        on.append('Where it shows, in ', place, ': ');
+      } else {
+        on.append(`Where it shows, in ${context.where}: `);
+      }
+      where.append(on);
       const line = el('span', 'plan-bp__line');
       line.append(context.before, el('mark', 'plan-bp__quote', context.quote), context.after);
       where.append(line);
@@ -1623,6 +1704,7 @@ class SectionsPart implements BlueprintPartHandle {
     const pieces = [...this.mount.querySelectorAll<HTMLElement>(`mark[data-note="${CSS.escape(note)}"]`)];
     const first = pieces.find((piece) => piece.tabIndex === 0);
     if (first === undefined) return false;
+    this.revealSpot(first);
     first.scrollIntoView?.({ block: 'center' });
     first.focus({ preventScroll: true });
     for (const piece of pieces) piece.classList.add('plan-note__mark--lit');
@@ -1642,6 +1724,7 @@ class SectionsPart implements BlueprintPartHandle {
     this.showLatest();
     const target = this.mount.querySelector<HTMLElement>(how === 'assumption' ? `.plan-bp__abtn[data-key="${CSS.escape(key)}"]` : `.plan-bp__idea[data-key="${CSS.escape(key)}"]`);
     if (target === null) return;
+    this.revealSpot(target);
     target.scrollIntoView?.({ block: 'center' });
     // On an archived plan an idea's star is disabled and takes no focus:
     // its row takes it, as the assumption takes it.
@@ -1657,7 +1740,7 @@ class SectionsPart implements BlueprintPartHandle {
   private draw(): void {
     const view = this.view;
     if (view === null || this.disposed) return;
-    const active = document.activeElement instanceof HTMLElement && this.mount.contains(document.activeElement) ? document.activeElement : null;
+    const active = document.activeElement instanceof HTMLElement && this.within(document.activeElement) ? document.activeElement : null;
     const keepFocus = active !== null && this.panel?.root.contains(active) === true ? active : null;
     const focusKey = keepFocus === null ? active?.dataset['focus'] ?? null : null;
     // Focus on the yellow words (or the row) that opened the panel counts
@@ -1672,7 +1755,8 @@ class SectionsPart implements BlueprintPartHandle {
     if (this.panel?.root.isConnected === true) this.panel.root.classList.remove('plan-bp__panel--opening');
     const nodes: HTMLElement[] = [];
     const bar = this.drawBar();
-    if (bar !== null) nodes.push(bar);
+    if (this.barMount !== null) this.barMount.replaceChildren(...(bar === null ? [] : [bar]));
+    else if (bar !== null) nodes.push(bar);
     if (this.barStatus !== '') nodes.push(el('p', 'plan-bp__status plan-bp__barstatus', this.barStatus));
     const doc = this.comparing === null ? this.revisionOf(this.displayed()) : null;
     if (this.tookOut !== null && (doc?.format !== 2 || doc.document.assumptions.length === 0)) {
@@ -1733,8 +1817,18 @@ class SectionsPart implements BlueprintPartHandle {
         : this.panel?.root.querySelector<HTMLElement>('.plan-bp__says') ?? null;
       into?.focus({ preventScroll: true });
     } else if (focusKey !== null) {
-      this.mount.querySelector<HTMLElement>(`[data-focus="${CSS.escape(focusKey)}"]`)?.focus({ preventScroll: true });
+      this.find(`[data-focus="${CSS.escape(focusKey)}"]`)?.focus({ preventScroll: true });
     }
+  }
+
+  /** `node` is the part's: in the sections, or in the bar the page gave. */
+  private within(node: Node): boolean {
+    return this.mount.contains(node) || (this.barMount?.contains(node) ?? false);
+  }
+
+  /** The first element matching `selector` in the sections, else in the bar. */
+  private find(selector: string): HTMLElement | null {
+    return this.mount.querySelector<HTMLElement>(selector) ?? this.barMount?.querySelector<HTMLElement>(selector) ?? null;
   }
 
   private drawBar(): HTMLElement | null {
@@ -1982,6 +2076,17 @@ class SectionsPart implements BlueprintPartHandle {
       const body = el('div', 'plan-bp__dec-body');
       body.append(el('b', 'plan-bp__dec-q', question.card.question), el('span', 'plan-bp__dec-a', describeAnswer(question.card, question.answer)));
       if (question.note !== null) body.append(el('span', 'plan-bp__dec-note', question.note));
+      if (question.answeredBy === 'planner') body.append(el('span', 'plan-bp__dec-by', `${PLANNER_NAME} recorded it from what you said`));
+      // A decision board is opened again where it was decided: in the deck.
+      if (question.card.kind === 'options' && question.card.board !== undefined) {
+        const board = el('button', 'plan-q__part-link plan-bp__dec-board', 'Open board');
+        board.type = 'button';
+        board.dataset['act'] = 'board';
+        board.dataset['key'] = question.key;
+        board.dataset['focus'] = `board:${question.key}`;
+        board.setAttribute('aria-label', `Open the board: ${question.card.question}`);
+        body.append(board);
+      }
       const tick = el('span', 'plan-bp__tick', '✓');
       tick.setAttribute('aria-hidden', 'true');
       item.append(tick, body);
@@ -2141,4 +2246,4 @@ class SectionsPart implements BlueprintPartHandle {
 }
 
 /** The Blueprint page: the sections part for `BLUEPRINT_PARTS`. */
-export const blueprintSections: BlueprintPart = (mount) => new SectionsPart(mount);
+export const blueprintSections: BlueprintPart = (mount, slots) => new SectionsPart(mount, slots);
