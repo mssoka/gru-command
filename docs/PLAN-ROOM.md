@@ -139,7 +139,8 @@ empty card. A phase-1 Blueprint (one text) is not paged.
   Tab reaches the chosen stop once; ← and → move round the ends and show
   each stop, Home and End jump to the first and last.
 - **The end card.** At Build plan, Next reads **Finish** and shows the end
-  card, which takes the focus: what waits ("3 questions wait on you." with
+  card, which takes the focus (no stop on the road is chosen while it is
+  up, and the whole road shows walked): what waits ("3 questions wait on you." with
   **Answer the deck**, whose deck gives the focus back to it when put
   away, or to the card once nothing waits; one question by its words; when
   all that waits is the build's, each thing named with its way there

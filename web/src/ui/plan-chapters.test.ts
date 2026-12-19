@@ -201,11 +201,18 @@ describe('Back, Next and Finish (owner ruling 2026-12-19)', () => {
     expect($('.plan-chapter__end-rows').textContent).toBe('Nothing waits on you.');
     // The footer goes while the end card is up.
     expect($('.plan-chapter__foot').hidden).toBe(true);
+    // No stop is chosen over the hidden panel: the whole road is walked,
+    // and Tab still reaches the road at Build plan.
+    const stops = [...document.querySelectorAll<HTMLElement>('.plan-road__stop')];
+    expect(stops.map((stop) => [stop.getAttribute('aria-selected'), stop.classList.contains('is-walked'), stop.tabIndex])).toEqual([
+      ['false', true, -1], ['false', true, -1], ['false', true, -1], ['false', true, -1], ['false', true, -1], ['false', true, 0],
+    ]);
     expect($('#plan-chapter-end-back').textContent).toBe('‹ Back: Build plan');
     $('#plan-chapter-end-back').click();
     expect(chapters.atEnd).toBe(false);
     expect(chapters.current).toBe('build');
     expect(document.activeElement).toBe($('.plan-waves__title'));
+    expect([$('#plan-tab-build').getAttribute('aria-selected'), $('#plan-tab-build').classList.contains('is-walked')]).toEqual(['true', false]);
     $('#plan-chapter-next').click();
     expect($('#plan-chapter-again').textContent).toBe('↺ Start again from The idea');
     $('#plan-chapter-again').click();

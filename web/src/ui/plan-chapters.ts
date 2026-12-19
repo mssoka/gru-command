@@ -501,10 +501,12 @@ export class PlanChapters {
     this.walk.style.setProperty('--walked', String(index / (CHAPTERS.length - 1)));
     for (const [key, { tab, dot, changed, said }] of this.tabs) {
       const at = chapterAt(key).index;
+      // Over the end card no stop is chosen (its panel is hidden): the whole
+      // road is walked, and Tab still reaches the road at the last stop.
       const chosen = key === this.key;
-      tab.setAttribute('aria-selected', String(chosen));
+      tab.setAttribute('aria-selected', String(chosen && !this.ending));
       tab.tabIndex = chosen ? 0 : -1;
-      tab.classList.toggle('is-walked', at < index);
+      tab.classList.toggle('is-walked', at < index || this.ending);
       const tone = this.dots.get(key);
       dot.hidden = tone === undefined;
       if (tone === undefined) delete dot.dataset['tone'];
