@@ -22,6 +22,8 @@ import {
   type PlanViewJson,
 } from '../lib/plan-client.js';
 import { renderMarkdown } from '../lib/markdown.js';
+import { isLongReply } from '../lib/chat-reply.js';
+import { stampMs } from '../lib/chat-time.js';
 // The planner's working name lives in one place, the deck's state module.
 import { PLANNER_NAME, describeAnswer } from '../lib/plan-deck.js';
 import { traySummary } from '../lib/plan-notes.js';
@@ -41,6 +43,8 @@ import { isComposing, type PlanDeckHandle, type PlanDeckOptions } from './plan-d
 import { mountPlanBoard, type PlanBoardHandle } from './plan-board.js';
 import { PlanPictureShelf } from './plan-pictures.js';
 import { mountPlanStageStrip, type PlanStageStrip } from './plan-stage-strip.js';
+import { ChatTimeline } from './chat-timeline.js';
+import { wireComposerBehavior, type ComposerBehavior } from './chat-composer-behavior.js';
 
 /** How the page puts the question deck up: `mountPlanDeck` from
  * ./plan-deck.ts, or a test double. The page owns the handlers; the deck
@@ -59,6 +63,9 @@ export type PlanRoomClient = Pick<
 /** How often the build view is read while GC creates a plan's repository,
  * so the page shows the step it is on. */
 const CREATION_READ_MS = 1_000;
+
+/** Distance from the log's bottom that still counts as "near the bottom". */
+const STICK_THRESHOLD_PX = 40;
 
 /**
  * What draws the Blueprint's two mounts (web/src/ui/plan-blueprint.ts). Left
@@ -236,6 +243,16 @@ export class PlanRoomView {
   /** The recorded conversation, a polite log: only a message that is new is
    * put into it, so a screen reader reads each message once. */
   private readonly log: HTMLElement;
+  /** The scroller and its ↓ Latest pill, above the composer. */
+  private readonly logWrap: HTMLElement;
+  private readonly jumpRow: HTMLElement;
+  private readonly jumpButton: HTMLButtonElement;
+  /** The owner's time marks: clock under each bubble, day and gap dividers. */
+  private readonly timeline: ChatTimeline;
+  /** Enter/newline, touch enterkeyhint and auto-grow, shared with Gru's chat. */
+  private readonly composer: ComposerBehavior;
+  private stickToBottom = true;
+  private lastLogScrollTop = 0;
   private readonly logEmpty: HTMLElement;
   /** Her live words: outside the log, so they are not read out word by
    * word; the finished reply is, once, when it is recorded. */
@@ -324,6 +341,7 @@ export class PlanRoomView {
    * after it. A message added from a write's answer never moves it, so one
    * recorded before that message but not read yet is still read. */
   private readCursor = 0;
+  /** One entry (display: contents) per message, holding its divider, bubble and stamp. */
   private readonly messageNodes = new Map<number, HTMLElement>();
   private turn: PlanTurnJson = { state: 'idle', partial: '' };
   private owed = 0;
@@ -463,6 +481,17 @@ export class PlanRoomView {
     this.live.id = 'plan-live';
     this.live.hidden = true;
     this.scroller.append(this.log, this.live);
+    this.timeline = new ChatTimeline(this.log);
+    this.logWrap = el('div', 'plan-talk__log-wrap');
+    this.jumpRow = el('div', 'plan-talk__jump-row');
+    this.jumpRow.hidden = true;
+    this.jumpButton = el('button', 'chat-jump plan-talk__jump', '↓ Latest');
+    this.jumpButton.type = 'button';
+    this.jumpButton.setAttribute('aria-label', 'Jump to the latest message');
+    this.jumpButton.addEventListener('click', () => this.scrollToEnd());
+    this.jumpRow.append(this.jumpButton);
+    this.logWrap.append(this.scroller, this.jumpRow);
+    this.scroller.addEventListener('scroll', () => this.onLogScroll(), { passive: true });
     this.retryRow = el('div', 'plan-talk__retry');
     this.retryRow.id = 'plan-retry';
     this.retryRow.hidden = true;
@@ -475,21 +504,15 @@ export class PlanRoomView {
     this.composeForm.id = 'plan-compose';
     this.composeInput = el('textarea', 'pp-input plan-talk__input');
     this.composeInput.id = 'plan-input';
-    this.composeInput.rows = 2;
+    this.composeInput.rows = 1;
     this.composeInput.maxLength = 20_000;
     this.composeInput.placeholder = `Tell ${PLANNER_NAME}…`;
     this.composeInput.setAttribute('aria-label', `Message ${PLANNER_NAME}`);
-    this.composeInput.addEventListener('keydown', (event) => {
-      // The Enter that confirms an input method's word is the input method's.
-      if (event.key === 'Enter' && !event.shiftKey && !isComposing(event)) {
-        event.preventDefault();
-        this.composeForm.requestSubmit();
-      }
-    });
-    this.composeAttach = el('button', 'pp-btn pp-btn--secondary plan-talk__attach', 'Attach');
+    this.composeAttach = el('button', 'pp-btn pp-btn--icon plan-talk__attach', '📎');
     this.composeAttach.type = 'button';
     this.composeAttach.id = 'plan-attach';
     this.composeAttach.setAttribute('aria-label', 'Attach a picture or clip');
+    this.composeAttach.title = 'Attach a picture or clip';
     this.composeAttach.addEventListener('click', () => { this.composeFile.click(); });
     this.composeFile = el('input', 'plan-talk__file');
     this.composeFile.type = 'file';
@@ -501,7 +524,7 @@ export class PlanRoomView {
       if (file !== undefined) this.takeMedia(file);
       this.composeFile.value = '';
     });
-    this.composeSend = el('button', 'pp-btn plan-talk__send', 'Send');
+    this.composeSend = el('button', 'pp-btn plan-talk__send', 'Send 🚀');
     this.composeSend.type = 'submit';
     this.composeSend.id = 'plan-send';
     const composeRow = el('div', 'plan-talk__compose-row');
@@ -511,11 +534,12 @@ export class PlanRoomView {
     this.composePending.setAttribute('role', 'status');
     this.composePending.setAttribute('aria-live', 'polite');
     this.composePending.hidden = true;
-    this.composeForm.append(composeRow, this.composePending, this.composeFile);
+    this.composeForm.append(this.composePending, composeRow, this.composeFile);
     this.composeForm.addEventListener('submit', (event) => {
       event.preventDefault();
       void this.send();
     });
+    this.composer = wireComposerBehavior({ form: this.composeForm, input: this.composeInput });
     // A picture or clip can be dropped anywhere on the composer. The
     // browser's own file handler never gets the drop, even on an archived plan.
     this.composeForm.addEventListener('dragover', (event) => {
@@ -546,7 +570,7 @@ export class PlanRoomView {
     this.composeStatus.setAttribute('role', 'status');
     this.scope = el('p', 'plan-talk__scope');
     this.scope.id = 'plan-scope';
-    talk.append(talkHead, this.scroller, this.retryRow, this.composeForm, this.composeStatus, this.scope);
+    talk.append(talkHead, this.logWrap, this.retryRow, this.composeForm, this.composeStatus, this.scope);
 
     // ── The Blueprint.
     const doc = el('section', 'plan-pane plan-doc');
@@ -678,6 +702,7 @@ export class PlanRoomView {
    * page is going away). */
   stop(): void {
     this.stopped = true;
+    this.timeline.reset();
     this.pictures.dispose();
     this.generation += 1;
     this.endStream();
@@ -739,6 +764,11 @@ export class PlanRoomView {
     this.messages = [];
     this.readCursor = 0;
     this.messageNodes.clear();
+    this.timeline.reset();
+    this.stickToBottom = true;
+    this.lastLogScrollTop = 0;
+    this.scroller.scrollTop = 0;
+    this.jumpRow.hidden = true;
     this.clearOwnerMedia();
     this.clearPendingMedia();
     this.log.replaceChildren();
@@ -1161,8 +1191,10 @@ export class PlanRoomView {
         : await this.sendWithMedia(planId, text, pending);
       if (planId !== this.planId) return;
       this.composeInput.value = '';
+      this.composer.autosize();
       if (pending !== null && this.pendingMedia === pending) this.clearPendingMedia();
       this.addMessages([sent.message]);
+      this.scrollToEnd();
       this.owed = Math.max(this.owed, 1);
       this.applyTurn(sent.turn);
     } catch (error) {
@@ -1596,15 +1628,22 @@ export class PlanRoomView {
   }
 
   private renderMessages(): void {
-    const stick = this.nearBottom();
     const questions = new Map((this.view?.questions ?? []).map((question) => [question.key, question]));
     const nodes = this.messages.map((message) => {
-      let node = this.messageNodes.get(message.id);
-      if (node === undefined) {
-        node = this.messageNode(message, questions.get(message.questionKey ?? ''));
-        this.messageNodes.set(message.id, node);
+      let entry = this.messageNodes.get(message.id);
+      if (entry === undefined) {
+        const bubble = this.messageNode(message, questions.get(message.questionKey ?? ''));
+        entry = el('div', 'plan-talk__entry');
+        entry.append(bubble);
+        const at = stampMs(message.createdAt);
+        this.timeline.observe(at);
+        if (at !== null) {
+          this.timeline.mark(bubble, at, false);
+          this.timeline.stamp(bubble, message.author === 'planner' ? 'gru' : 'user', at);
+        }
+        this.messageNodes.set(message.id, entry);
       }
-      return node;
+      return entry;
     });
     // Only what is not in place yet goes in: the log is read out as it
     // grows, so a message already there is never put in again.
@@ -1621,11 +1660,13 @@ export class PlanRoomView {
       at.remove();
       at = next;
     }
-    if (stick) this.scrollToEnd();
+    if (this.stickToBottom) this.scrollToEnd();
+    else this.showJump();
   }
 
   private messageNode(message: PlanMessageJson, question: PlanQuestionJson | undefined): HTMLElement {
     const node = el('div', `plan-msg plan-msg--${message.author}`);
+    if (message.author === 'planner' && isLongReply(message.body)) node.classList.add('plan-msg--long');
     if (message.pictures !== undefined && message.pictures.length > 0) node.classList.add('plan-msg--pictured');
     if (message.media !== undefined) node.classList.add('plan-msg--media');
     node.dataset['messageId'] = String(message.id);
@@ -1727,8 +1768,8 @@ export class PlanRoomView {
     const writingWords = writingConflict && this.view !== null
       ? `Margo is writing version ${(this.view.blueprint?.revision ?? 0) + 1} from your answer.` : null;
     const showLive = state !== 'idle' || live.settling || writingWords !== null;
-    const stick = this.nearBottom();
     this.live.hidden = !showLive;
+    this.live.classList.toggle('plan-msg--long', live.partial !== '' && isLongReply(live.partial));
     if (showLive) {
       const parts: HTMLElement[] = [];
       if (writingWords !== null) parts.push(el('div', 'plan-msg__working plan-msg__writing', writingWords));
@@ -1751,7 +1792,8 @@ export class PlanRoomView {
         ? `${PLANNER_NAME} has not answered your last message.`
         : `${PLANNER_NAME} has not answered your last ${this.owed} messages.`;
     }
-    if (stick) this.scrollToEnd();
+    if (this.stickToBottom) this.scrollToEnd();
+    else if (showLive) this.showJump();
   }
 
   private renderBlueprint(): void {
@@ -2074,12 +2116,27 @@ export class PlanRoomView {
     return row;
   }
 
-  private nearBottom(): boolean {
-    return this.scroller.scrollHeight - this.scroller.scrollTop - this.scroller.clientHeight < 48;
+  private onLogScroll(): void {
+    const top = this.scroller.scrollTop;
+    const distance = this.scroller.scrollHeight - top - this.scroller.clientHeight;
+    if (distance <= STICK_THRESHOLD_PX) this.setStuck(true);
+    else if (top < this.lastLogScrollTop) this.setStuck(false);
+    this.lastLogScrollTop = top;
+  }
+
+  private setStuck(stuck: boolean): void {
+    this.stickToBottom = stuck;
+    this.jumpRow.hidden = stuck || this.scroller.scrollHeight <= this.scroller.clientHeight;
+  }
+
+  private showJump(): void {
+    this.jumpRow.hidden = this.stickToBottom || this.scroller.scrollHeight <= this.scroller.clientHeight;
   }
 
   private scrollToEnd(): void {
+    this.setStuck(true);
     this.scroller.scrollTop = this.scroller.scrollHeight;
+    this.jumpRow.hidden = true;
   }
 
   // ------------------------------------------------------------------

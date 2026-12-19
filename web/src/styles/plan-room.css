@@ -132,23 +132,61 @@
 /* ── The conversation ── */
 .plan-talk { grid-template-rows: auto minmax(0, 1fr) auto auto auto auto; }
 
-.plan-talk__log {
+/* The log and its ↓ Latest pill share one cell; the wrap keeps the pill over
+   the bottom edge while the scroller stays the one scroll box. */
+.plan-talk__log-wrap {
+  position: relative;
   display: grid;
+  grid-template-rows: minmax(0, 1fr);
+  min-height: 0;
+}
+
+.plan-talk__log {
+  display: flex;
+  flex-direction: column;
   gap: 10px;
-  align-content: start;
   min-height: 160px;
   max-height: calc(100vh - var(--chrome-h, 72px) - 260px);
   overflow-y: auto;
   overscroll-behavior: contain;
+  scroll-behavior: smooth;
   padding: 2px 2px 6px;
+  min-width: 0;
 }
 
-/* The recorded messages: the polite log. Her live words follow it, outside. */
+.plan-talk__jump-row {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 10px;
+  display: flex;
+  justify-content: center;
+  z-index: 2;
+  pointer-events: none;
+}
+
+.plan-talk__jump {
+  margin-bottom: 0;
+  pointer-events: auto;
+}
+
+/* The recorded messages: the polite log. Her live words follow it, outside.
+   Messages lay out as a column like Gru's, so ChatTimeline's stamps and
+   dividers sit under and before them the same way. */
 .plan-talk__msgs {
-  display: grid;
-  gap: 10px;
-  align-content: start;
+  --chat-log-gap: 10px;
+  display: flex;
+  flex-direction: column;
+  gap: var(--chat-log-gap);
   min-width: 0;
+}
+
+/* One message's day divider, bubble and stamp: contents lets them be the log's
+   own flex items while the entry stays the unit kept across reads. */
+.plan-talk__entry { display: contents; }
+
+@media (prefers-reduced-motion: reduce) {
+  .plan-talk__log { scroll-behavior: auto; }
 }
 
 @media (max-width: 1099px) {
@@ -182,43 +220,62 @@
 
 .plan-talk__empty { margin: 0; color: var(--muted); font-size: 14px; }
 
+/* The bubbles match Gru's chat: same width, padding, radius, weight and
+   bright short answer, with the long-reply calm treatment. */
 .plan-msg {
-  max-width: 92%;
-  padding: 9px 12px;
+  max-width: 85%;
+  padding: 10px 16px;
   border: var(--outline-thin);
-  border-radius: 18px;
+  border-radius: var(--radius-bubble);
   font-size: 14px;
+  font-weight: 600;
   line-height: 1.45;
   overflow-wrap: anywhere;
   min-width: 0;
 }
 
 .plan-msg--owner {
+  align-self: flex-start;
   background: var(--soft);
   border-bottom-left-radius: 6px;
-  justify-self: start;
 }
 
 .plan-msg--owner .plan-msg__body { white-space: pre-wrap; }
 
 .plan-msg--planner {
-  background: var(--gru-soft);
-  color: #22304a;
+  align-self: flex-end;
+  background: var(--work);
+  color: var(--on-state);
   border-bottom-right-radius: 6px;
-  justify-self: end;
+}
+
+.plan-msg--planner.plan-msg--long {
+  background: var(--gru-soft);
+  color: var(--on-state);
 }
 
 .plan-msg--notice {
-  justify-self: center;
+  align-self: center;
   max-width: 100%;
   background: var(--paper-soft);
   border-style: dashed;
   color: var(--ink);
   font-size: 13px;
   font-weight: 700;
+  text-align: center;
 }
 
-.plan-msg--live { background: var(--work); color: var(--on-state); }
+.plan-msg--live {
+  align-self: flex-end;
+  background: var(--work);
+  color: var(--on-state);
+}
+
+/* A notice is centred, so its stamp is too. */
+.plan-msg--notice + .msg-stamp {
+  align-self: center;
+  text-align: center;
+}
 
 .plan-msg__body > * { margin: 0; }
 .plan-msg__body > * + * { margin-top: 8px; }
@@ -302,9 +359,12 @@
 .plan-talk__input {
   width: 100%;
   box-sizing: border-box;
-  resize: vertical;
+  resize: none;
+  overflow-y: auto;
   min-height: 44px;
-  max-height: 40vh;
+  max-height: 10rem;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
   font: inherit;
   font-size: 14px;
 }
@@ -527,7 +587,7 @@ body.plan-deck-open { overflow: hidden; }
   align-items: end;
 }
 
-.plan-talk__attach { min-height: 44px; padding: 6px 12px; font-size: 13px; }
+.plan-talk__attach { min-height: 44px; padding: 8px 12px; }
 .plan-talk__pending[hidden] { display: none; }
 .plan-talk__pending-line {
   display: flex;

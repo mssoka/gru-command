@@ -35,6 +35,7 @@ import { renderMarkdown } from '../lib/markdown.js';
 import { WORKING_FLAVOR_INTERVAL_MS, WorkingFlavorDeck } from '../lib/working-flavor.js';
 import { el, mustGet } from './dom.js';
 import { confirmModal } from './modal.js';
+import { wireComposerBehavior, type ComposerBehavior } from './chat-composer-behavior.js';
 
 /** The chat overlay takes over below the cockpit width (v6). */
 const OVERLAY_QUERY = `(max-width: ${COCKPIT_MIN_WIDTH - 1}px)`;
@@ -200,6 +201,7 @@ export class ChatView {
   private context: ContextFrame | null = null;
   /** ONE deck per mounted view: bags survive working episodes (no reset). */
   private readonly flavorDeck: WorkingFlavorDeck;
+  private readonly composer: ComposerBehavior;
   /** At most one rotation timer per view; null whenever rotation is off. */
   private flavorTimer: ReturnType<typeof setInterval> | null = null;
   /** Phrase currently shown in the busy chip (null outside busy). */
@@ -211,7 +213,6 @@ export class ChatView {
    * down: its auto-repeats must keep suppressing the native default even
    * when modifiers change mid-hold (an Enter hold followed by Shift). A
    * hold that started as Shift+Enter keeps its native newline repeats. */
-  private enterPressSent = false;
 
   constructor(
     private readonly onSend: (
@@ -221,49 +222,7 @@ export class ChatView {
     options: ChatViewOptions = {},
   ) {
     this.flavorDeck = new WorkingFlavorDeck(options.random);
-    // Multi-line composer (textarea): Enter sends, Shift+Enter inserts a
-    // newline — DESKTOP/fine-pointer only. Coarse-pointer (touch) devices
-    // take the standard mobile pattern: the return key inserts a newline
-    // via the native default (which also keeps IME confirmation native),
-    // and sending is the button's job. Guards on the intercepting path:
-    // modifier combos are not sends; key auto-repeat must not re-submit
-    // (a held Enter would stack failed-send notes); IME composition
-    // (CJK/emoji pickers) uses Enter to CONFIRM — never send while
-    // composing (isComposing; keyCode 229 is the legacy composition code
-    // some browsers still emit).
-    this.input.addEventListener('keydown', (event) => {
-      if (event.key !== 'Enter') return;
-      if (event.repeat) {
-        // The repeat belongs to the held Enter that just sent: keep its
-        // native default suppressed even if Shift was pressed during the
-        // hold, or the repeats type newlines into the cleared composer.
-        if (this.enterPressSent) event.preventDefault();
-        return;
-      }
-      this.enterPressSent = false;
-      if (event.shiftKey) return;
-      if (this.coarse.matches) return;
-      if (event.altKey || event.ctrlKey || event.metaKey) return;
-      if (event.isComposing || event.keyCode === 229) return;
-      // The intercepted press blocks the native default and submits: the
-      // composer clears, and every later repeat of this held key is caught
-      // above so nothing refills the fresh draft.
-      event.preventDefault();
-      this.enterPressSent = true;
-      this.form.requestSubmit();
-    });
-    this.input.addEventListener('keyup', (event) => {
-      if (event.key === 'Enter') this.enterPressSent = false;
-    });
-    // Auto-grow with content; the CSS max-height is the hard cap (the
-    // textarea scrolls internally past it) and this keeps height honest.
-    this.input.addEventListener('input', () => this.autosize());
-    // Reflow outside of typing (window resize) re-wraps lines — re-measure.
-    window.addEventListener('resize', () => this.autosize());
-    this.setEnterKeyHint();
-    // Keyboard attach/detach (tablets etc.) flips the touch pattern live.
-    this.coarse.addEventListener('change', () => this.setEnterKeyHint());
-    this.autosize();
+    this.composer = wireComposerBehavior({ form: this.form, input: this.input, coarse: this.coarse });
 
     this.form.addEventListener('submit', (event) => {
       event.preventDefault();
@@ -286,7 +245,7 @@ export class ChatView {
       }
       if (!queued) return; // keep the typed words + chips
       this.input.value = '';
-      this.autosize(); // collapse back to one row after send/clear
+      this.composer.autosize(); // collapse back to one row after send/clear
       this.clearChips();
       this.closePicker();
     });
@@ -330,7 +289,7 @@ export class ChatView {
         this.setSheetOpen(false);
       }
       // New container width reflows lines — re-measure the composer.
-      this.autosize();
+      this.composer.autosize();
     };
     this.overlay.addEventListener('change', place);
     place();
@@ -338,32 +297,6 @@ export class ChatView {
     this.sheet.toggleAttribute('inert', this.sheet.dataset.open !== 'true');
     // Unread surfaces start at zero (FAB badge + rail dot).
     this.renderUnread();
-  }
-
-  /** The virtual keyboard's return key is labeled for its actual job:
-   * newline on touch, send on desktop. */
-  private setEnterKeyHint(): void {
-    this.input.setAttribute('enterkeyhint', this.coarse.matches ? 'enter' : 'send');
-  }
-
-  /** Grow the composer to fit its content (one row at rest); the CSS
-   * `max-height` cap clamps it, then the textarea scrolls internally.
-   * An empty composer gets NO inline height: intrinsic rows="1" sizing
-   * is one row, and Chromium folds a WRAPPED placeholder (narrow sheet)
-   * into scrollHeight when collapsed — placeholder must never drive
-   * layout. Non-empty: measure with the height collapsed so scrollHeight
-   * reflects CONTENT. */
-  private autosize(): void {
-    if (this.input.value === '') {
-      this.input.style.removeProperty('height');
-      return;
-    }
-    this.input.style.height = '0';
-    // scrollHeight excludes borders; box-sizing is border-box, so the
-    // explicit height must carry them (offsetHeight − clientHeight at the
-    // collapsed state is exactly the border box).
-    const borders = this.input.offsetHeight - this.input.clientHeight;
-    this.input.style.height = `${this.input.scrollHeight + borders}px`;
   }
 
   // -----------------------------------------------------------------------
