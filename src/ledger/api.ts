@@ -15104,7 +15104,27 @@ export class LedgerApi {
   plannerUnreadOwnerAnswers(id: string): readonly PlanQuestion[] {
     const plan = this.requirePlan(id);
     if (plan.status !== 'planning') return [];
+    return this.unreadOwnerAnswersOf(id, this.getPlanView(id));
+  }
+
+  /** What a planner turn or the owner's retry still owes her: the owner's
+   * card answers she has not read (`plannerUnreadOwnerAnswers`), and each
+   * conflict card answered with a change whose answer the newest Blueprint
+   * is not drawn from, even when a turn read it: the version that turn was
+   * asked for was not written, and a minion is held on it. Each card once. */
+  plannerOwedAnswers(id: string): readonly PlanQuestion[] {
+    const plan = this.requirePlan(id);
+    if (plan.status !== 'planning') return [];
     const view = this.getPlanView(id);
+    const unread = this.unreadOwnerAnswersOf(id, view);
+    const listed = new Set(unread.map((question) => question.key));
+    const undrawn = view.questions.filter((question) => !listed.has(question.key) && question.card.kind === 'conflict'
+      && question.status === 'answered' && question.answer !== null && !conflictLeftAsIs(question.card, question.answer)
+      && question.changedSinceBlueprint);
+    return [...unread, ...undrawn];
+  }
+
+  private unreadOwnerAnswersOf(id: string, view: PlanView): readonly PlanQuestion[] {
     const { dealt } = selectPlannerReads(this.db, id);
     return view.questions.filter((question) =>
       question.status === 'answered' && question.answeredBy === 'owner' && question.answer !== null

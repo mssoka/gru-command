@@ -96,7 +96,7 @@ export type PlanStreamEvent =
 export type PlannerLedger = Pick<
   LedgerApi,
   'addPlanOwnerMessage' | 'sendPlanNotes' | 'pendingPlanMessages' | 'listPlanMessages' | 'getPlanView' | 'beginPlannerTurn' | 'endPlannerTurn' | 'recordPlannerReply' | 'recordPlanNotice' | 'getPlanMessageMedia' | 'getPlanPicture'
-  | 'plannerUnreadOwnerAnswers' | 'planAnswerWakeClaims' | 'claimPlanAnswerWakes'
+  | 'plannerUnreadOwnerAnswers' | 'plannerOwedAnswers' | 'planAnswerWakeClaims' | 'claimPlanAnswerWakes'
 >;
 
 export interface PlannerOptions {
@@ -665,7 +665,7 @@ export function createPlanner(options: PlannerOptions): Planner {
    * the turn owed answers and no message. */
   function keptWords(planId: string): string {
     const messages = ledger.pendingPlanMessages(planId).length;
-    const answers = ledger.plannerUnreadOwnerAnswers(planId).length;
+    const answers = ledger.plannerOwedAnswers(planId).length;
     if (messages === 0 && answers > 0) return answers === 1 ? 'Your answer is kept' : 'Your answers are kept';
     if (messages > 0 && answers > 0) return 'Your message and your answers are kept';
     return 'Your message is kept';
@@ -674,7 +674,7 @@ export function createPlanner(options: PlannerOptions): Planner {
   /** The follow-up limit's notice, naming answers when no message waits. */
   function followUpLimitWords(planId: string): string {
     const messages = ledger.pendingPlanMessages(planId).length;
-    const answers = ledger.plannerUnreadOwnerAnswers(planId).length;
+    const answers = ledger.plannerOwedAnswers(planId).length;
     if (messages === 0 && answers > 0) return `${answers === 1 ? 'Margo has not drawn your latest answer' : `Margo has not drawn your latest ${answers} answers`} into the plan yet. Try again when you are ready.`;
     if (messages > 0 && answers > 0) return 'Margo has not answered your latest messages or drawn your latest answers into the plan yet. Try again when you are ready.';
     return 'Margo has not answered your latest messages yet. Try again when you are ready.';
@@ -809,7 +809,9 @@ export function createPlanner(options: PlannerOptions): Planner {
   async function runTurn(planId: string): Promise<boolean> {
     const owed = ledger.pendingPlanMessages(planId);
     const view = ledger.getPlanView(planId);
-    if (owed.length === 0 && ledger.plannerUnreadOwnerAnswers(planId).length === 0) return false;
+    // Owed: a message, an answer she has not read, or a conflict answer no
+    // version is drawn from yet (a turn that read it wrote none).
+    if (owed.length === 0 && ledger.plannerOwedAnswers(planId).length === 0) return false;
     // An archived plan takes no more turns; what was owed stays on record.
     if (view.plan.status === 'archived') return false;
     const through = owed.at(-1)?.id ?? 0;
@@ -834,7 +836,7 @@ export function createPlanner(options: PlannerOptions): Planner {
     let endedWell = false;
     try {
       endedWell = await serveTurn(planId, read, { owed, history, owedIds, through, handle });
-      return endedWell && (ledger.pendingPlanMessages(planId).length > 0 || ledger.plannerUnreadOwnerAnswers(planId).length > 0);
+      return endedWell && (ledger.pendingPlanMessages(planId).length > 0 || ledger.plannerOwedAnswers(planId).length > 0);
     } finally {
       // A turn that did not end with a reply dealt with nothing, and what is
       // written after it is outside any turn.
@@ -1042,7 +1044,7 @@ export function createPlanner(options: PlannerOptions): Planner {
     retry(planId): void {
       const view = ledger.getPlanView(planId);
       if (view.plan.status === 'archived') throw new PlanError('plan_archived', `plan "${view.plan.name}" is archived and takes no more changes`);
-      if (ledger.pendingPlanMessages(planId).length === 0 && ledger.plannerUnreadOwnerAnswers(planId).length === 0) {
+      if (ledger.pendingPlanMessages(planId).length === 0 && ledger.plannerOwedAnswers(planId).length === 0) {
         throw new PlanError('nothing_owed', 'Margo has replied to everything you said in this plan; send a new message instead');
       }
       followUps.delete(planId);

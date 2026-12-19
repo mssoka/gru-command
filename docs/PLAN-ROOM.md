@@ -54,7 +54,10 @@ inside their panes, and the composer, the road and Next stay on screen.
 
 - **Margo's conversation**: the messages, a composer, her words live while
   she thinks (read from the stream), and **Ask her again** when messages or
-  owner card answers are owed and no turn is running or armed; while a quiet
+  owner card answers are owed and no turn is running or armed (a conflict
+  answer no version is drawn from yet says "Margo has not written version
+  N+1 from your answer yet." instead of "Margo is writing" once she is
+  idle without it); while a quiet
   window is armed the page says "Margo reads your answers when the deck is
   done, or in about a minute." instead. A line says the conversation is about
   this plan only; factory alerts and the Gru chat stay in BUILD. A
@@ -506,7 +509,8 @@ check: GC takes her writes only during the turn of the plan they name.
   while she works is shown live and not kept. A reply to a turn that answered
   only one card's question carries that card's key.
 - **One turn at a time**, across all plans, in the order they were asked.
-- **What is said during a turn** is answered by a following turn. At most
+- **What is said during a turn** is answered by a following turn, and so
+  is a conflict answer the turn read but drew no version from. At most
   two turns follow by themselves; after that the rest waits for the owner,
   so a conversation can never drive itself.
 - **A turn that cannot start or fails says so** in the conversation, in one
@@ -2385,7 +2389,12 @@ does not have to report again. Reporting again still reads the answer as
 **The answer's turn, and the amendment.** Any other conflict answer
 starts one Margo turn (the owner's own act): she writes version N+1 with
 the card's key in `decidedBy` on the steps it decides, and the page says
-"Margo is writing version 4 from your answer". FOR YOU then says
+"Margo is writing version 4 from your answer" while that turn is queued
+or running. A turn that ends without the version (it read the answer and
+wrote none) leaves the answer owed: up to two turns follow by themselves,
+each asked for the version again, then GC says so in one line, and the
+page says "Margo has not written version 4 from your answer yet." with
+**Ask her again**. FOR YOU then says
 "Version 4 is ready: approve Shared list's change" with that change ticked
 already. Approving it is a second approval, on the waves page as before.
 Step 6 handles the other heists as they stand. The raising heist is the
@@ -3117,7 +3126,7 @@ but for a picture's or a message with an owner attachment (14 MiB).
 | `POST /api/plans/:id/questions/:key/park` | page | | `{question}` |
 | `POST /api/plans/:id/questions/:key/withdraw` | planner | | `{question}`; `card_in_blueprint` while a step names the card |
 | `POST /api/plans/:id/questions/:key/settle` | planner | `{answer, note, cardRevision}` | `{question}` |
-| `GET /api/plans/:id/messages?after=<id>` | page | | `{messages, turn, owed, owedAnswers}`; `after` reads only newer messages; `owed` counts the owner's messages no turn has answered and `owedAnswers` counts owner card answers her last finished turn has not read (both offer Ask her again); an owner message may carry `media` |
+| `GET /api/plans/:id/messages?after=<id>` | page | | `{messages, turn, owed, owedAnswers}`; `after` reads only newer messages; `owed` counts the owner's messages no turn has answered and `owedAnswers` counts owner card answers her last finished turn has not read, and conflict cards answered with a change that no version is drawn from yet (both offer Ask her again); an owner message may carry `media` |
 | `POST /api/plans/:id/messages` | page | `{text, questionKey?, about?, media?}` (`media: {content_base64, name?}`, body at most 14 MiB, text may be empty with media) | `202 {message, turn}`; the planner's turn follows; `media_unsupported`, `media_too_large`, `media_full`, `plan_archived` |
 | `GET /api/plans/:id/messages/:messageId/media` | page | | the bytes of the owner's picture or clip, its fixed type, `nosniff`, `default-src 'none'; sandbox`; `media_gone` |
 | `POST /api/plans/:id/messages/retry` | page | | `202 {turn}`, or `nothing_owed` |

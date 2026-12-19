@@ -2880,7 +2880,7 @@ describe('the build in the Plan room', () => {
 });
 
 describe('the Plan room page: a conflict answer is being written', () => {
-  it('says Margo is writing version N+1 from the owner\'s answer until the version lands', async () => {
+  it('says Margo is writing version N+1 from the owner\'s answer while her turn is on, and offers Ask her again once she is idle without it', async () => {
     const h = harness();
     const view = h.views.get(PLAN)!;
     const conflict: PlanViewQuestionJson = {
@@ -2902,8 +2902,23 @@ describe('the Plan room page: a conflict answer is being written', () => {
       },
     };
     h.views.set(PLAN, { ...view, questions: [...view.questions, conflict] });
+    h.client.messages.mockResolvedValue({ messages: [], turn: { state: 'queued', partial: '' }, owed: 0, owedAnswers: 1 });
     await h.view.start();
     expect(h.text('#plan-live')).toContain('Margo is writing version 4 from your answer.');
+    expect(h.$('#plan-retry').hidden).toBe(true);
+    // Her turn ends with no version 4: she is not writing it, and the page
+    // says so and offers Ask her again (GC counts the answer as owed).
+    h.stream().onEvent({ type: 'turn', state: 'thinking', partial: '' });
+    h.client.messages.mockResolvedValue({ messages: [], turn: { state: 'idle', partial: '' }, owed: 0, owedAnswers: 1 });
+    h.stream().onEvent({ type: 'turn', state: 'idle', partial: '' });
+    await h.settle();
+    expect(h.$('#plan-live').hidden).toBe(true);
+    expect(h.$('#plan-retry').hidden).toBe(false);
+    expect(h.$('#plan-retry button').hidden).toBe(false);
+    expect(h.text('.plan-talk__retry-text')).toBe(`${PLANNER_NAME} has not written version 4 from your answer yet.`);
+    h.$<HTMLButtonElement>('#plan-retry button').click();
+    await h.settle();
+    expect(h.client.retry).toHaveBeenCalledWith(PLAN);
     // Once the new version knows the answer, the line goes.
     h.views.set(PLAN, { ...view, blueprint: { ...view.blueprint!, revision: 4 }, questions: [...view.questions, { ...conflict, changedSinceBlueprint: false }] });
     h.stream().onEvent({ type: 'plan' });
