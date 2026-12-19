@@ -69,6 +69,18 @@ describe('createStaticRoot', () => {
     expect(body()).toContain('<title>gru</title>');
   });
 
+  it('sends no more than its origin as the Referer from the HTML pages: nothing to other sites (GIPHY media)', () => {
+    const root = createStaticRoot(makeDist());
+    for (const path of ['/', '/plan.html']) {
+      const { req, res, state } = fakeReqRes('GET');
+      expect(root.serve(req, res, path)).toBe(true);
+      expect(state.headers['referrer-policy'], path).toBe('same-origin');
+    }
+    const asset = fakeReqRes('GET');
+    expect(root.serve(asset.req, asset.res, '/assets/index-abc123.js')).toBe(true);
+    expect(asset.state.headers['referrer-policy']).toBeUndefined();
+  });
+
   it('serves hashed assets immutable with the right mime', () => {
     const root = createStaticRoot(makeDist());
     const { req, res, state } = fakeReqRes('GET');

@@ -217,6 +217,33 @@ describe('[env] at service boot', () => {
     expect(boot.inherited).toEqual(['OPENROUTER_API_KEY']);
   });
 
+  it('keeps the Break Room GIPHY key for the service only: no process the service starts inherits it', () => {
+    // From [env]: the service reads it, the ambient environment never holds it.
+    const home = instance(`[env]\nGIPHY_API_KEY = " ${KEY_CANARY}-giphy "\nSYNTH_SUPPLIED = "${CANARY}"\n`);
+    const ambient: NodeJS.ProcessEnv = { GRU_COMMAND_HOME: home, PATH: process.env['PATH'] };
+    const boot = bootServiceEnvironment(ambient, '/home/tester');
+    expect(ambient.GIPHY_API_KEY).toBeUndefined();
+    expect(boot.giphyApiKey).toBe(`${KEY_CANARY}-giphy`);
+    expect(boot.supplied).toEqual(['GIPHY_API_KEY', 'SYNTH_SUPPLIED']);
+    const child = spawnSync(process.execPath, ['-e', 'process.stdout.write(JSON.stringify([process.env.SYNTH_SUPPLIED ?? null, process.env.GIPHY_API_KEY ?? null]))'], {
+      env: ambient,
+      encoding: 'utf8',
+    });
+    expect(child.status).toBe(0);
+    expect(JSON.parse(child.stdout)).toEqual([CANARY, null]);
+    // From the unit: it wins over [env], as every inherited name does, and is removed too.
+    const unit: NodeJS.ProcessEnv = { GRU_COMMAND_HOME: home, GIPHY_API_KEY: 'from-unit' };
+    const inherited = bootServiceEnvironment(unit, '/home/tester');
+    expect(inherited.giphyApiKey).toBe('from-unit');
+    expect(unit.GIPHY_API_KEY).toBeUndefined();
+    expect(inherited.inherited).toEqual(['GIPHY_API_KEY']);
+    // Unset or blank: no key, and nothing left behind.
+    const none = instance('[server]\nport = 0\n');
+    const blank: NodeJS.ProcessEnv = { GRU_COMMAND_HOME: none, GIPHY_API_KEY: '  ' };
+    expect(bootServiceEnvironment(blank, '/home/tester').giphyApiKey).toBeNull();
+    expect(blank.GIPHY_API_KEY).toBeUndefined();
+  });
+
   it('selects the instance from the inherited environment before reading [env], and refuses an invalid table before supplying anything', () => {
     const home = instance(`[env]\nSYNTH_SUPPLIED = "${CANARY}"\nNOT_STRING = 7\n`);
     const ambient: NodeJS.ProcessEnv = { GRU_COMMAND_HOME: home, OPENROUTER_API_KEY: KEY_CANARY };
