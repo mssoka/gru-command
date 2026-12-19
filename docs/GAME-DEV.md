@@ -400,8 +400,9 @@ bound passing evidence or an agent ticked an owner-only check; optional and
 owner-only checks never block, and `NEEDS CHANGES`/`INCOMPLETE` remain
 available. The checklist is shown on the job/briefing, the board job detail
 and FOR YOU row (with the owner waiver form), and as a host-owned section in
-the PR description (`<!-- gc-test-checklist:begin/end -->`, written/repaired
-by the PR publisher while `[pr_media]` allows autonomous writes). GC host
+the PR description (`<!-- gc-test-checklist:begin/end -->`, written by the PR
+publisher when the section changes and re-checked for repair at most hourly,
+while `[pr_media]` allows autonomous writes). GC host
 sections are stripped from PR evidence checks.
 
 The board shows checklists for open game jobs only. Each snapshot finds

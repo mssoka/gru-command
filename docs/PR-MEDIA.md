@@ -403,9 +403,14 @@ It is published and repaired on the same publisher poll, under the same
 `[pr_media]` policy (`enabled = true` and `publish = "autonomous"`), only
 while the change still sits at the frozen checklist head. It is spliced
 idempotently, escapes markdown/HTML/mentions, and is left alone by software
-jobs. A deleted or damaged section is repaired on the next tick even when the
-last published digest still matches, and `job.test-checklist.published` is
-recorded only when a write actually changed the description.
+jobs. The publisher writes the section when it differs from the last one GC
+wrote for that head (new evidence, a waiver, a new freeze); an unchanged
+section is re-read at most hourly, so a deleted or damaged one is repaired
+within the hour without a `gh pr view` (or GitLab read) on every poll. A
+failed write is retried every 5 minutes and logged once per distinct error,
+so a GitLab merge request without `GITLAB_TOKEN`/`GL_TOKEN` warns once, not
+every poll. `job.test-checklist.published` (with `head_sha`, `digest` and
+`at_ms`) is recorded only when a write actually changed the description.
 
 ## The description section
 

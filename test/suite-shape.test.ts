@@ -384,7 +384,7 @@ const PINS: Record<string, number> = {
   'pr-media-camera.test.ts': 15,
   'pr-media-capture.test.ts': 15,
   'pr-media-director.test.ts': 25,
-  'pr-media-publisher.test.ts': 16,
+  'pr-media-publisher.test.ts': 18,
   'pr-media-server.test.ts': 7,
   'prebootstrap-patch.test.ts': 46,
   'provider-recovery-admission.test.ts': 4,
