@@ -432,7 +432,7 @@ describe('the Plan room page', () => {
     expect(h.forYouRoot.hidden).toBe(false);
     expect(h.text('#plan-fy-headline')).toBe('1 thing waits on you in Pantry Pal');
     expect([...h.forYouRoot.querySelectorAll<HTMLElement>('.plan-fy__row')].map((row) => [row.dataset['kind'], row.querySelector('.plan-fy__title')?.textContent, row.querySelector('.plan-fy__act')?.getAttribute('aria-label')])).toEqual([
-      ['questions', `${PLANNER_NAME} has 3 questions on Pantry Pal:`, 'Answer the questions'],
+      ['questions', `${PLANNER_NAME} has 3 questions on Pantry Pal`, 'Answer the questions'],
     ]);
     expect(h.root.querySelector('#plan-waiting-count, #plan-deck-open, #plan-wait-pop, #plan-waiting')).toBeNull();
     const decided = [...h.root.querySelectorAll<HTMLElement>('#plan-decided .plan-q')];

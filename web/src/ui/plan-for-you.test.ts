@@ -86,6 +86,14 @@ describe('FOR YOU on PLAN: the band', () => {
     expect(rows.map((row) => [row.dataset['kind'], row.dataset['tone'], row.querySelector('.plan-fy__kind')?.textContent, row.querySelectorAll('.plan-fy__act').length])).toEqual([
       ['board', 'question', 'Decision board', 1], ['questions', 'question', 'Questions', 1], ['pr', 'ready', 'Merge', 1],
     ]);
+    // The sentence and the words after it are joined by a colon drawn by
+    // the stylesheet (none on a phone, which hides the words): never after
+    // a question mark.
+    expect(rows.map((row) => [row.querySelector('.plan-fy__title')?.textContent, row.querySelector<HTMLElement>('.plan-fy__title')!.dataset['join']])).toEqual([
+      ['Choose an option on Pantry Pal: How should the pantry look?', ''],
+      ['Margo has 1 more question on Pantry Pal', 'colon'],
+      ['Shared list is ready to merge', 'colon'],
+    ]);
     // A ready pull request opens on its host, never merged here.
     const open = h.act('pr') as unknown as HTMLAnchorElement;
     expect([open.tagName, open.href, open.target, open.getAttribute('aria-label')]).toEqual(['A', 'https://github.com/acme/pantry-pal/pull/7', '_blank', 'Open PR ↗']);

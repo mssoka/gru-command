@@ -117,6 +117,7 @@
   line-height: 1.35;
 }
 .plan-fy__title { font-weight: 800; }
+.plan-fy__title[data-join='colon']::after { content: ':'; }
 .plan-fy__sub {
   margin-left: 6px;
   color: var(--muted);
@@ -137,6 +138,10 @@
   white-space: nowrap;
 }
 .plan-fy__nolink { white-space: nowrap; }
+
+/* A row or its answer brought into view stays clear of the sticky bar. */
+.plan-fy__row,
+.plan-fy__open { scroll-margin-top: calc(var(--chrome-h, 72px) + 8px); }
 
 /* The answer, under its row, at the page's full width. */
 .plan-fy__open {
@@ -227,6 +232,7 @@
   .plan-fy__sub,
   .plan-fy__age { display: none; }
   .plan-fy__words { font-size: 13.5px; }
+  .plan-fy__title[data-join='colon']::after { content: none; }
   .plan-fy__act { min-height: 44px; }
   .plan-fy__more { display: inline-flex; align-items: center; min-height: 44px; }
 }

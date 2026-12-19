@@ -139,6 +139,13 @@ export class PlanForYouBand {
     if (typeof ResizeObserver !== 'undefined') new ResizeObserver(() => this.measure()).observe(root);
   }
 
+  /** The sticky bar's height, as the page measures it (`--chrome-h`). */
+  private chromeHeight(): number {
+    const view = this.root.ownerDocument.defaultView;
+    const measured = view === null ? Number.NaN : parseFloat(view.getComputedStyle(this.root.ownerDocument.documentElement).getPropertyValue('--chrome-h'));
+    return Number.isFinite(measured) ? measured : 72;
+  }
+
   /** The folded band's height, as `--plan-fy-h` on the page. */
   private measure(): void {
     const page = this.root.ownerDocument.documentElement;
@@ -377,7 +384,10 @@ export class PlanForYouBand {
     parts.row.dataset['kind'] = line.kind;
     parts.row.removeAttribute('tabindex');
     parts.chip.textContent = line.chip;
-    parts.title.textContent = line.sub === '' ? line.title : `${line.title}:`;
+    parts.title.textContent = line.title;
+    // A colon joins the sentence to the words after it (plan-for-you.css),
+    // never after a question mark, and not on a phone, which hides them.
+    parts.title.dataset['join'] = line.sub !== '' && !/[?.!:]$/u.test(line.title) ? 'colon' : '';
     parts.sub.textContent = line.sub;
     parts.age.textContent = bandAge(line);
     parts.age.hidden = false;
@@ -432,6 +442,7 @@ export class PlanForYouBand {
     parts.row.tabIndex = -1;
     parts.chip.textContent = answer.chip;
     parts.title.textContent = answer.words;
+    parts.title.dataset['join'] = '';
     parts.sub.textContent = '';
     parts.age.hidden = true;
     const on = el('span', 'pp-chip plan-fy__on', `${answer.who} is on it`);
@@ -485,8 +496,12 @@ export class PlanForYouBand {
       if (!this.hooks.lendBuild(host)) host.append(el('p', 'plan-fy__reading', 'The build plan is not drawn yet.'));
     }
     this.draw();
-    // Approve, or the board, in view under the row.
-    panel.scrollIntoView?.({ block: 'nearest' });
+    // Approve, or the board, in view under the row, clear of the sticky bar
+    // (scroll-margin in plan-for-you.css). One taller than the window shows
+    // from its row down, its question first.
+    const room = (this.root.ownerDocument.defaultView?.innerHeight ?? 0) - this.chromeHeight();
+    if (panel.offsetHeight > 0 && panel.offsetHeight + 16 > room) this.parts.get(line.actionId)?.row.scrollIntoView?.({ block: 'start' });
+    else panel.scrollIntoView?.({ block: 'nearest' });
   }
 
   /** Fold the open answer; with `focus`, onto its row's button. */
