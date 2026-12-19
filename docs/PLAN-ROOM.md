@@ -139,6 +139,21 @@ band, for this plan (owner ruling 2026-12-19, option A of
   sentence for it, its age ("waiting 15m", "ready 3m", "checked 2m ago")
   and its one button. Coral for what only the owner can answer, green for
   one step from the owner (approve, merge).
+- **BUILD's limit** (owner ruling 2026-12-19: "we need the same
+  behaviour"): the band shows the plan's first six rows in BUILD's order
+  and the rest behind BUILD's own button, with its words ("+1 older
+  pending", "+2 answered", "+1 older pending · +1 answered"): the same
+  functions (`ownerWindow`, `OWNER_WINDOW_SIZE`, the words of
+  `ownerHiddenLabel`), the same `board-band__more` button with
+  `aria-expanded`. One click shows every row, the focus on the first it
+  showed, and they stay shown while the page is open, as on BUILD. The
+  answers given on the page sit after what still waits, as BUILD keeps
+  its answered rows last. The headline and the counts on the tabs and in
+  the picker count every row, shown or not. A row an action reaches opens
+  the window first, as BUILD's **Go to For You** does: BUILD's **Open the
+  build plan**, a card's link from BUILD, an answer open under its row
+  that newer rows push past six. There is no limit by the window's
+  height.
 - **Answering in place.** **Review the board** opens the decision board
   under its row, the same board BUILD and the deck use, at the page's
   width; **Open the build plan** lends the build plan's waves there with
@@ -168,7 +183,9 @@ band, for this plan (owner ruling 2026-12-19, option A of
 - **At 1440 by 900** one waiting row leaves the chapter about 400 px (How
   it works at its floor size, the chapter scrolling for the rest); three
   leave it about 290 px, every chapter still usable by scrolling inside
-  it, Margo's composer and Next in view.
+  it, Margo's composer and Next in view. Six rows (BUILD's limit) make
+  the band about 450 px: the room keeps its least height, 440 px, and the
+  page scrolls about 100 px to Margo's composer and Next.
 - **Counts.** The PLAN and BUILD tabs carry a coral count on both pages
   (PLAN: what waits in plans; BUILD: its whole band), and each plan in
   the picker says "· 2 for you" or "· nothing waits". None at zero, none
@@ -189,7 +206,9 @@ band, for this plan (owner ruling 2026-12-19, option A of
   read the plan and BUILD's rows, it opens that row under FOR YOU with the
   build plan lent to it (lent as soon as it is drawn), or the Build plan
   chapter when FOR YOU has no such row. The `build` parameter is taken off
-  the address at once.
+  the address at once. A card's link from BUILD (`?card=<key>`, a
+  board's with `&board=1`) opens the deck at the card, as before; its
+  row shows in FOR YOU under the deck, past BUILD's limit if need be.
 
 ### The Blueprint in six chapters
 
