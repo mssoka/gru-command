@@ -3132,7 +3132,10 @@ page reads it with `fetch`, not `EventSource`. Events, each with JSON data:
 | `plan` | `{type}` | something recorded about the plan changed, or a heist of its build changed state: read the plan, the conversation and the build again |
 
 `type` repeats the event's name. Nothing is replayed. A page that reconnects
-reads the plan and the messages after the last id it has. A comment line
+reads the plan and the messages after the last id it has. A page read that
+fails is tried again after growing waits; a plan read but not drawn (a part
+the page cannot draw) says "The plan could not be shown." with the error's
+words and is not read again for it: the next read draws again. A comment line
 every 25 seconds keeps an idle stream alive. While the service is stopping a
 new stream is answered `503 shutting_down`.
 

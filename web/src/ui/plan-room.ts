@@ -158,6 +158,13 @@ function failureWords(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
+/** A draw's error in its own words, as a sentence after a space; empty when it has none. */
+function drawFailureWords(error: unknown): string {
+  const words = (error instanceof Error ? error.message : String(error)).trim();
+  if (words === '') return '';
+  return /[.!?…]$/u.test(words) ? ` ${words}` : ` ${words}.`;
+}
+
 /** A file's size in the owner's words: "1.2 MB", "340 KB", "512 bytes". */
 function mediaSize(bytes: number): string {
   if (bytes >= 1_000_000) return `${(bytes / 1_000_000).toFixed(1).replace(/\.0$/u, '')} MB`;
@@ -457,6 +464,9 @@ export class PlanRoomView {
   private creatingFor: string | null = null;
   private readFailures = 0;
   private readFailedNotice: string | null = null;
+  /** A draw threw: the notice it put up, which the next whole draw that
+   * works takes down. A draw is never a failed read: nothing reads again. */
+  private drawFailedNotice: string | null = null;
   /** The first read of the plan list or of the shown plan failed: tried
    * again after the waits, and at once when the tab wakes. */
   private openAgain: (() => Promise<void>) | null = null;
@@ -1157,7 +1167,7 @@ export class PlanRoomView {
         void this.refresh();
         return;
     }
-    this.renderTurn();
+    this.drawTurn();
   }
 
   // ------------------------------------------------------------------
@@ -1311,7 +1321,18 @@ export class PlanRoomView {
    * is live, has said it already, and maybe something newer since. */
   private applyTurn(turn: PlanTurnJson): void {
     if (!this.streamLive) this.turn = turn;
-    this.renderTurn();
+    this.drawTurn();
+  }
+
+  /** Draw her turn alone. A throw is said, never thrown into the stream (it
+   * would take it for a lost connection and connect again) or into a write's
+   * catch (the write went through: "Not sent" would be untrue). */
+  private drawTurn(): void {
+    try {
+      this.renderTurn();
+    } catch (error) {
+      this.drawFailed(error);
+    }
   }
 
   private async retry(): Promise<void> {
@@ -1655,15 +1676,38 @@ export class PlanRoomView {
   // Rendering
   // ------------------------------------------------------------------
 
+  /** Draw the whole page from what the reads brought. It never throws, so
+   * no read's catch takes a draw for a failed read (that read again every
+   * second, for good). A part that throws (a Blueprint this page cannot
+   * draw, say) leaves the other parts drawn and is said and logged; the
+   * next read draws again, and a draw that works takes the notice down. */
   private renderAll(): void {
-    this.renderPicker();
-    this.renderPlan();
-    this.renderMessages();
-    this.renderTurn();
-    this.renderBlueprint();
-    this.renderWaiting();
-    this.renderArchive();
-    this.pictures.refreshAll();
+    let failed: { readonly error: unknown } | null = null;
+    const parts = [
+      () => this.renderPicker(), () => this.renderPlan(), () => this.renderMessages(), () => this.renderTurn(),
+      () => this.renderBlueprint(), () => this.renderWaiting(), () => this.renderArchive(), () => this.pictures.refreshAll(),
+    ];
+    for (const part of parts) {
+      try {
+        part();
+      } catch (error) {
+        failed ??= { error };
+      }
+    }
+    if (failed !== null) {
+      this.drawFailed(failed.error);
+      return;
+    }
+    if (this.drawFailedNotice !== null && this.notice.textContent === this.drawFailedNotice) this.clearNotice();
+    this.drawFailedNotice = null;
+  }
+
+  /** A draw threw: a fault in this page, not in GC's answer. The notice
+   * says so in the error's words, and the console has its stack to report. */
+  private drawFailed(error: unknown): void {
+    console.error('The Plan room could not draw the plan:', error);
+    this.drawFailedNotice = `The plan could not be shown.${drawFailureWords(error)} Reload the page, or tell Gru if it keeps happening.`;
+    this.say(this.drawFailedNotice);
   }
 
   private renderPicker(): void {
@@ -1843,9 +1887,6 @@ export class PlanRoomView {
 
   private renderTurn(): void {
     const { state } = this.turn;
-    this.updateBoards();
-    // Approve waits while she works on the plan.
-    if (this.view !== null) this.blueprint.setTurn(state);
     const live = this.liveTurn;
     // An archived plan takes no more messages: she is not "ready" for one.
     const archived = this.view?.plan.status === 'archived';
@@ -1892,6 +1933,11 @@ export class PlanRoomView {
     }
     if (this.stickToBottom) this.scrollToEnd();
     else if (showLive) this.showJump();
+    // The boards and the Blueprint last: a part of theirs that cannot be
+    // drawn never leaves her bubble up over a reply already read.
+    this.updateBoards();
+    // Approve waits while she works on the plan.
+    if (this.view !== null) this.blueprint.setTurn(state);
   }
 
   private renderBlueprint(): void {
