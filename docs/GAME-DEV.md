@@ -280,7 +280,10 @@ artifacts, base64 in snapshots or ledger migration.
   `resources/gc-workflows/skills/gc-build/game-dev.md` gives the exact shape
   and limits (at most 12 picture versions / 80 MB per job, plan 60 versions /
   200 MB, 10 MB per file; pictures use the same magic/SVG checks as all plan
-  pictures).
+  pictures). Once a board is decided, withdrawn or reworded, and once the
+  heist that posted them has ended, pictures nothing live names stop counting
+  against the plan's 60 / 200 MB (they stay stored), so designer heists do
+  not use up Margo's room to draw.
 - **Releases:** a board names `releases` — the build heist keys that wait for
   the owner's choice (at most 12; omitted on a heist-published board defaults
   to that heist's direct `after` dependents; `releases: []` releases none).

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { planHeistPartHashes } from '../src/plans/build-slice.js';
-import { ALL, entriesByHeist, handoffFixture, REPO, type HandoffFixture } from './helpers/plans-handoff-fixture.js';
+import { ALL, entriesByHeist, handoffFixture, REPO, writeVersion, type HandoffFixture } from './helpers/plans-handoff-fixture.js';
 
 /** Decision boards after a hand-over (#745 review, 2026-12-19): a board's
  * choice reaches only the heists it releases, a heist-published board is
@@ -99,11 +99,11 @@ async function publishFromDesigner(h: HandoffFixture): Promise<string> {
 }
 
 /** The board's own approval, with the ticks the board sends. */
-async function approveBoard(h: HandoffFixture, planId: string, selected: readonly string[], blueprintFile = false): Promise<Awaited<ReturnType<HandoffFixture['call']>>> {
+async function approveBoard(h: HandoffFixture, planId: string, selected: readonly string[], blueprintFile = false, cardRevision = 1): Promise<Awaited<ReturnType<HandoffFixture['call']>>> {
   const view = await h.buildView(planId);
   return h.call('POST', `/api/plans/${planId}/build/approve`, {
     surface: 'plan-room', revision: view.revision, sha256: view.sha256, selected, blueprintFile,
-    decision: { key: 'board-layout', optionId: 'grid', note: 'Grid for Sam.', cardRevision: 1 },
+    decision: { key: 'board-layout', optionId: 'grid', note: 'Grid for Sam.', cardRevision },
   });
 }
 
@@ -228,5 +228,80 @@ describe('an answered board takes no second decision (#745 review)', () => {
     expect(h.ledger.getPlanView(planId).questions.find((question) => question.key === 'board-layout')!.answer).toEqual({ kind: 'option', optionId: 'grid' });
     expect(h.ledger.planBuildState(planId)!.approval.approvalId).toBe(approvals);
     expect(h.ledger.listPipelineEntries().length).toBe(entries);
+  });
+});
+
+const PICTURE = { kind: 'drawing', mediaType: 'image/svg+xml', description: 'What it looks like.', reads: [], width: 390, height: 600, bytes: 120 } as const;
+let files = 0;
+/** A picture file name as GC's store names one. */
+const fileName = (): string => `p-00000000-0000-4000-8000-${String((files += 1)).padStart(12, '0')}.json`;
+
+/** Margo draws `keys` in turns of at most eight. */
+function margoDraws(h: HandoffFixture, planId: string, keys: readonly string[]): void {
+  for (let at = 0; at < keys.length; at += 8) {
+    h.ledger.beginPlannerTurn(planId);
+    for (const key of keys.slice(at, at + 8)) {
+      h.ledger.addPlanPicture(planId, key, { ...PICTURE, title: key }, () => ({ file: fileName(), sha256: 'b'.repeat(64) }));
+    }
+    h.ledger.endPlannerTurn(planId);
+  }
+}
+
+/** How many of the plan's picture versions count against its budget, read
+ * from the refusal of a picture too big for any plan. */
+function counted(h: HandoffFixture, planId: string): number {
+  h.ledger.beginPlannerTurn(planId);
+  try {
+    h.ledger.addPlanPicture(planId, 'probe', { ...PICTURE, title: 'probe', bytes: 300_000_000 }, () => ({ file: fileName(), sha256: 'c'.repeat(64) }));
+  } catch (error) {
+    const said = (error as Error).message;
+    const pictures = /holds (\d+) pictures/u.exec(said);
+    if (pictures !== null) return Number(pictures[1]);
+    const bytes = /hold (\d+) bytes/u.exec(said);
+    if (bytes !== null) return Number(bytes[1]) / PICTURE.bytes;
+    throw error;
+  } finally {
+    h.ledger.endPlannerTurn(planId);
+  }
+  throw new Error('a picture too big for any plan was stored');
+}
+
+describe('a board\'s spent pictures leave the plan\'s picture budget (#745 review)', () => {
+  it('stops counting versions only a decided, withdrawn or reworded board showed, or an ended heist posted, unless something live still names them', async () => {
+    const h = await handoffFixture();
+    const planId = h.agreedPlan();
+    expect((await h.approve(planId, ALL, { blueprintFile: false })).status).toBe(200);
+    const designer = entriesByHeist(h).get('shared-list')!;
+    start(h, designer, 'Shared list');
+    const token = h.jobTokens.mint(designer.id).reveal();
+    for (let n = 0; n < 12; n += 1) {
+      h.ledger.addPlanPictureFromJob(designer.id, `d-${n}`, { ...PICTURE, title: `d-${n}` }, () => ({ file: fileName(), sha256: String(n).padStart(64, '0') }), String(n).padStart(64, '0'));
+    }
+    margoDraws(h, planId, Array.from({ length: 47 }, (_, n) => `m-${n}`));
+    margoDraws(h, planId, ['m-board']);
+    expect(counted(h, planId)).toBe(60);
+    const board = (pictures: readonly string[]): Record<string, unknown> => ({
+      ...BOARD_BODY, options: BOARD_BODY.options.map((item, at) => ({ ...item, pictures: [pictures[at]!] })),
+    });
+    expect((await h.call('POST', `/api/jobs/${designer.id}/plan-board`, board(['d-0', 'd-1']), token)).status).toBe(201);
+    expect(counted(h, planId)).toBe(60);
+    // Reworded past d-0 and d-1: nothing live names them now.
+    expect((await h.call('POST', `/api/jobs/${designer.id}/plan-board`, board(['d-2', 'd-3']), token)).status).toBe(201);
+    expect(counted(h, planId)).toBe(58);
+    // Decided: the board's pictures are spent.
+    const decided = await approveBoard(h, planId, [], false, 2);
+    expect(decided.status, JSON.stringify(decided.body)).toBe(200);
+    expect(counted(h, planId)).toBe(56);
+    // The designer's work is over: what it posted and nothing names is spent.
+    h.db.handle.prepare("UPDATE jobs SET status = 'merged' WHERE id = ?").run(designer.id);
+    expect(counted(h, planId)).toBe(48);
+    // Margo's own board, withdrawn: its picture is spent too.
+    h.ledger.askPlanQuestions(planId, [{ ...BOARD_BODY, key: 'board-colour', options: BOARD_BODY.options.map((item) => ({ ...item, pictures: ['m-board'] })), kind: 'options', board: { releases: [] } }]);
+    expect(counted(h, planId)).toBe(48);
+    h.ledger.withdrawPlanQuestion(planId, 'board-colour');
+    expect(counted(h, planId)).toBe(47);
+    // A spent picture the Blueprint names again counts again.
+    writeVersion(h, planId, (doc) => ({ ...doc, pictures: { what: ['d-2'] } }));
+    expect(counted(h, planId)).toBe(48);
   });
 });

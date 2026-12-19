@@ -455,6 +455,7 @@ import {
   PLAN_PICTURE_SHOW,
   PLAN_PICTURE_SHOWN,
   PLAN_PICTURES_MAX,
+  pictureRef,
   OWNER_MEDIA_BYTES_MAX,
   OWNER_MEDIA_PER_PLAN_MAX,
   PICTURE_MEDIA_TYPES,
@@ -17014,10 +17015,11 @@ export class LedgerApi {
         throw new PlanError('not_your_turn', 'pictures are added only during a turn of this plan: draw them once the owner\'s message has started one');
       }
       const stored = this.planPictures(id);
-      if (stored.length >= PLAN_PICTURES_MAX) {
-        throw new PlanError('pictures_full', `this plan holds ${stored.length} pictures, every version counted, as many as a plan holds: show the ones you have`);
+      const budget = this.budgetedPlanPictures(id, stored);
+      if (budget.length >= PLAN_PICTURES_MAX) {
+        throw new PlanError('pictures_full', `this plan holds ${budget.length} pictures, every version counted but a closed board's spent ones, as many as a plan holds: show the ones you have`);
       }
-      const total = stored.reduce((sum, picture) => sum + picture.bytes, 0);
+      const total = budget.reduce((sum, picture) => sum + picture.bytes, 0);
       if (total + input.bytes > PLAN_PICTURE_BYTES_MAX) {
         throw new PlanError('pictures_full', `this plan's pictures hold ${total} bytes, and this one would take them past ${PLAN_PICTURE_BYTES_MAX}: show the ones you have, or a smaller file`);
       }
@@ -17083,10 +17085,11 @@ export class LedgerApi {
       if (ownBytes + input.bytes > JOB_PICTURE_BYTES_MAX) {
         throw new PlanError('pictures_full', `job "${job.id}"'s pictures hold ${ownBytes} bytes, and this one would take them past ${JOB_PICTURE_BYTES_MAX}: post smaller files`);
       }
-      if (stored.length >= PLAN_PICTURES_MAX) {
-        throw new PlanError('pictures_full', `this plan holds ${stored.length} pictures, every version counted, as many as a plan holds: show the ones you have`);
+      const budget = this.budgetedPlanPictures(id, stored);
+      if (budget.length >= PLAN_PICTURES_MAX) {
+        throw new PlanError('pictures_full', `this plan holds ${budget.length} pictures, every version counted but a closed board's spent ones, as many as a plan holds: show the ones you have`);
       }
-      const total = stored.reduce((sum, picture) => sum + picture.bytes, 0);
+      const total = budget.reduce((sum, picture) => sum + picture.bytes, 0);
       if (total + input.bytes > PLAN_PICTURE_BYTES_MAX) {
         throw new PlanError('pictures_full', `this plan's pictures hold ${total} bytes, and this one would take them past ${PLAN_PICTURE_BYTES_MAX}: show the ones you have, or a smaller file`);
       }
@@ -17391,6 +17394,55 @@ export class LedgerApi {
   /** A plan's pictures, every version, folded from their events. */
   private planPictures(id: string): readonly StoredPlanPicture[] {
     return foldPlanPictures(selectPictureEvents(this.db, id));
+  }
+
+  /**
+   * The plan's picture versions that count against its budget
+   * (`PLAN_PICTURES_MAX`, `PLAN_PICTURE_BYTES_MAX`). A board's pictures are
+   * spent once nothing live names them (#745 review): a version a board
+   * showed that is now decided, withdrawn or reworded past it, or one a
+   * heist posted whose job has ended, stops counting unless the current
+   * Blueprint, a card that is not a board, or an open board's current
+   * wording names it. Spent versions stay stored and served (the board's
+   * history and its read-only view still show them); they only make room.
+   * A heist's own cap still counts every version it posted.
+   */
+  private budgetedPlanPictures(id: string, stored: readonly StoredPlanPicture[]): readonly StoredPlanPicture[] {
+    const live = new Set<string>();
+    const shown = new Set<string>();
+    const refsOf = (card: { readonly pictures?: readonly string[]; readonly options: readonly { readonly pictures?: readonly string[] }[] }): readonly string[] =>
+      [...(card.pictures ?? []), ...card.options.flatMap((option) => option.pictures ?? [])];
+    for (const refs of Object.values(this.currentPlanDocument(this.requirePlan(id))?.pictures ?? {})) for (const ref of refs ?? []) live.add(ref);
+    for (const question of selectQuestions(this.db, id)) {
+      const target = !isBoardCard(question.card) || question.status === 'open' ? live : shown;
+      for (const ref of refsOf(question.card)) target.add(ref);
+    }
+    const published = this.db.prepare(
+      "SELECT payload FROM events WHERE kind = ? AND json_extract(payload, '$.planId') = ?",
+    ).all(PLAN_BOARD_PUBLISHED, id) as Row[];
+    for (const row of published) {
+      const card = (JSON.parse(str(row.payload)) as { card?: { pictures?: unknown; options?: unknown } }).card;
+      const options = Array.isArray(card?.options) ? card.options as { pictures?: unknown }[] : [];
+      for (const ref of [card?.pictures, ...options.map((option) => option.pictures)].flatMap((refs) => (Array.isArray(refs) ? refs : []))) {
+        if (typeof ref === 'string') shown.add(ref);
+      }
+    }
+    const ended = new Map<string, boolean>();
+    const jobEnded = (jobId: string): boolean => {
+      let known = ended.get(jobId);
+      if (known === undefined) {
+        const job = this.getJob(jobId);
+        known = job === null || isJobTerminal(job.status);
+        ended.set(jobId, known);
+      }
+      return known;
+    };
+    return stored.filter((picture) => {
+      const ref = pictureRef(picture);
+      if (live.has(ref)) return true;
+      if (shown.has(ref)) return false;
+      return picture.by === undefined || !jobEnded(picture.by.jobId);
+    });
   }
 
   /** Each card's and option's pictures pinned to their versions now: a
@@ -17904,10 +17956,11 @@ export class LedgerApi {
       if (!film.running) throw new PlanError('film_ended', `film ${film.id} has ended already`);
       if (inputs.length === 0) throw new PlanError('plan_invalid', `film ${film.id} has no pictures to store`);
       const stored = this.planPictures(id);
-      if (stored.length + inputs.length > PLAN_PICTURES_MAX) {
-        throw new PlanError('pictures_full', `this plan holds ${stored.length} pictures, every version counted, as many as a plan holds: show the ones you have`);
+      const budget = this.budgetedPlanPictures(id, stored);
+      if (budget.length + inputs.length > PLAN_PICTURES_MAX) {
+        throw new PlanError('pictures_full', `this plan holds ${budget.length} pictures, every version counted but a closed board's spent ones, as many as a plan holds: show the ones you have`);
       }
-      const total = stored.reduce((sum, picture) => sum + picture.bytes, 0) + inputs.reduce((sum, item) => sum + item.input.bytes, 0);
+      const total = budget.reduce((sum, picture) => sum + picture.bytes, 0) + inputs.reduce((sum, item) => sum + item.input.bytes, 0);
       if (total > PLAN_PICTURE_BYTES_MAX) {
         throw new PlanError('pictures_full', `this plan's pictures would hold ${total} bytes, past ${PLAN_PICTURE_BYTES_MAX}: show fewer pictures, or a smaller clip`);
       }

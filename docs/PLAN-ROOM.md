@@ -1494,7 +1494,13 @@ by its magic number (PNG, JPEG, GIF, WebP, WebM, MP4) and, for a still, by
 its structure; at most 10 MB. Filmed pictures (#722) use the same store
 and limits, with their `filmed` metadata and GC's label in place of
 Margo's words. A plan holds 60 versions and 200 MB, and one turn adds at
-most 8 (`pictures_full`). An archived plan keeps its pictures,
+most 8 (`pictures_full`). A decision board's spent pictures leave that
+budget (#745 review): a version only a decided, withdrawn or reworded
+board showed, or one a heist posted whose job has ended, stops counting
+unless the current Blueprint, a card that is not a board, or an open
+board's current wording names it. Spent versions stay stored and served
+(history and the read-only board show them); nothing is deleted. An
+archived plan keeps its pictures,
 readable as before, and takes no new ones (`plan_archived`). The disk view
 counts them, with the owner's uploads below, as "plan pictures and uploads" ([WORKTREES.md](./WORKTREES.md)).
 
@@ -2112,7 +2118,7 @@ its own job and plan:
 
 | Route | What it does |
 | --- | --- |
-| `POST /api/jobs/<job>/plan-pictures/<key>` | The same Pictures body as Margo's route (SVG drawing with `image/svg+xml`, or `application/json` `{title, description, content_base64}`): magic/SVG checks, 10 MB per file, safe GC-named files under the plan's folder, served by `GET /api/plans/<id>/pictures/<key>/<n>`. A job adds at most 12 versions and 80 MB; the plan keeps its 60 versions / 200 MB cap (`pictures_full`). The same job, key and content again returns the same version (`200`, `again: true`) without writing; new versions answer `201`. |
+| `POST /api/jobs/<job>/plan-pictures/<key>` | The same Pictures body as Margo's route (SVG drawing with `image/svg+xml`, or `application/json` `{title, description, content_base64}`): magic/SVG checks, 10 MB per file, safe GC-named files under the plan's folder, served by `GET /api/plans/<id>/pictures/<key>/<n>`. A job adds at most 12 versions and 80 MB (every version it posted counts); the plan keeps its 60 versions / 200 MB cap (`pictures_full`), where a closed board's spent pictures no longer count (see "Pictures"). The same job, key and content again returns the same version (`200`, `again: true`) without writing; new versions answer `201`. |
 | `POST /api/jobs/<job>/plan-board` | `{key, question, context, tag?, recommendation, recommendedOption, options, releases?}`: builds and pins the board card, validates `releases` against the current build plan, and asks or rewords it in the plan's deck. Omitting `releases` names the heists whose `after` includes the publishing heist (an identical retry stays the same board even if the Blueprint later adds another dependent); otherwise the list must be heists of the current build plan (`plan_board_releases`). A job may publish a new key or reword only a board its own job published: a non-board card (Margo's question, a conflict card, a keep/open card), another publisher's board, or an assumption's key is refused by name (`plan_board_owned` / `plan_board_invalid`). Identical content again is `200 {question, again: true}`; a reword while open counts `cardRevision` on (`201`); an answered key is refused `question_answered`. The published event's `by` is `{kind: "heist", jobId, heist}` for a job route (instance token included); Margo's ask writes `{kind: "planner"}`. |
 | `GET /api/plans/<id>/boards/<key>/history` | Read only when the owner opens history: the newest 20 entries from `plan.board.published`, `plan.question.answered` and `plan.build-approved.boardDecision` (`published`, `answered`, `approved`), text and picture refs only. The query filters by plan and card key in SQL with `LIMIT 20` (never a plan-wide scan), and the page validates the answer shape. |
 
