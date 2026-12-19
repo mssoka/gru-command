@@ -2011,6 +2011,28 @@ describe('the Blueprint page in chapters (owner ruling 2026-12-19, look C)', () 
     expect(r.part.showDecision?.('no-such-card')).toBe(false);
   });
 
+  it('keeps the focus on a requirement or a decision a link focused through a read that draws them again', () => {
+    const r = rig();
+    r.part.update(r.view({ questions: [answered] }));
+    expect(r.part.showRequirement?.('R2')).toBe(true);
+    const before = r.$('.plan-bp__req[data-id="R2"]');
+    // A read the plan's stream asked for brings a note from another tab:
+    // the sections are drawn again.
+    const noted = (id: string): PlanNoteJson => ({
+      id, from: 'owner', finding: null, research: null, text: `Note ${id}.`, status: 'draft', addedAt: 't', sent: null, closing: null, earlier: [],
+      on: { part: 'section', key: 'who', quote: 'The two people who', occurrence: 1, revision: 2 },
+    });
+    r.part.update(r.view({ questions: [answered], notes: [noted('N1')] }));
+    const req = r.$('.plan-bp__req[data-id="R2"]');
+    expect([req === before, document.activeElement === req, req.getAttribute('tabindex')]).toEqual([false, true, '-1']);
+    expect(r.part.showDecision?.('data-storage')).toBe(true);
+    r.part.update(r.view({ questions: [answered], notes: [noted('N1'), noted('N2')] }));
+    const dec = r.$('[data-block="decisions"] .plan-bp__dec[data-key="data-storage"]');
+    expect([document.activeElement === dec, dec.getAttribute('tabindex')]).toEqual([true, '-1']);
+    // A row no link focused is not in the tab order, and takes no tabindex.
+    expect(r.$('.plan-bp__req[data-id="R1"]').hasAttribute('tabindex')).toBe(false);
+  });
+
   it('lists in Decisions how each was decided, a board with its way back to it, as the old Decided list did', () => {
     const r = rig();
     const board: PlanViewQuestionJson = {

@@ -21,6 +21,7 @@ import {
   type PlanViewQuestionJson,
   PLAN_STREAM_QUIET_MS,
   PlanClient,
+  parseStreamEvent,
 } from '../lib/plan-client.js';
 import type { BuildSummary, HeistState } from '../../../src/plans/build-status-types.js';
 import type { PlanBoardView } from '../lib/board-protocol.js';
@@ -184,7 +185,7 @@ function harness(options: { path?: string | null; mountDeck?: PlanDeckMount; sto
   let turnState: 'idle' | 'thinking' = 'idle';
   const streams: OpenStream[] = [];
   const client = {
-    list: vi.fn(async () => [summary(PLAN, 'Pantry Pal', 2), summary(OTHER, 'Invoice export')]),
+    list: vi.fn(async () => [summary(PLAN, 'Pantry Pal', 3), summary(OTHER, 'Invoice export')]),
     create: vi.fn(async (input: { name: string; repo?: string | null }) => {
       const id = 'plan-0000000000c3';
       views.set(id, { plan: { ...summary(id, input.name), repo: input.repo ?? null }, blueprint: null, questions: [], marks: [], notes: [], unreadableNotes: 0, helpers: [], unreadableHelpers: 0, research: [], unreadableResearch: 0, researchSearch: true });
@@ -378,7 +379,7 @@ describe('the Plan room page', () => {
     expect(h.store.get(LAST_PLAN_KEY)).toBe(PLAN);
     // The picker lists every plan with what waits on the owner.
     const options = [...h.$<HTMLSelectElement>('#plan-picker').options].map((option) => [option.value, option.textContent]);
-    expect(options).toEqual([[PLAN, 'Pantry Pal · 2 for you'], [OTHER, 'Invoice export']]);
+    expect(options).toEqual([[PLAN, 'Pantry Pal · 3 for you'], [OTHER, 'Invoice export']]);
     expect(h.$<HTMLSelectElement>('#plan-picker').value).toBe(PLAN);
     // The conversation: the owner's words as text (never HTML), hers as
     // formatted text, GC's notice as its own line.
@@ -437,7 +438,7 @@ describe('the Plan room page', () => {
     // names the missing plan as if it were there.
     const picker = h.$<HTMLSelectElement>('#plan-picker');
     expect([...picker.options].map((option) => [option.value, option.textContent, option.disabled])).toEqual([
-      ['', 'Pick a plan', true], [PLAN, 'Pantry Pal · 2 for you', false], [OTHER, 'Invoice export', false],
+      ['', 'Pick a plan', true], [PLAN, 'Pantry Pal · 3 for you', false], [OTHER, 'Invoice export', false],
     ]);
     expect(picker.value).toBe('');
   });
@@ -500,6 +501,56 @@ describe('the Plan room page', () => {
     scrolled.mockClear();
     h.stream().onEvent({ type: 'plan' });
     await h.settle();
+    expect(scrolled).not.toHaveBeenCalled();
+  });
+
+  it('keeps a focused Blueprint control in sight of the chapter card, which scrolls inside the window', async () => {
+    vi.spyOn(window, 'innerHeight', 'get').mockReturnValue(900);
+    let top = 300;
+    let moveTo: number | null = null;
+    const scrolled = vi.fn();
+    const h = harness({
+      blueprintParts: {
+        sections: () => ({
+          update: () => { if (moveTo !== null) top = moveTo; },
+          dispose: () => {},
+        }),
+      },
+    });
+    await h.view.start();
+    // The chapter card scrolls between 200 and 700 px of a 900 px window.
+    Object.defineProperty(h.$('#plan-chapter-panel'), 'getBoundingClientRect', {
+      configurable: true,
+      value: () => DOMRect.fromRect({ x: 0, y: 200, width: 600, height: 500 }),
+    });
+    const probe = document.createElement('button');
+    probe.type = 'button';
+    probe.textContent = 'Expand';
+    h.$('#plan-doc-body').append(probe);
+    probe.focus();
+    Object.defineProperty(probe, 'getBoundingClientRect', {
+      configurable: true,
+      value: () => DOMRect.fromRect({ x: 0, y: top, width: 80, height: 30 }),
+    });
+    probe.scrollIntoView = scrolled;
+    const read = async (): Promise<void> => {
+      h.client.view.mockImplementationOnce(async () => {
+        const view = h.views.get(PLAN)!;
+        return { ...view, blueprint: { ...view.blueprint!, revision: view.blueprint!.revision + h.client.view.mock.calls.length } };
+      });
+      h.stream().onEvent({ type: 'plan' });
+      await h.settle();
+    };
+    // A read pushes it below the card's foot, still inside the window: it
+    // is brought back into the card.
+    moveTo = 750;
+    await read();
+    expect(scrolled).toHaveBeenCalledWith({ block: 'nearest' });
+    // One the card had scrolled out of sight, above it, is not yanked back.
+    scrolled.mockClear();
+    top = 100;
+    moveTo = 50;
+    await read();
     expect(scrolled).not.toHaveBeenCalled();
   });
 
@@ -589,6 +640,39 @@ describe('the Plan room page', () => {
     expect(game.checked).toBe(false);
   });
 
+  it('reads the plan list when the room starts, after a plan is started or archived, and when the picker opens; a plan event reads the plan, its messages and its build only', async () => {
+    const h = harness();
+    await h.view.start();
+    const listed = (): string[] => [...h.$<HTMLSelectElement>('#plan-picker').options].map((option) => option.textContent ?? '');
+    expect([h.client.list.mock.calls.length, listed()]).toEqual([1, ['Pantry Pal · 3 for you', 'Invoice export']]);
+    // A card is answered in another tab: the plan event reads the plan, and
+    // the shown plan's count in the picker follows its cards.
+    const view = h.views.get(PLAN)!;
+    h.views.set(PLAN, { ...view, questions: view.questions.map((question) => (question.key === 'data-storage' ? { ...question, status: 'answered' as const, answer: { kind: 'option' as const, optionId: 'local' }, answeredBy: 'owner' as const, answeredAt: 't' } : question)) });
+    h.stream().onEvent({ type: 'plan' });
+    await h.settle();
+    expect([h.client.list.mock.calls.length, h.client.view.mock.calls.length, h.client.build.mock.calls.length]).toEqual([1, 2, 2]);
+    expect(listed()).toEqual(['Pantry Pal · 2 for you', 'Invoice export']);
+    // The picker opens (a press focuses it): one read, for the other plans' news.
+    h.client.list.mockResolvedValueOnce([summary(PLAN, 'Pantry Pal', 2), summary(OTHER, 'Invoice export', 1)]);
+    const picker = h.$<HTMLSelectElement>('#plan-picker');
+    picker.dispatchEvent(new Event('pointerdown', { bubbles: true }));
+    picker.dispatchEvent(new Event('focus'));
+    await h.settle();
+    expect([h.client.list.mock.calls.length, listed()]).toEqual([2, ['Pantry Pal · 2 for you', 'Invoice export · 1 for you']]);
+    // Archived: the list is read again.
+    h.$<HTMLButtonElement>('#plan-archive-open').click();
+    document.querySelector<HTMLButtonElement>('.gru-modal__confirm')!.click();
+    await h.settle();
+    expect(h.client.list.mock.calls.length).toBe(3);
+    // A plan started: and again.
+    h.$<HTMLButtonElement>('#plan-new').click();
+    h.$<HTMLInputElement>('#plan-new-name').value = 'Garden planner';
+    h.$<HTMLButtonElement>('#plan-new-start').click();
+    await h.settle();
+    expect([h.view.shownPlanId, h.client.list.mock.calls.length]).toEqual(['plan-0000000000c3', 4]);
+  });
+
   it('shows her words while she thinks: working talk, a tool, then her reply, until the recorded reply is read', async () => {
     const h = harness();
     await h.view.start();
@@ -653,6 +737,32 @@ describe('the Plan room page', () => {
     await h.settle();
     expect(input.value).toBe('One more thing');
     expect(h.text('.plan-talk__status')).toBe('Not sent: GC had a problem. Try again.');
+  });
+
+  it('keeps what the owner typed while a message was being sent: the box is emptied only of what was sent', async () => {
+    const h = harness();
+    await h.view.start();
+    const input = h.$<HTMLTextAreaElement>('#plan-input');
+    const sendSlowly = async (typed: string, meanwhile: string): Promise<string> => {
+      const slow = gate<Awaited<ReturnType<typeof h.client.say>>>();
+      h.client.say.mockImplementationOnce(async (planId: string, text: string) => {
+        const answer = await slow.promise;
+        return { ...answer, message: { ...answer.message, planId, body: text } };
+      });
+      input.value = typed;
+      h.$<HTMLFormElement>('#plan-compose').requestSubmit();
+      await h.settle();
+      input.value = meanwhile;
+      slow.open({ message: msg(40 + h.client.say.mock.calls.length, 'owner', typed.trim()), turn: { state: 'thinking', partial: '' } });
+      await h.settle();
+      return input.value;
+    };
+    // Unchanged: emptied, as before.
+    expect(await sendSlowly('Hello', 'Hello')).toBe('');
+    // The owner kept typing after it: what they added stays.
+    expect(await sendSlowly('We keep buying doubles ', 'We keep buying doubles and then some')).toBe('and then some');
+    // They changed it: nothing of theirs is lost.
+    expect(await sendSlowly('Milk twice', 'Bread twice')).toBe('Bread twice');
   });
 
   it('shows the owner\'s picture bubble from GC\'s copy and says plainly when it cannot be shown', async () => {
@@ -883,6 +993,20 @@ describe('the Plan room page', () => {
     expect(h.$('#plan-retry').hidden).toBe(false);
     expect(h.$('#plan-retry button').hidden).toBe(false);
     expect(h.text('.plan-talk__retry-text')).toBe(`${PLANNER_NAME} has not drawn your last 2 answers into the plan yet.`);
+  });
+
+  it('shows the quiet line, not Ask her again, when the live stream\'s turn line arms the wake after a card answer', async () => {
+    const h = harness();
+    await h.view.start();
+    // One of two cards answered: GC arms the 90 s wake and says so on the
+    // stream, as the turn line it sends (read by the page's own parser).
+    h.setOwedAnswers(1);
+    const armed = parseStreamEvent('turn', JSON.stringify({ type: 'turn', state: 'idle', partial: '', answersWakeAt: '2026-12-15T12:01:30.000Z' }));
+    h.stream().onEvent(armed!);
+    h.stream().onEvent({ type: 'plan' });
+    await h.settle();
+    expect([h.$('#plan-retry').hidden, h.$('#plan-retry button').hidden, h.text('.plan-talk__retry-text')])
+      .toEqual([false, true, `${PLANNER_NAME} reads your answers when the deck is done, or in about a minute.`]);
   });
 
   it('offers to ask again when unread answers are owed and no message waits', async () => {
@@ -1181,7 +1305,9 @@ describe('a read that fails and a draw that fails are told apart', () => {
   const WAITS = [1_000, 2_000, 5_000, 10_000, 15_000] as const;
   const SHOWN = 'The plan could not be shown. This Blueprint has a part the page cannot draw. Reload the page, or tell Gru if it keeps happening.';
   /** Every read the page starts: the plan, its messages, the plan list and the build. */
-  const reads = (h: ReturnType<typeof harness>): number[] => [h.client.view, h.client.messages, h.client.list, h.client.build].map((read) => read.mock.calls.length);
+  // A plan's read: the plan, its messages and its build (the plan list is
+  // read only for the picker).
+  const reads = (h: ReturnType<typeof harness>): number[] => [h.client.view, h.client.messages, h.client.build].map((read) => read.mock.calls.length);
   const flush = async (): Promise<void> => {
     for (let i = 0; i < 6; i += 1) await vi.advanceTimersByTimeAsync(0);
   };
@@ -1632,7 +1758,7 @@ describe('the page follows the plan shown, and only it', () => {
     expect(h.streams.filter((stream) => !stream.signal.aborted).map((stream) => stream.planId)).toEqual([OTHER]);
   });
 
-  it('drops a read older than the first read tried again whole: what she owes, her turn and the plan list stay as the newer read left them', async () => {
+  it('drops a read older than the first read tried again whole: what she owes and her turn stay as the newer read left them', async () => {
     const h = harness({ reconnectDelaysMs: [60_000] });
     await h.view.start();
     // A read of Pantry Pal is out, and a second `plan` event folds into it.
@@ -1649,7 +1775,6 @@ describe('the page follows the plan shown, and only it', () => {
     h.setOwed(1);
     const folded = gate<PlanViewJson>();
     h.client.view.mockImplementationOnce(() => folded.promise);
-    h.client.list.mockImplementationOnce(async () => [summary(PLAN, 'Pantry Pal', 2), summary(OTHER, 'Invoice export (old name)')]);
     pantry.open(h.views.get(PLAN)!);
     await h.settle();
     // Margo answers; the tab wakes, and the first read, tried again now,
@@ -1665,7 +1790,6 @@ describe('the page follows the plan shown, and only it', () => {
     await h.settle();
     expect(h.$('#plan-retry').hidden).toBe(true);
     expect(h.said()).toEqual(['Can it export to CSV?', 'Yes, as a CSV file.']);
-    expect([...h.$<HTMLSelectElement>('#plan-picker').options].map((option) => option.textContent)).not.toContain('Invoice export (old name)');
   });
 
   it('tries a failed first read of the plan again after the wait, and at once when the tab wakes', async () => {
@@ -2320,6 +2444,30 @@ describe('the deck on the Plan room page', () => {
     expect(document.activeElement).toBe(button);
   });
 
+  it('puts the focus back on the end card when the deck opened from it is put away', async () => {
+    const h = harness({ mountDeck: mountPlanDeck });
+    const view = h.views.get(PLAN)!;
+    h.views.set(PLAN, { ...view, blueprint: { planId: PLAN, revision: 3, createdAt: 't', format: 2, document: exampleDocument(PANTRY_AGREED) } });
+    await h.view.start();
+    h.$<HTMLButtonElement>('#plan-tab-build').click();
+    h.$<HTMLButtonElement>('#plan-chapter-next').click();
+    const answer = h.$<HTMLButtonElement>('#plan-end-waiting button');
+    answer.focus();
+    answer.click();
+    const layer = h.$('#plan-deck-layer');
+    expect(document.activeElement).toBe(layer.querySelector('.plan-deck__card'));
+    document.activeElement!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+    expect([layer.hidden, document.activeElement === h.$('#plan-end-waiting button')]).toEqual([true, true]);
+    // Every card answered meanwhile: its button went, and the end card takes it.
+    answer.click();
+    h.views.set(PLAN, { ...h.views.get(PLAN)!, questions: [] });
+    h.stream().onEvent({ type: 'plan' });
+    await h.settle();
+    layer.querySelector<HTMLElement>('.plan-deck__card')?.focus();
+    layer.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+    expect([layer.hidden, document.activeElement === h.$('#plan-chapter-end')]).toEqual([true, true]);
+  });
+
   it('Escape never drops typed words: the note and "What instead?" are there again when the deck reopens', async () => {
     const h = harness({ mountDeck: mountPlanDeck });
     await h.view.start();
@@ -2574,7 +2722,7 @@ describe('the deck on the Plan room page', () => {
   });
 
   it('runs a sitting through the real deck: answers and parks reach the routes, and Change answers again from the end screen', async () => {
-    vi.spyOn(window, 'matchMedia').mockImplementation((query: string) => ({ matches: query.includes('reduce'), media: query }) as MediaQueryList);
+    vi.spyOn(window, 'matchMedia').mockImplementation((query: string) => ({ matches: query.includes('reduce'), media: query, addEventListener: () => undefined, removeEventListener: () => undefined }) as unknown as MediaQueryList);
     const h = harness({ mountDeck: mountPlanDeck });
     await h.view.start();
     h.$<HTMLButtonElement>('#plan-deck-open').click();
@@ -2752,6 +2900,43 @@ describe('the build in the Plan room', () => {
     await h.settle();
     expect(h.root.querySelectorAll('#plan-waiting .plan-q--build')).toHaveLength(0);
     expect(h.$('#plan-stage [data-step="build"] .plan-stage__chip').textContent).toBe('all 5 merged');
+  });
+
+  it('names on the end card what the build waits on when that is all that waits, each with its way there; with no repository it says why it cannot be approved', async () => {
+    const h = harness();
+    withAgreed(h);
+    h.views.set(PLAN, { ...h.views.get(PLAN)!, questions: [] });
+    // Live updates is new in this version: Approve hands it over.
+    const fresh = buildRead({ 'shared-list': 'working' }, PLAN, true);
+    h.client.build.mockResolvedValue({ ...fresh, heists: fresh.heists.map((heist) => heist.key === 'live-updates' ? { ...heist, handover: 'new' as const, entry: null } : heist) });
+    await h.view.start();
+    h.$<HTMLButtonElement>('#plan-tab-build').click();
+    h.$<HTMLButtonElement>('#plan-chapter-next').click();
+    // Approve is the one thing: named, with Go to Approve.
+    expect(h.text('#plan-end-waiting')).toBe('Approve the build plan.Go to Approve');
+    h.$<HTMLButtonElement>('#plan-end-waiting button').click();
+    expect([h.$('#plan-chapter-end').hidden, (document.activeElement as HTMLElement).textContent]).toEqual([true, 'Approve']);
+    // A pull request to merge and a heist that stopped: each named, each with its way.
+    h.client.build.mockResolvedValue(buildRead({ 'shared-list': 'merged', 'barcode-scanning': 'ready-to-merge', 'live-updates': 'failed' }, PLAN, false));
+    h.stream().onEvent({ type: 'plan' });
+    await h.settle();
+    h.$<HTMLButtonElement>('#plan-tab-build').click();
+    h.$<HTMLButtonElement>('#plan-chapter-next').click();
+    expect([...h.root.querySelectorAll<HTMLElement>('#plan-end-waiting .plan-chapter__end-item')].map((item) => item.textContent))
+      .toEqual(['Merge Barcode scanning.Its pull request ↗', 'Live updates stopped.Look at it']);
+    expect(h.$('#plan-end-waiting').querySelector('b')?.textContent).toBe('2 things wait on you:');
+    document.body.replaceChildren();
+
+    // No repository, and GC creates none: the build's row says why.
+    const bare = harness();
+    withAgreed(bare);
+    bare.views.set(PLAN, { ...bare.views.get(PLAN)!, plan: { ...bare.views.get(PLAN)!.plan, repo: null }, questions: [] });
+    const unapproved = buildRead({}, PLAN, false);
+    bare.client.build.mockResolvedValue({ ...unapproved, repo: null, approvals: [], status: { ...unapproved.status!, summary: { ...unapproved.status!.summary, started: false, merged: 0 } } });
+    await bare.view.start();
+    bare.$<HTMLButtonElement>('#plan-tab-build').click();
+    bare.$<HTMLButtonElement>('#plan-chapter-next').click();
+    expect(bare.text('#plan-end-build')).toContain('Pantry Pal has no repository yet, so its build can\'t start.');
   });
 
   it('says ready in Waiting on you, Where this stands and FOR YOU by one shared answer over the states of a build', async () => {
@@ -3031,17 +3216,29 @@ describe('the build in the Plan room', () => {
     await h.view.start();
     const refused = gate<never>();
     h.client.archive.mockReturnValueOnce(refused.promise);
+    h.$<HTMLButtonElement>('#plan-archive-open').focus();
     h.$<HTMLButtonElement>('#plan-archive-open').click();
     dialog()!.querySelector<HTMLButtonElement>('.gru-modal__confirm')!.click();
     await h.settle();
     // While it is sent, a second press sends nothing.
     expect(h.$<HTMLButtonElement>('#plan-archive-open').disabled).toBe(true);
+    // A browser drops the focus from a button that turns disabled, to the
+    // page; happy-dom keeps it there, and blurs no disabled button.
+    expect(document.activeElement).toBe(h.$('#plan-archive-open'));
+    const away = document.createElement('input');
+    document.body.append(away);
+    away.focus();
+    away.remove();
+    expect(document.activeElement).toBe(document.body);
     refused.fail(new PlanClientError('plan_not_found', `no plan "${PLAN}"; GET /api/plans lists them`, 404));
     await h.settle();
     expect(h.text('.plan-room__notice')).toBe(`Pantry Pal was not archived. no plan "${PLAN}"; GET /api/plans lists them`);
     expect(h.$('.plan-room__notice').hidden).toBe(false);
     expect([h.$('#plan-archive').hidden, h.$<HTMLButtonElement>('#plan-archive-open').disabled]).toEqual([false, false]);
     expect(h.text('#plan-turn')).toBe('ready');
+    // Archive has the focus again, to try again or move on from (review
+    // 2026-12-19, planui #2).
+    expect(document.activeElement).toBe(h.$('#plan-archive-open'));
   });
 
   it('has no Archive on a plan already archived', async () => {
@@ -3064,6 +3261,12 @@ describe('the build in the Plan room', () => {
     ]);
     expect(archiveWords('Pantry Pal', { cardsWaiting: 0, building: 0, conflictHeld: 0, buildUnknown: false }).points).toEqual([]);
     expect(archiveEffects({ ...view, questions: [] }, null, 'GC did not answer. Check the connection and try again.').buildUnknown).toBe(true);
+    // The build view read before, kept when its last read failed: its heists
+    // may have moved since, so none is counted; the confirm says only that
+    // GC can't tell (review 2026-12-19, planui #5).
+    const stale = archiveEffects({ ...view, questions: [] }, one, 'GC did not answer. Check the connection and try again.');
+    expect(stale).toEqual({ cardsWaiting: 0, building: 0, conflictHeld: 0, buildUnknown: true });
+    expect(archiveWords('Pantry Pal', stale).points).toEqual(['GC can\'t tell how its build stands right now: heists being built keep going, and any held on a plan conflict are binned.']);
     const unreadable = buildRead();
     const unknown = archiveEffects(view, { ...unreadable, status: { ...unreadable.status!, summary: { ...unreadable.status!.summary, unreadable: true } } }, null);
     expect(unknown).toEqual({ cardsWaiting: 1, building: 0, conflictHeld: 0, buildUnknown: true });
@@ -3428,6 +3631,122 @@ describe('the Blueprint as six chapters in the room (owner ruling 2026-12-19, lo
     expect([onScreen(h), h.$('#plan-tab-build .plan-road__dot').dataset['tone']]).toEqual(['build', 'wait']);
   });
 
+  it('puts a coral dot on the chapter of each Challenge finding still to sort, and opens there; a sorted one, or an archived plan, has none', async () => {
+    const finding = (id: string, part: PlanNoteOnJson['part'], key: string, sorted = false): PlanHelperRunJson['findings'][number] => ({
+      id, reader: 'skeptic', weight: 'look', says: `Finding ${id}.`, on: { part, key, quote: null, occurrence: null },
+      sorted: sorted ? { how: 'dropped', note: null, at: 't' } : null,
+    });
+    const withFindings = (h: ReturnType<typeof harness>, findings: readonly PlanHelperRunJson['findings'][number][], status: 'planning' | 'archived' = 'planning'): void => {
+      agreedPlan(h, []);
+      const view = h.views.get(PLAN)!;
+      h.views.set(PLAN, {
+        ...view, plan: { ...view.plan, status },
+        helpers: [{ id: 'H1', kind: 'challenge', revision: 3, startedAt: 't', readers: [{ reader: 'skeptic', state: 'done', waits: null, detail: null, endedAt: 't' }], findings: [...findings], running: false }],
+      });
+    };
+    const dotted = (h: ReturnType<typeof harness>): string[] => [...h.root.querySelectorAll<HTMLElement>('#plan-tabs .plan-road__dot')]
+      .filter((dot) => !dot.hidden).map((dot) => `${dot.closest<HTMLElement>('[data-chapter]')!.dataset['chapter']}:${dot.dataset['tone']}`);
+    const h = harness();
+    withFindings(h, [
+      finding('F1', 'requirement', 'R2'), finding('F2', 'section', 'today'), finding('F3', 'assumption', 'household'),
+      finding('F4', 'heist', 'quick-add'), finding('F5', 'section', 'what', true), finding('F6', 'picture', 'home'),
+    ]);
+    await h.view.start();
+    // The design record's coral dot: "Challenge findings to sort" (owner
+    // ruling 2026-12-19, look C); F5 is sorted, F6 is on no chapter.
+    expect(dotted(h)).toEqual(['requirements:wait', 'built:wait', 'decisions:wait', 'build:wait']);
+    expect(onScreen(h)).toBe('requirements');
+    document.body.replaceChildren();
+
+    const archived = harness();
+    withFindings(archived, [finding('F1', 'requirement', 'R2')], 'archived');
+    await archived.view.start();
+    expect(dotted(archived)).toEqual([]);
+    document.body.replaceChildren();
+
+    // A waiting card on no step of How it works waits in Decisions, where
+    // its answer will stand; one on a step dots How it works (review
+    // 2026-12-19, accept A4).
+    const offFlow = harness();
+    agreedPlan(offFlow, [card('colour', 1)]);
+    await offFlow.view.start();
+    expect([dotted(offFlow), onScreen(offFlow)]).toEqual([['decisions:wait'], 'decisions']);
+    document.body.replaceChildren();
+    const both = harness();
+    agreedPlan(both);
+    await both.view.start();
+    expect([dotted(both), onScreen(both)]).toEqual([['flow:wait', 'decisions:wait'], 'flow']);
+  });
+
+  it('pages What changed? by chapter: each shows only its own changes, a blue mark on every stop with some, and one with none says so', async () => {
+    // Owner ruling 2026-12-19: What changed? applies to every tab.
+    const h = harness();
+    agreedPlan(h, []);
+    // Version 2 said the idea otherwise, read R2 otherwise, and showed a
+    // picture under How it is built that version 3 took out.
+    const older = JSON.parse(JSON.stringify(agreed)) as { sections: Record<string, string | null>; requirements: { id: string; text: string }[]; pictures?: Record<string, string[]> };
+    older.sections['what'] = 'Pantry Pal is a list.';
+    older.requirements[1]!.text = 'A change shows for the other within a day.';
+    older.pictures = { how: ['kitchen@1'] };
+    h.client.revisions.mockResolvedValue([
+      { planId: PLAN, revision: 3, createdAt: 't', format: 2 as never, shape: null, chars: 60 },
+      { planId: PLAN, revision: 2, createdAt: 't', format: 2 as never, shape: null, chars: 60 },
+    ]);
+    h.client.blueprint.mockImplementation(async (planId: string, revision: number) => (revision === 2
+      ? { planId, revision: 2, createdAt: 't', format: 2, document: older } as never
+      : { ...h.views.get(planId)!.blueprint!, revision }));
+    await h.view.start();
+    const marked = (): string[] => [...h.root.querySelectorAll<HTMLElement>('#plan-tabs .plan-road__changed')]
+      .filter((mark) => !mark.hidden).map((mark) => mark.closest<HTMLElement>('[data-chapter]')!.dataset['chapter']!);
+    expect([onScreen(h), marked()]).toEqual(['idea', []]);
+    h.$<HTMLButtonElement>('.plan-bp__comparebtn').click();
+    await h.settle();
+    // Still paged: the road and Back / Next stay, and they page the changes.
+    expect([h.$('#plan-road').hidden, h.$('.plan-chapter__foot').hidden, h.$('.plan-bp__compare').dataset['paged']]).toEqual([false, false, 'true']);
+    expect(marked()).toEqual(['idea', 'requirements', 'built']);
+    expect([h.text('#plan-tab-idea .plan-road__sr'), h.text('#plan-tab-flow .plan-road__sr')]).toEqual([', has changes', '']);
+    // Each change says which block it is of: the chapter on screen shows its own.
+    expect([...h.root.querySelectorAll<HTMLElement>('.plan-bp__compare [data-block]')].map((part) => part.dataset['block'])).toEqual(['requirements', 'what', 'how']);
+    expect(h.text('.plan-bp__compare .plan-bp__cpic[data-block="how"]')).toBe('A picture was taken out of How it is built: "kitchen".');
+    expect([h.$('#plan-chapter-empty').hidden, h.$('.plan-chapter__head').hidden, h.$('#plan-doc-body').dataset['chapter']]).toEqual([true, false, 'idea']);
+    // How it works has none: it says so, under the comparison, and Next
+    // puts the focus on its heading.
+    h.$<HTMLButtonElement>('#plan-chapter-next').click();
+    await h.settle();
+    expect([onScreen(h), h.$('#plan-chapter-empty').hidden, h.text('#plan-chapter-empty')]).toEqual(['flow', false, 'Nothing in How it works changed from version 2 to version 3.']);
+    expect(h.$('#plan-chapter-empty').previousElementSibling).toBe(h.$('#plan-doc-body'));
+    expect(document.activeElement).toBe(h.$('#plan-chapter-title'));
+    // Done: the marks go, and the chapter's empty line is back above its blocks.
+    h.$<HTMLButtonElement>('.plan-bp__cdone').click();
+    await h.settle();
+    expect([marked(), h.$('#plan-chapter-empty').nextElementSibling === h.$('#plan-doc-body')]).toEqual([[], true]);
+    // Finish while comparing puts What changed? away: it is not left pressed
+    // over the end card, and the end card keeps the focus.
+    h.$<HTMLButtonElement>('.plan-bp__comparebtn').click();
+    await h.settle();
+    h.$<HTMLButtonElement>('#plan-tab-build').click();
+    h.$<HTMLButtonElement>('#plan-chapter-next').click();
+    await h.settle();
+    expect([h.$('#plan-chapter-end').hidden, h.$('.plan-bp__comparebtn').getAttribute('aria-pressed'), h.root.querySelector('.plan-bp__compare'), marked()])
+      .toEqual([false, 'false', null, []]);
+    expect(document.activeElement).toBe(h.$('#plan-chapter-end'));
+    document.body.replaceChildren();
+
+    // A version written before the Blueprint had chapters is compared as
+    // one text: not paged, as that Blueprint is not.
+    const text = harness();
+    text.client.revisions.mockResolvedValue([
+      { planId: PLAN, revision: 3, createdAt: 't', format: 1 as never, shape: null, chars: 60 },
+      { planId: PLAN, revision: 2, createdAt: 't', format: 1 as never, shape: null, chars: 60 },
+    ]);
+    const latestText = (text.views.get(PLAN)!.blueprint as { readonly body: string }).body;
+    text.client.blueprint.mockImplementation(async (planId: string, revision: number) => ({ ...text.views.get(planId)!.blueprint!, revision, body: revision === 2 ? '# Pantry Pal\n\nOlder.' : latestText } as never));
+    await text.view.start();
+    text.$<HTMLButtonElement>('.plan-bp__comparebtn').click();
+    await text.settle();
+    expect([text.$('.plan-bp__compare').dataset['paged'], text.$('#plan-road').hidden, marked()]).toEqual(['false', true, []]);
+  });
+
   it('puts what waits in a list under the coral "Waiting on you · N" chip, which Escape, a press elsewhere or a row closes', async () => {
     const h = harness();
     agreedPlan(h);
@@ -3453,6 +3772,45 @@ describe('the Blueprint as six chapters in the room (owner ruling 2026-12-19, lo
     expect(pop.hidden).toBe(false);
     h.$<HTMLButtonElement>('#plan-wait-deck').click();
     expect(pop.hidden).toBe(true);
+  });
+
+  it('keeps the focus through a read on a Waiting on you row\'s button and the end card\'s, or near it when its row went', async () => {
+    const h = harness();
+    const board = card('board-layout', 1, {
+      card: {
+        kind: 'options', question: 'How should the pantry look?', context: 'Look.', tag: null,
+        options: [{ id: 'list', label: 'A list', consequence: 'One row each.' }, { id: 'grid', label: 'A grid', consequence: 'Cards.' }],
+        recommendedOption: 'list', recommendation: 'A list.', keep: null, board: { releases: [] },
+      },
+    });
+    agreedPlan(h, [board, card('sign-in', 2)]);
+    await h.view.start();
+    const read = async (questions?: readonly PlanViewQuestionJson[]): Promise<void> => {
+      if (questions !== undefined) h.views.set(PLAN, { ...h.views.get(PLAN)!, questions: [...questions] });
+      h.stream().onEvent({ type: 'plan' });
+      await h.settle();
+    };
+    h.$<HTMLButtonElement>('#plan-waiting-count').click();
+    const openBoard = (): HTMLButtonElement => h.$<HTMLButtonElement>('#plan-waiting .plan-q[data-key="board-layout"] .plan-q__part-link');
+    const was = openBoard();
+    was.focus();
+    await read();
+    expect([openBoard() === was, document.activeElement === openBoard()]).toEqual([false, true]);
+    // The board is answered in another tab: its row goes, and the focus
+    // stays in the list, on its first control.
+    openBoard().focus();
+    await read([{ ...board, status: 'answered', answer: { kind: 'option', optionId: 'list' }, answeredBy: 'owner', answeredAt: 't' }, card('sign-in', 2)]);
+    expect(document.activeElement).toBe(h.$('#plan-wait-deck'));
+    // The end card: its Answer the deck is drawn again with each read.
+    h.$<HTMLButtonElement>('#plan-tab-build').click();
+    h.$<HTMLButtonElement>('#plan-chapter-next').click();
+    const answer = (): HTMLButtonElement => h.$<HTMLButtonElement>('#plan-end-waiting button');
+    answer().focus();
+    await read();
+    expect([h.text('#plan-end-waiting'), document.activeElement === answer()]).toEqual(['1 question waits on you: Question sign-in?Answer the deck', true]);
+    // Nothing waits any more: its button goes, and the end card takes the focus.
+    await read([]);
+    expect(document.activeElement).toBe(h.$('#plan-chapter-end'));
   });
 
   it('says "Nothing waits on you" on a chip that opens nothing when nothing does', async () => {
@@ -3495,6 +3853,13 @@ describe('the Blueprint as six chapters in the room (owner ruling 2026-12-19, lo
     expect(onScreen(h)).toBe('requirements');
     expect(document.activeElement).toBe(h.$('.plan-bp__req[data-id="R2"]'));
     expect(h.$('.plan-bp__req[data-id="R2"]').classList.contains('plan-chapter__flash')).toBe(true);
+    // A read that draws Requirements again (a note from another tab) keeps
+    // the focus on R2 (review 2026-12-19, planui #2).
+    const view = h.views.get(PLAN)!;
+    h.views.set(PLAN, { ...view, notes: [{ id: 'N1', from: 'owner', finding: null, research: null, text: 'x', on: { part: 'section', key: 'what', quote: null, occurrence: null, revision: 3 }, status: 'draft', addedAt: 't', sent: null, closing: null, earlier: [] }] });
+    h.stream().onEvent({ type: 'plan' });
+    await h.settle();
+    expect([document.activeElement === h.$('.plan-bp__req[data-id="R2"]'), onScreen(h)]).toEqual([true, 'requirements']);
   });
 
   it('lets the chapters\' watch and a lit spot\'s timer go when another plan is shown: no timer is left behind', async () => {
@@ -3516,6 +3881,107 @@ describe('the Blueprint as six chapters in the room (owner ruling 2026-12-19, lo
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it('shows a phone Margo\'s log at its end when the switch brings her back or the log changes size, unless the owner had scrolled up', async () => {
+    // The log as a browser lays it out: no box while the switch shows the
+    // Blueprint, and a scroll position the browser keeps within the box.
+    const observers: { readonly callback: ResizeObserverCallback; readonly watched: Element[] }[] = [];
+    class FakeResizeObserver {
+      private readonly entry: { readonly callback: ResizeObserverCallback; readonly watched: Element[] };
+      constructor(callback: ResizeObserverCallback) {
+        this.entry = { callback, watched: [] };
+        observers.push(this.entry);
+      }
+      observe(target: Element): void { this.entry.watched.push(target); }
+      unobserve(): void {}
+      disconnect(): void { this.entry.watched.length = 0; }
+    }
+    vi.stubGlobal('ResizeObserver', FakeResizeObserver);
+    try {
+      const h = harness();
+      agreedPlan(h, []);
+      const panes = h.$('.plan-room__panes');
+      const log = h.$('.plan-talk__log');
+      let height = 400;
+      let box = 100;
+      let scrollTop = 0;
+      const shown = (): boolean => panes.dataset['view'] === 'talk';
+      Object.defineProperty(log, 'clientHeight', { configurable: true, get: () => (shown() ? box : 0) });
+      Object.defineProperty(log, 'scrollHeight', { configurable: true, get: () => (shown() ? height : 0) });
+      Object.defineProperty(log, 'scrollTop', {
+        configurable: true,
+        get: () => scrollTop,
+        set: (value: number) => { scrollTop = Math.max(0, Math.min(value, log.scrollHeight - log.clientHeight)); },
+      });
+      const fromEnd = (): number => height - scrollTop - box;
+      const resized = (): void => {
+        for (const observer of observers.filter((entry) => entry.watched.includes(log))) observer.callback([], observer as unknown as ResizeObserver);
+      };
+      await h.view.start();
+      expect(panes.dataset['view']).toBe('doc');
+      // The plan opened on the Blueprint: her log was never laid out.
+      h.$<HTMLButtonElement>('#plan-show-talk').click();
+      expect([fromEnd(), h.$('.plan-talk__jump-row').hidden]).toEqual([0, true]);
+      // Her reply lands while the Blueprint shows: back on Margo, it is in view.
+      h.$<HTMLButtonElement>('#plan-show-doc').click();
+      height = 700;
+      h.conversations.get(PLAN)!.push(msg(4, 'planner', 'New reply here.'));
+      h.stream().onEvent({ type: 'plan' });
+      await h.settle();
+      h.$<HTMLButtonElement>('#plan-show-talk').click();
+      expect([fromEnd(), h.$('.plan-talk__jump-row').hidden]).toEqual([0, true]);
+      // The keyboard comes up and the log's box shrinks: it stays at its end.
+      box = 60;
+      resized();
+      expect(fromEnd()).toBe(0);
+      // An owner who scrolled up keeps their place, and ↓ Latest shows.
+      box = 100;
+      scrollTop = 500;
+      log.dispatchEvent(new Event('scroll'));
+      scrollTop = 200;
+      log.dispatchEvent(new Event('scroll'));
+      h.$<HTMLButtonElement>('#plan-show-doc').click();
+      log.dispatchEvent(new Event('scroll'));
+      h.$<HTMLButtonElement>('#plan-show-talk').click();
+      resized();
+      expect([scrollTop, h.$('.plan-talk__jump-row').hidden]).toEqual([200, false]);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('counts on a phone\'s Margo switch her replies that land while the Blueprint shows, as Gru\'s button does, until Margo is shown', async () => {
+    const phone = vi.spyOn(window, 'matchMedia').mockImplementation((query: string) => ({
+      matches: query === '(max-width: 1099px)', media: query, onchange: null,
+      addEventListener: () => undefined, removeEventListener: () => undefined, addListener: () => undefined, removeListener: () => undefined, dispatchEvent: () => false,
+    }) as MediaQueryList);
+    const h = harness();
+    agreedPlan(h, []);
+    await h.view.start();
+    const talk = h.$<HTMLButtonElement>('#plan-show-talk');
+    const badge = (): [string | undefined, boolean, string] => [talk.dataset['unread'], talk.querySelector<HTMLElement>('.plan-switch__badge')!.hidden, talk.textContent ?? ''];
+    // What she said before the plan was shown is not new.
+    expect(badge()).toEqual(['0', true, PLANNER_NAME]);
+    const reply = async (id: number, author: PlanMessageJson['author'] = 'planner'): Promise<void> => {
+      h.conversations.get(PLAN)!.push(msg(id, author, `Reply ${id}.`));
+      h.stream().onEvent({ type: 'plan' });
+      await h.settle();
+    };
+    await reply(10);
+    await reply(11, 'notice');
+    await reply(12);
+    expect(badge()).toEqual(['2', false, `${PLANNER_NAME}2, 2 new replies`]);
+    talk.click();
+    expect(badge()).toEqual(['0', true, PLANNER_NAME]);
+    // Shown on Margo, a reply is read where it lands.
+    await reply(13);
+    expect(badge()[0]).toBe('0');
+    // Two panes side by side: every reply is in view.
+    h.$<HTMLButtonElement>('#plan-show-doc').click();
+    phone.mockImplementation((query: string) => ({ matches: false, media: query } as MediaQueryList));
+    await reply(14);
+    expect(badge()[0]).toBe('0');
   });
 
   it('shows a phone one pane at a time by its Margo | Blueprint switch: the Blueprint, or Margo while there is none', async () => {

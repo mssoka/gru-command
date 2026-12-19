@@ -29,7 +29,7 @@ import { PLANNER_NAME, describeAnswer } from '../lib/plan-deck.js';
 import { traySummary } from '../lib/plan-notes.js';
 import { findingsToSort, toSortWords } from '../lib/plan-challenge.js';
 import { assumptionResearchQuestion, cardResearchQuestion, selectionResearchQuestion } from '../lib/plan-research.js';
-import { el, holdButton } from './dom.js';
+import { el, holdButton, keepingFocus } from './dom.js';
 import { BLUEPRINT_SHOWN_EVENT, blueprintPaneTitle, blueprintSections, mountPlanBlueprint, type BlueprintActions, type BlueprintResearchTarget, type PlanBlueprintHost, type PlanBlueprintParts } from './plan-blueprint.js';
 import { ChallengePanel, type ChallengeActions } from './plan-challenge.js';
 import { ResearchPanel, type ResearchActions } from './plan-research.js';
@@ -43,7 +43,7 @@ import { isComposing, type PlanDeckHandle, type PlanDeckOptions } from './plan-d
 import { mountPlanBoard, type PlanBoardHandle } from './plan-board.js';
 import { PlanPictureShelf } from './plan-pictures.js';
 import { mountPlanStageStrip, planStageRows, type PlanStageStrip } from './plan-stage-strip.js';
-import { PlanChapters, chapterOfPart, openingChapter, type ChapterDot, type ChapterKey } from './plan-chapters.js';
+import { PlanChapters, chapterOfPart, chapterOfPlace, openingChapter, type ChapterDot, type ChapterKey } from './plan-chapters.js';
 import { confirmModal } from './modal.js';
 import { ChatTimeline } from './chat-timeline.js';
 import { coarsePointerQuery, wireComposerBehavior, type ComposerBehavior } from './chat-composer-behavior.js';
@@ -68,6 +68,10 @@ const CREATION_READ_MS = 1_000;
 
 /** Distance from the log's bottom that still counts as "near the bottom". */
 const STICK_THRESHOLD_PX = 40;
+
+/** Where the room shows one pane at a time, by its Margo | Blueprint
+ * switch (web/src/styles/plan-room.css). */
+const PHONE_QUERY = '(max-width: 1099px)';
 
 /**
  * What draws the Blueprint's two mounts (web/src/ui/plan-blueprint.ts). Left
@@ -246,6 +250,14 @@ function buildReadFailure(error: unknown): string | null {
   return failureWords(error);
 }
 
+/** The plan's open cards as the plan list counts them (`openQuestions`,
+ * src/ledger/plans.ts `selectPlanSummaries`): open and not a conflict,
+ * none on an archived plan. */
+export function openQuestionsOf(view: PlanViewJson): number {
+  if (view.plan.status === 'archived') return 0;
+  return view.questions.filter((question) => question.status === 'open' && question.card.kind !== 'conflict').length;
+}
+
 /** The cards still waiting, in deck order: the unparked ones as asked, then
  * the parked ones, the longest parked first. */
 export function waitingQuestions(questions: readonly PlanQuestionJson[]): readonly PlanQuestionJson[] {
@@ -271,6 +283,18 @@ export function allMergedOffer(build: BuildSummary | null): string | null {
  * merged, not stopped, not held. */
 const STILL_BUILDING: ReadonlySet<HeistState> = new Set(['waiting', 'queued', 'working', 'with-perkins', 'ready-to-merge', 'merging']);
 
+/** One thing the build waits on the owner for (`buildWaits`). */
+interface BuildWait {
+  readonly key: string;
+  readonly tone: 'ready' | 'stopped';
+  /** As Waiting on you says it. */
+  readonly words: string;
+  /** As the end card names it: "Approve the build plan.", "Merge Shared list.". */
+  readonly named: string;
+  /** The control that goes there, made with a button's or a link's class. */
+  readonly way: (buttonClass: string, linkClass: string) => HTMLElement;
+}
+
 /** What archiving a plan does to it now, from what its page holds. */
 export interface ArchiveEffects {
   /** Cards still waiting on the owner: they stay unanswered. */
@@ -285,11 +309,13 @@ export interface ArchiveEffects {
 }
 
 /** What archiving `view`'s plan does now: its waiting cards, and the heists
- * of `build` (GC's build view of it, or null without one). */
+ * of `build` (GC's build view of it, or null without one). A build view kept
+ * from before a read of it failed (`buildError`) counts no heist: they may
+ * have moved since, so the confirm says only that GC can't tell. */
 export function archiveEffects(view: PlanViewJson, build: PlanBuildJson | null, buildError: string | null): ArchiveEffects {
   if (build !== null && build.planId !== view.plan.id) throw new Error(`archiveEffects: the build view is plan "${build.planId}"'s, not "${view.plan.id}"'s`);
   const status = build?.status ?? null;
-  const heists = status?.summary.unreadable === true ? [] : status?.heists ?? [];
+  const heists = status?.summary.unreadable === true || buildError !== null ? [] : status?.heists ?? [];
   return {
     cardsWaiting: waitingQuestions(view.questions).length,
     building: heists.filter((heist) => heist.conflictHeld !== true && STILL_BUILDING.has(heist.state)).length,
@@ -357,6 +383,19 @@ export class PlanRoomView {
   /** Enter/newline, touch enterkeyhint and auto-grow, shared with Gru's chat. */
   private readonly composer: ComposerBehavior;
   private stickToBottom = true;
+  /** The deck up was opened from the end card's Answer the deck. */
+  private deckFromEnd = false;
+  /** A read of the plan list out for the picker; null with none. */
+  private listing: Promise<void> | null = null;
+  /** Watches the log's box; null where the browser has no ResizeObserver. */
+  private readonly logResize: ResizeObserver | null;
+  /** Her replies that landed while a phone showed the Blueprint, counted on
+   * the Margo switch as Gru's button counts his. */
+  private unread = 0;
+  private readonly talkBadge: HTMLElement;
+  private readonly talkUnreadWords: HTMLElement;
+  /** The shown plan's conversation is on screen: a reply after this is new. */
+  private logDrawn = false;
   private lastLogScrollTop = 0;
   private readonly logEmpty: HTMLElement;
   /** Her live words: outside the log, so they are not read out word by
@@ -562,6 +601,10 @@ export class PlanRoomView {
     this.pickerSelect = el('select', 'pp-input plan-picker__select');
     this.pickerSelect.id = 'plan-picker';
     this.pickerSelect.setAttribute('aria-label', 'Plan');
+    // Opened (a press, or the focus from the keyboard): the list is read
+    // again for the other plans' news, one read at a time.
+    this.pickerSelect.addEventListener('pointerdown', () => void this.readPlans());
+    this.pickerSelect.addEventListener('focus', () => void this.readPlans());
     this.pickerSelect.addEventListener('change', () => {
       const id = this.pickerSelect.value;
       if (id !== '' && id !== this.planId) {
@@ -653,6 +696,11 @@ export class PlanRoomView {
     this.jumpRow.append(this.jumpButton);
     this.logWrap.append(this.scroller, this.jumpRow);
     this.scroller.addEventListener('scroll', () => this.onLogScroll(), { passive: true });
+    // Its box changes size when a phone's switch shows it again, the keyboard
+    // comes up or the window is resized: the end stays in view for a reader
+    // who was there.
+    this.logResize = typeof ResizeObserver === 'function' ? new ResizeObserver(() => this.onLogResize()) : null;
+    this.logResize?.observe(this.scroller);
     this.retryRow = el('div', 'plan-talk__retry');
     this.retryRow.id = 'plan-retry';
     this.retryRow.hidden = true;
@@ -862,7 +910,12 @@ export class PlanRoomView {
       body: this.docBody,
       version: () => this.view?.blueprint?.revision ?? null,
       endRows: (into) => this.fillEnd(into),
-      onChange: () => this.openWaiting(false),
+      onChange: (_key, ending) => {
+        this.openWaiting(false);
+        // The end card is about the plan as it stands: What changed? is
+        // put away, not left pressed over it.
+        if (ending) this.drawAlone(() => this.blueprint.endComparing());
+      },
     });
     // A phase-1 Blueprint is one text: what was decided is listed under it,
     // as a document lists it in its Decisions chapter.
@@ -899,6 +952,10 @@ export class PlanRoomView {
     this.viewSwitch.setAttribute('role', 'group');
     this.viewSwitch.setAttribute('aria-label', 'Show');
     this.viewSwitch.hidden = true;
+    this.talkBadge = el('span', 'plan-switch__badge');
+    this.talkBadge.setAttribute('aria-hidden', 'true');
+    this.talkBadge.hidden = true;
+    this.talkUnreadWords = el('span', 'plan-switch__sr');
     for (const [view, words] of [['talk', PLANNER_NAME], ['doc', 'Blueprint']] as const) {
       const button = el('button', 'plan-switch__btn', words);
       button.type = 'button';
@@ -906,8 +963,16 @@ export class PlanRoomView {
       button.dataset['view'] = view;
       button.setAttribute('aria-pressed', String(view === 'doc'));
       button.addEventListener('click', () => this.showPane(view));
+      if (view === 'talk') {
+        button.dataset['unread'] = '0';
+        button.append(this.talkBadge, this.talkUnreadWords);
+      }
       this.viewSwitch.append(button);
     }
+    // Two panes side by side: every reply is in view.
+    window.matchMedia(PHONE_QUERY).addEventListener('change', (event) => {
+      if (!event.matches) this.setUnread(0);
+    }, { signal: this.outside.signal });
 
     // ── The deck's layer: over the page, the deck inside. While it is up
     // the page behind takes no focus, and Escape puts the deck away.
@@ -981,6 +1046,7 @@ export class PlanRoomView {
     this.challenge.update(null);
     this.research.update(null);
     this.chapters.dispose();
+    this.logResize?.disconnect();
     this.outside.abort();
   }
 
@@ -1034,6 +1100,8 @@ export class PlanRoomView {
     this.readCursor = 0;
     this.messageNodes.clear();
     this.timeline.reset();
+    this.logDrawn = false;
+    this.setUnread(0);
     this.stickToBottom = true;
     this.lastLogScrollTop = 0;
     this.scroller.scrollTop = 0;
@@ -1128,6 +1196,27 @@ export class PlanRoomView {
     }
   }
 
+  /** Read the plan list again, for the picker: when it opens, and after a
+   * plan is started or archived. A read already out is the one. A failed
+   * read says so; the picker keeps what it had, and its next opening reads
+   * again. */
+  private readPlans(): Promise<void> {
+    this.listing ??= (async () => {
+      try {
+        const plans = await this.client.list();
+        if (this.stopped) return;
+        this.plans = plans;
+        this.renderPicker();
+      } catch (error) {
+        if (this.stopped || this.refused(error)) return;
+        this.say(`The plan list could not be read again. ${failureWords(error)} It is read again when you open it.`);
+      } finally {
+        this.listing = null;
+      }
+    })();
+    return this.listing;
+  }
+
   /** "Not here": pick another plan if there is one, else start one. */
   private notHere(what: string): string {
     const others = this.plans.some((plan) => plan.id !== this.planId);
@@ -1174,10 +1263,11 @@ export class PlanRoomView {
     try {
       // Let go at once when overtaken, though a request has not settled:
       // its late answer is never painted and never merges a message.
-      const [view, conversation, plans, build] = await untilAborted(Promise.all([
+      // The plan list is not read here: only the picker shows it, and it is
+      // read when the picker opens and after a plan is started or archived.
+      const [view, conversation, build] = await untilAborted(Promise.all([
         this.client.view(planId, signal),
         this.client.messages(planId, after, signal),
-        this.client.list(signal),
         // A read of the build view that fails leaves it as it was and says
         // why: the plan itself still reads.
         this.client.build(planId, signal).catch((error: unknown): PlanBuildJson | null => {
@@ -1188,12 +1278,11 @@ export class PlanRoomView {
       if (generation !== this.generation) return;
       // A read of this plan that began after this one painted it already (a
       // first read tried again): it is the newer, so this one is dropped
-      // whole, as an older first read is. What she owes, her turn and the
-      // plan list it brought are older than what is on screen.
+      // whole, as an older first read is. What she owes and her turn it
+      // brought are older than what is on screen.
       if (read <= this.paintedRead) return;
       this.paintedRead = read;
       this.view = view;
-      this.plans = plans;
       if (build !== null) this.build = build;
       this.buildError = buildFailed;
       this.readFailures = 0;
@@ -1479,7 +1568,8 @@ export class PlanRoomView {
 
   private async send(): Promise<void> {
     const planId = this.planId;
-    const text = this.composeInput.value.trim();
+    const typed = this.composeInput.value;
+    const text = typed.trim();
     const pending = this.pendingMedia;
     if (planId === null || (text === '' && pending === null) || this.sending || this.view?.plan.status !== 'planning') return;
     this.sending = true;
@@ -1492,7 +1582,11 @@ export class PlanRoomView {
         ? await this.client.say(planId, text)
         : await this.sendWithMedia(planId, text, pending);
       if (planId !== this.planId) return;
-      this.composeInput.value = '';
+      // The box is emptied only of what was sent: words typed after it stay,
+      // and a box the owner changed meanwhile is left as they made it.
+      const now = this.composeInput.value;
+      if (now === typed) this.composeInput.value = '';
+      else if (now.startsWith(typed)) this.composeInput.value = now.slice(typed.length).trimStart();
       this.composer.autosize();
       if (pending !== null && this.pendingMedia === pending) this.clearPendingMedia();
       this.addMessages([sent.message]);
@@ -1621,6 +1715,7 @@ export class PlanRoomView {
       this.plans = [{ ...plan, openQuestions: 0, oldestWaitingAt: null, shape: null }, ...this.plans.filter((known) => known.id !== plan.id)];
       this.router.go(plan.id, false);
       await this.show(plan.id);
+      void this.readPlans();
       this.composeInput.focus();
     } catch (error) {
       if (this.refused(error)) return;
@@ -1876,13 +1971,18 @@ export class PlanRoomView {
     if (this.deckPlanId !== null) this.closedDecks.set(this.deckPlanId, deck);
     this.deckPlanId = null;
     const hadFocus = this.deckLayer.contains(document.activeElement);
+    const fromEnd = this.deckFromEnd;
+    this.deckFromEnd = false;
     deck.destroy();
     this.deckLayer.replaceChildren();
     this.deckLayer.hidden = true;
     document.body.classList.remove('plan-deck-open');
     this.behindDeck(false);
-    // Back where the owner opened it, or on what waits when nothing does.
-    if (hadFocus) this.waitingFocus().focus({ preventScroll: true });
+    // Back where the owner opened it: the end card's Answer the deck (the
+    // card itself once nothing waits), else Answer the deck by the chip, or
+    // the chip when nothing waits.
+    if (hadFocus && fromEnd && this.chapters.atEnd) this.chapters.focusEnd('end:deck');
+    else if (hadFocus) this.waitingFocus().focus({ preventScroll: true });
   }
 
   // ------------------------------------------------------------------
@@ -1924,7 +2024,13 @@ export class PlanRoomView {
   }
 
   private renderPicker(): void {
-    const options = this.plans.map((plan) => {
+    // The plan shown is named as its own reads have it, its count from its
+    // cards: the list is read only when the picker opens.
+    const shownView = this.view !== null && this.view.plan.id === this.planId ? this.view : null;
+    const options = this.plans.map((listed) => {
+      const plan = shownView !== null && listed.id === shownView.plan.id
+        ? { ...listed, name: shownView.plan.name, status: shownView.plan.status, openQuestions: openQuestionsOf(shownView) }
+        : listed;
       const waiting = plan.openQuestions > 0 ? ` · ${plan.openQuestions} for you` : '';
       const archived = plan.status === 'archived' ? ' · archived' : '';
       const option = el('option', '', `${plan.name}${waiting}${archived}`);
@@ -1946,7 +2052,9 @@ export class PlanRoomView {
       pick.disabled = true;
       options.unshift(pick);
     }
-    this.pickerSelect.replaceChildren(...options);
+    // Drawn again only when it changed: a list open on screen is left alone.
+    const said = (list: readonly HTMLOptionElement[]): string => JSON.stringify(list.map((option) => [option.value, option.textContent, option.disabled]));
+    if (said(options) !== said([...this.pickerSelect.options])) this.pickerSelect.replaceChildren(...options);
     this.pickerSelect.hidden = options.length === 0;
     this.pickerSelect.value = shown && this.planId !== null ? this.planId : '';
   }
@@ -1974,9 +2082,11 @@ export class PlanRoomView {
 
   private renderMessages(): void {
     const questions = new Map((this.view?.questions ?? []).map((question) => [question.key, question]));
+    let replies = 0;
     const nodes = this.messages.map((message) => {
       let entry = this.messageNodes.get(message.id);
       if (entry === undefined) {
+        if (message.author === 'planner') replies += 1;
         const bubble = this.messageNode(message, questions.get(message.questionKey ?? ''));
         entry = el('div', 'plan-talk__entry');
         entry.append(bubble);
@@ -2007,6 +2117,19 @@ export class PlanRoomView {
     }
     if (this.stickToBottom) this.scrollToEnd();
     else this.showJump();
+    // A reply that lands while a phone shows the Blueprint is counted on the
+    // Margo switch; what she said before the plan was shown is not new.
+    if (replies > 0 && this.logDrawn && this.panes.dataset['view'] === 'doc' && window.matchMedia(PHONE_QUERY).matches) this.setUnread(this.unread + replies);
+    if (this.view !== null) this.logDrawn = true;
+  }
+
+  private setUnread(count: number): void {
+    this.unread = count;
+    const talk = this.talkBadge.parentElement;
+    if (talk !== null) talk.dataset['unread'] = String(count);
+    this.talkBadge.hidden = count === 0;
+    this.talkBadge.textContent = count === 0 ? '' : String(count);
+    this.talkUnreadWords.textContent = count === 0 ? '' : `, ${count === 1 ? 'a new reply' : `${count} new replies`}`;
   }
 
   private messageNode(message: PlanMessageJson, question: PlanQuestionJson | undefined): HTMLElement {
@@ -2167,10 +2290,11 @@ export class PlanRoomView {
     // A focused control in the Blueprint stays in sight when this read moves it:
     // a new version can insert its build plan above the flow, pushing the
     // focused step or Expand off screen. Only one in sight before the read is
-    // brought back; a reader who already scrolled away is not yanked.
+    // brought back; a reader who already scrolled away is not yanked. In
+    // sight is inside the chapter card, which scrolls inside the window.
     const focused = document.activeElement instanceof HTMLElement && this.docBody.contains(document.activeElement) ? document.activeElement : null;
     const focusRect = focused?.getBoundingClientRect() ?? null;
-    const focusWasInView = focusRect !== null && focusRect.bottom > 0 && focusRect.top < window.innerHeight;
+    const focusWasInView = focusRect !== null && this.inSight(focusRect);
     this.docTitle.textContent = blueprintPaneTitle(blueprint?.revision ?? null, this.shownRevision);
     if (view === null) {
       this.blueprint.showEmpty();
@@ -2197,8 +2321,22 @@ export class PlanRoomView {
     }
     if (focusWasInView && focused !== null && focused.isConnected && document.activeElement === focused) {
       const rect = focused.getBoundingClientRect();
-      if (rect.top < 0 || rect.bottom > window.innerHeight) focused.scrollIntoView?.({ block: 'nearest' });
+      const sight = this.sight();
+      if (rect.top < sight.top || rect.bottom > sight.bottom) focused.scrollIntoView?.({ block: 'nearest' });
     }
+  }
+
+  /** What of the Blueprint is in sight: the chapter card's box, which
+   * scrolls, within the window; the window while the card has no box. */
+  private sight(): { readonly top: number; readonly bottom: number } {
+    const panel = this.chapters.panel.getBoundingClientRect();
+    if (panel.height === 0) return { top: 0, bottom: window.innerHeight };
+    return { top: Math.max(0, panel.top), bottom: Math.min(window.innerHeight, panel.bottom) };
+  }
+
+  private inSight(rect: DOMRect): boolean {
+    const sight = this.sight();
+    return rect.bottom > sight.top && rect.top < sight.bottom;
   }
 
   /** While GC creates the plan's repository (this page's press, or one made
@@ -2371,19 +2509,30 @@ export class PlanRoomView {
     this.notesRow.replaceChildren(el('b', 'plan-wait__row-count', traySummary(toSend)), el('span', 'plan-wait__row-where', 'In Your notes, under each chapter'));
     this.challengeRow.hidden = toSort === 0;
     this.challengeRow.replaceChildren(el('b', 'plan-wait__row-count', toSortWords(toSort)), el('span', 'plan-wait__row-where', 'One at a time, over the Blueprint'));
-    this.waitList.replaceChildren(
+    // A read draws the rows again: a control of theirs that had the focus
+    // passes it to its twin, or, when its row went, to the list's first
+    // control (the chip, once nothing is listed).
+    keepingFocus(this.waitList, () => this.waitList.replaceChildren(
       ...(waiting.length + buildRows.length === 0
         ? [...conflictQueue, ...(toSend === 0 && toSort === 0 && conflictQueue.length === 0 ? [el('p', 'plan-wait__empty', 'Nothing is waiting on you.')] : [])]
         : [...buildRows, ...waiting.map((question) => this.waitingRow(question, planning)), ...conflictQueue]),
-    );
+    ), () => this.waitingFallback());
     this.deckButton.hidden = waiting.length === 0 || !planning;
     this.popDeck.hidden = this.deckButton.hidden;
     this.deck?.update(view.questions, this.blueprint.drawsFlow(view.blueprint));
     const decided = view.questions.filter((question) => question.status === 'answered').sort((a, b) => a.seq - b.seq);
     this.decidedHead.hidden = decided.length === 0;
-    this.decidedList.replaceChildren(...decided.map((question) => this.decidedRow(question)));
+    keepingFocus(this.decidedList, () => this.decidedList.replaceChildren(...decided.map((question) => this.decidedRow(question))), () => null);
     this.chapters.setDots(this.chapterDots(view));
     this.chapters.refreshEnd();
+  }
+
+  /** Where the focus goes when a read took out the Waiting on you row
+   * that had it: the list's first control while it is up, else the chip. */
+  private waitingFallback(): HTMLElement {
+    const first = this.waitPop.hidden ? null : [...this.waitPop.querySelectorAll<HTMLElement>('button, a[href]')]
+      .find((node) => node.closest('[hidden]') === null && !(node as HTMLButtonElement).disabled);
+    return first ?? this.waitCount;
   }
 
   /** Open or close the list of what waits on the owner, under its chip. */
@@ -2412,9 +2561,19 @@ export class PlanRoomView {
       const key = part === undefined ? null : chapterOfPart(part);
       if (key !== null) dots.set(key, 'wait');
     }
+    // A Challenge's findings still to sort wait on the owner where they
+    // stand (owner ruling 2026-12-19, look C: "Challenge findings to sort").
+    for (const finding of findingsToSort(view.helpers)) {
+      const key = chapterOfPlace(finding.on.part, finding.on.key);
+      if (key !== null) dots.set(key, 'wait');
+    }
     const doc = view.blueprint?.format === 2 ? view.blueprint.document : null;
     const steps = doc?.flow?.steps ?? [];
     if (steps.some((step) => (step.unsure !== null && open.has(step.unsure)) || step.decidedBy.some((key) => open.has(key)))) dots.set('flow', 'wait');
+    // A card on no step of How it works waits in Decisions, where its
+    // answer will stand (review 2026-12-19, accept A4).
+    const onFlow = new Set(steps.flatMap((step) => [...(step.unsure === null ? [] : [step.unsure]), ...step.decidedBy]));
+    if (waiting.some((question) => question.card.kind !== 'conflict' && !onFlow.has(question.key))) dots.set('decisions', 'wait');
     const standing = this.buildStanding(view);
     if (standing !== null && !dots.has('build')) {
       const heists = standing.build.status?.heists ?? [];
@@ -2450,6 +2609,12 @@ export class PlanRoomView {
     this.panes.dataset['view'] = pane;
     for (const button of this.viewSwitch.querySelectorAll<HTMLElement>('[data-view]')) {
       button.setAttribute('aria-pressed', String(button.dataset['view'] === pane));
+    }
+    // Her log, laid out again: at its end for a reader who was there, and
+    // her replies are in view.
+    if (pane === 'talk') {
+      this.onLogResize();
+      this.setUnread(0);
     }
   }
 
@@ -2501,6 +2666,8 @@ export class PlanRoomView {
     const planning = view.plan.status === 'planning';
     const waiting = waitingQuestions(view.questions);
     const count = Number(this.waitCount.dataset['count'] ?? '0');
+    const standingNow = planning ? this.buildStanding(view) : null;
+    const builds = standingNow === null ? [] : this.buildWaits(standingNow);
     const wait = el('div', 'plan-chapter__end-row');
     wait.id = 'plan-end-waiting';
     if (!planning) {
@@ -2512,13 +2679,32 @@ export class PlanRoomView {
       if (waiting.length === 1) wait.append(' ', waiting[0]!.card.question);
       const answer = el('button', 'pp-btn plan-sm plan-chapter__end-act', 'Answer the deck');
       answer.type = 'button';
-      answer.addEventListener('click', () => this.openDeck());
+      answer.dataset['focus'] = 'end:deck';
+      answer.addEventListener('click', () => {
+        this.openDeck();
+        // Put away, the deck gives the focus back here.
+        this.deckFromEnd = this.deck !== null;
+      });
       wait.append(el('span', 'plan-chapter__spacer'), answer);
+    } else if (count > 0 && builds.length === count) {
+      // All that waits is the build's: each is named, with its way there.
+      wait.dataset['tone'] = 'wait';
+      const way = (item: BuildWait): HTMLElement => item.way('pp-btn plan-sm plan-chapter__end-act', 'pp-btn pp-btn--secondary plan-sm plan-chapter__end-act');
+      if (builds.length === 1) wait.append(el('b', '', builds[0]!.named), el('span', 'plan-chapter__spacer'), way(builds[0]!));
+      else {
+        wait.append(el('b', '', `${builds.length} things wait on you:`));
+        for (const item of builds) {
+          const line = el('div', 'plan-chapter__end-item');
+          line.append(el('span', '', item.named), el('span', 'plan-chapter__spacer'), way(item));
+          wait.append(line);
+        }
+      }
     } else if (count > 0) {
       wait.dataset['tone'] = 'wait';
       wait.append(el('b', '', count === 1 ? '1 thing waits on you.' : `${count} things wait on you.`));
       const see = el('button', 'pp-btn plan-sm plan-chapter__end-act', 'See what waits');
       see.type = 'button';
+      see.dataset['focus'] = 'end:waits';
       see.addEventListener('click', () => {
         this.openWaiting(true);
         this.waitPop.querySelector<HTMLElement>('button, a[href]')?.focus({ preventScroll: true });
@@ -2547,9 +2733,14 @@ export class PlanRoomView {
       .map((heist) => doc.build!.heists.find((candidate) => candidate.key === heist.key)?.title ?? heist.key);
     if (summary?.approvable === true && planning) build.append(' It is ready for you to approve.');
     else if (building.length === 1) build.append(` A minion is building ${building[0]}.`);
+    else if (planning && standing !== null && view.plan.repo === null && standing.build.repo === null && (standing.build.newRepository ?? null) === null && summary?.started !== true) {
+      // Why it can't be approved yet, as Approve says it.
+      build.append(` ${view.plan.name} has no repository yet, so its build can't start.`);
+    }
     else if (building.length > 1) build.append(` Minions are building ${building.slice(0, -1).join(', ')} and ${building.at(-1)}.`);
     const see = el('button', 'pp-btn pp-btn--secondary plan-sm plan-chapter__end-act', 'See the build plan');
     see.type = 'button';
+    see.dataset['focus'] = 'end:build';
     see.addEventListener('click', () => this.chapters.show('build', { focus: 'heading', slide: 'back' }));
     build.append(el('span', 'plan-chapter__spacer'), see);
     into.append(build);
@@ -2561,6 +2752,7 @@ export class PlanRoomView {
     offer.dataset['tone'] = 'calm';
     const archive = el('button', 'pp-btn pp-btn--secondary plan-sm plan-chapter__end-act', 'Archive plan');
     archive.type = 'button';
+    archive.dataset['focus'] = 'end:archive';
     archive.disabled = this.archiving;
     archive.addEventListener('click', () => void this.confirmArchive());
     this.endArchive = archive;
@@ -2589,6 +2781,9 @@ export class PlanRoomView {
     const view = this.view;
     if (view === null || view.plan.status !== 'planning' || this.archiving) return;
     const planId = view.plan.id;
+    // The end card's offer, or the header's button: a refusal puts the
+    // focus back on the one it came from.
+    const fromEnd = this.endArchive !== null && document.activeElement === this.endArchive;
     const words = archiveWords(view.plan.name, archiveEffects(view, this.build?.planId === planId ? this.build : null, this.buildError));
     const accepted = await confirmModal({
       glyph: '🗄️', title: words.title, body: words.body, points: words.points, confirmLabel: 'Archive it', cancelLabel: 'Keep it open',
@@ -2609,12 +2804,22 @@ export class PlanRoomView {
       this.archiving = false;
       this.renderArchive();
     }
-    if (!archived || planId !== this.planId) return;
+    if (planId !== this.planId) return;
+    if (!archived) {
+      // The browser dropped the focus to the page while Archive was
+      // disabled: it goes back to Archive, to try again or move on from.
+      if (document.activeElement === null || document.activeElement === document.body) {
+        const again = fromEnd && this.endArchive?.isConnected === true ? this.endArchive : this.archiveButton;
+        again.focus({ preventScroll: true });
+      }
+      return;
+    }
     // The button goes with the plan's open state: the focus moves to the
     // Blueprint pane it stood in, not to the page's start.
     const hadFocus = document.activeElement === this.archiveButton || document.activeElement === this.endArchive || document.activeElement === document.body;
     this.renderAll();
     if (hadFocus) this.docPane.focus({ preventScroll: true });
+    void this.readPlans();
     await this.refresh();
   }
 
@@ -2633,46 +2838,72 @@ export class PlanRoomView {
    * approve, each pull request ready for the owner's merge, each heist
    * that stopped or is held; each row leads to it. */
   private buildRows(view: PlanViewJson, standing: NonNullable<ReturnType<PlanRoomView['buildStanding']>>): readonly HTMLElement[] {
+    return this.buildWaits(standing).map((wait) => {
+      const item = el('div', `plan-q plan-q--${wait.tone} plan-q--build`);
+      item.dataset['build'] = wait.key;
+      item.append(el('b', 'plan-q__question', wait.words), wait.way('plan-flow__btn plan-flow__btn--2 plan-flow__btn--sm plan-q__go', 'plan-q__go'));
+      return item;
+    });
+  }
+
+  /** What the build waits on the owner for: Approve, each pull request
+   * ready to merge, each heist that stopped or is held. `words` say it in
+   * Waiting on you, `named` on the end card, and `way` makes the control
+   * that goes there (a button's class, a link's class). */
+  private buildWaits(standing: NonNullable<ReturnType<PlanRoomView['buildStanding']>>): readonly BuildWait[] {
     const { build, doc } = standing;
     const title = (key: string): string => doc.build.heists.find((heist) => heist.key === key)?.title ?? build.dropped.find((heist) => heist.key === key)?.title ?? key;
     const inPlan = (key: string): boolean => doc.build.heists.some((heist) => heist.key === key);
-    const rows: HTMLElement[] = [];
-    const row = (key: string, words: string, way: HTMLElement, tone: 'ready' | 'stopped'): HTMLElement => {
-      const item = el('div', `plan-q plan-q--${tone} plan-q--build`);
-      item.dataset['build'] = key;
-      item.append(el('b', 'plan-q__question', words), way);
-      return item;
+    const waits: BuildWait[] = [];
+    const button = (words: string, focus: string, go: () => void, label: string | null = null) => (className: string): HTMLElement => {
+      const control = el('button', className, words);
+      control.type = 'button';
+      if (label !== null) control.setAttribute('aria-label', label);
+      control.dataset['focus'] = focus;
+      control.addEventListener('click', go);
+      return control;
     };
     if (standing.summary?.approvable === true) {
-      const go = el('button', 'plan-flow__btn plan-flow__btn--2 plan-flow__btn--sm plan-q__go', 'Go to Approve');
-      go.type = 'button';
-      go.addEventListener('click', () => this.blueprint.showApprove());
-      rows.push(row('approve', `The build plan of version ${build.revision} is ready for you to approve.`, go, 'ready'));
+      waits.push({
+        key: 'approve', tone: 'ready', words: `The build plan of version ${build.revision} is ready for you to approve.`, named: 'Approve the build plan.',
+        way: button('Go to Approve', 'approve', () => this.blueprint.showApprove()),
+      });
     }
     for (const heist of build.status?.heists ?? []) {
       if (heist.state === 'ready-to-merge' && heist.prUrl !== null) {
-        const pr = el('a', 'plan-q__go', 'Its pull request ↗');
-        pr.href = heist.prUrl;
-        pr.target = '_blank';
-        pr.rel = 'noopener noreferrer';
-        pr.setAttribute('aria-label', `The pull request for ${title(heist.key)}`);
-        rows.push(row(heist.key, `Merge ${title(heist.key)}.`, pr, 'ready'));
+        const url = heist.prUrl;
+        const words = `Merge ${title(heist.key)}.`;
+        waits.push({
+          key: heist.key, tone: 'ready', words, named: words,
+          way: (_button, linkClass) => {
+            const pr = el('a', linkClass, 'Its pull request ↗');
+            pr.href = url;
+            pr.target = '_blank';
+            pr.rel = 'noopener noreferrer';
+            pr.setAttribute('aria-label', `The pull request for ${title(heist.key)}`);
+            pr.dataset['focus'] = `pr:${heist.key}`;
+            return pr;
+          },
+        });
       } else if (heist.state === 'failed' || heist.state === 'held') {
         const words = heist.state === 'failed' ? `${title(heist.key)} stopped.` : `${title(heist.key)} is held.`;
         if (inPlan(heist.key)) {
-          const look = el('button', 'plan-flow__btn plan-flow__btn--2 plan-flow__btn--sm plan-q__go', 'Look at it');
-          look.type = 'button';
-          look.setAttribute('aria-label', `Look at ${title(heist.key)}`);
-          look.addEventListener('click', () => this.blueprint.showHeist(heist.key));
-          rows.push(row(heist.key, words, look, 'stopped'));
+          waits.push({ key: heist.key, tone: 'stopped', words, named: words, way: button('Look at it', `look:${heist.key}`, () => this.blueprint.showHeist(heist.key), `Look at ${title(heist.key)}`) });
         } else if (heist.jobId !== null) {
-          const job = el('a', 'plan-q__go', 'See it on BUILD');
-          job.href = jobHref(heist.jobId);
-          rows.push(row(heist.key, words, job, 'stopped'));
+          const jobId = heist.jobId;
+          waits.push({
+            key: heist.key, tone: 'stopped', words, named: words,
+            way: (_button, linkClass) => {
+              const job = el('a', linkClass, 'See it on BUILD');
+              job.href = jobHref(jobId);
+              job.dataset['focus'] = `job:${heist.key}`;
+              return job;
+            },
+          });
         }
       }
     }
-    return rows;
+    return waits;
   }
 
   private waitingRow(question: PlanQuestionJson, answerable: boolean): HTMLElement {
@@ -2701,6 +2932,7 @@ export class PlanRoomView {
     if (card.kind === 'options' && card.board !== undefined) {
       const openBoard = el('button', 'plan-q__part-link', 'Open board');
       openBoard.type = 'button';
+      openBoard.dataset['focus'] = `board:${question.key}`;
       openBoard.addEventListener('click', () => this.openDeck(question.key));
       row.append(openBoard);
     }
@@ -2711,6 +2943,7 @@ export class PlanRoomView {
         for (const link of links) {
           const go = el('button', 'plan-q__part-link', link.label);
           go.type = 'button';
+          go.dataset['focus'] = `part:${question.key}:${link.label}`;
           go.addEventListener('click', () => link.open());
           where.append(go);
         }
@@ -2730,6 +2963,7 @@ export class PlanRoomView {
     if (question.card.kind === 'options' && question.card.board !== undefined) {
       const openBoard = el('button', 'plan-q__part-link', 'Open board');
       openBoard.type = 'button';
+      openBoard.dataset['focus'] = `decided:${question.key}`;
       openBoard.addEventListener('click', () => this.openDeck(question.key));
       row.append(openBoard);
     }
@@ -2737,6 +2971,9 @@ export class PlanRoomView {
   }
 
   private onLogScroll(): void {
+    // A log a phone's switch put away has no box: that says nothing of where
+    // the owner was reading.
+    if (this.scroller.clientHeight === 0) return;
     const top = this.scroller.scrollTop;
     const distance = this.scroller.scrollHeight - top - this.scroller.clientHeight;
     if (distance <= STICK_THRESHOLD_PX) this.setStuck(true);
@@ -2747,6 +2984,16 @@ export class PlanRoomView {
   private setStuck(stuck: boolean): void {
     this.stickToBottom = stuck;
     this.jumpRow.hidden = stuck || this.scroller.scrollHeight <= this.scroller.clientHeight;
+  }
+
+  /** The log's box changed size, or a phone's switch showed it again: a
+   * reader at the end stays there (a log laid out while it had no box was
+   * never scrolled to it); one who scrolled up keeps their place, with
+   * ↓ Latest when there is more below. */
+  private onLogResize(): void {
+    if (this.scroller.clientHeight === 0) return;
+    if (this.stickToBottom) this.scrollToEnd();
+    else this.showJump();
   }
 
   private showJump(): void {

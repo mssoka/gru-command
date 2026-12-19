@@ -288,6 +288,30 @@ test('the frame that scrolls does not scroll at 1440, and the hint shows only wh
   await expect(layer.locator('.plan-waves__more')).toBeVisible();
 });
 
+test('the Build plan chapter scrolls no way sideways at 1280, 1440 and 200%; approving every heist puts GC\'s words whole in sight with the focus (review 2026-12-19)', async ({ page }) => {
+  await control(page, '/__plan-build-repo?name=pantry-pal');
+  await agreedPlan(page);
+  const panel = page.locator('#plan-chapter-panel');
+  const sideways = (): Promise<number> => panel.evaluate((node) => node.scrollWidth - node.clientWidth);
+  // 200% zoom is 720 by 450 CSS pixels.
+  for (const [width, height] of [[1280, 800], [720, 450], [1440, 900]] as const) {
+    await page.setViewportSize({ width, height });
+    await buildChapter(page);
+    await expect.poll(sideways, `${width}x${height}`).toBe(0);
+  }
+  // Every heist approved: Approve goes, and GC's words stand over the
+  // waves, their first line not under the chapter's top.
+  await page.locator('#plan-build .plan-waves__go').click();
+  const told = page.locator('#plan-build .plan-waves__approved');
+  await expect(told).toHaveText(APPROVED_ALL);
+  await expect(page.locator('#plan-build .plan-waves__go')).toHaveCount(0);
+  await expect(told).toBeFocused();
+  await expect.poll(async () => {
+    const [box, frame] = await Promise.all([told.boundingBox(), panel.boundingBox()]);
+    return box!.y >= frame!.y - 0.5 && box!.y + box!.height <= frame!.y + frame!.height + 0.5;
+  }).toBe(true);
+});
+
 test('in the large view, what is under the pointer stays when the Approve box comes back', async ({ page }) => {
   await control(page, '/__plan-build-repo?name=pantry-pal');
   await agreedPlan(page);

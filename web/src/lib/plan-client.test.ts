@@ -265,6 +265,13 @@ describe('PlanStreamParser', () => {
     expect(parseStreamEvent('', '{"type":"plan"}')).toEqual({ type: 'plan' });
     expect(parseStreamEvent('delta', '{"text":5}')).toBeNull();
   });
+
+  it('keeps a turn line\'s answersWakeAt, the quiet window armed after a card answer; one that is not a string is left out', () => {
+    expect(parseStreamEvent('turn', '{"type":"turn","state":"idle","partial":"","answersWakeAt":"2026-12-15T12:01:30.000Z"}'))
+      .toEqual({ type: 'turn', state: 'idle', partial: '', answersWakeAt: '2026-12-15T12:01:30.000Z' });
+    expect(parseStreamEvent('turn', '{"type":"turn","state":"idle","partial":"","answersWakeAt":90}')).toEqual({ type: 'turn', state: 'idle', partial: '' });
+    expect(parseStreamEvent('turn', '{"type":"turn","state":"thinking","partial":"So"}')).toEqual({ type: 'turn', state: 'thinking', partial: 'So' });
+  });
 });
 
 describe('PlanClient.stream', () => {

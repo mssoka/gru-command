@@ -51,6 +51,13 @@ there, with or without a managed repository), two panes side by side
 Blueprint (the rest, about 1000 px at 1440). The room fits the window: the
 page does not scroll, the conversation's log and a long chapter scroll
 inside their panes, and the composer, the road and Next stay on screen.
+Below 720 px tall, or under 1100 px wide (a phone, 200% zoom), fitting
+the room to the window left the chapter one to four lines (review
+2026-12-19), so there the page scrolls instead: the chapter keeps half the
+window or more (at most what leaves the road and Next on screen with it),
+the page opens at its top, and Margo's pane keeps the window's height with
+the composer on screen (beside the Blueprint it stays put as the page
+scrolls; a phone's Margo view does not scroll the page).
 
 - **Margo's conversation**: the messages, a composer, her words live while
   she thinks (read from the stream), and **Ask her again** when messages or
@@ -111,12 +118,29 @@ how it is built), **Decisions** (what was decided, what Margo assumed,
 ideas for later) and **Build plan**. One chapter shows at a time, in a
 card that is the tab's `tabpanel`, named by its tab. The stop on screen
 is yellow and the road walked so far is green; a coral dot marks a stop
-that waits on the owner, and a green dot on Build plan says it is ready
-to approve. Each tab reads its name, its place ("3 of 6") and, with a
-dot, "waits on you". Add a note sits beside each block's title, and
-**⤢ Expand** in the chapter's head on How it works and Build plan. A
-chapter the version lacks says so in place of an empty card. A phase-1
-Blueprint (one text) and What changed? are not paged.
+that waits on the owner (a waiting card on one of How it works' steps
+dots that stop, any other waiting card Decisions, where its answer will
+stand; a plan conflict on one of its parts; a Challenge finding still to
+sort on one of its blocks, requirements, assumptions, ideas or heists),
+and a green dot on
+Build plan says it is ready to approve. Each tab reads its name, its
+place ("3 of 6") and, with a dot, "waits on you". Add a note sits beside
+each block's title, and **⤢ Expand** in the chapter's head on How it
+works and Build plan. A chapter the version lacks says so in place of an
+empty card. A phase-1 Blueprint (one text) is not paged.
+
+- **What changed?** applies to every chapter (owner ruling 2026-12-19).
+  The road and Back / Next stay, and each chapter shows only its own
+  changes: each part of the comparison names its block (`data-block`),
+  and a picture redrawn, put in or taken out is said in its section's
+  chapter too. The comparison's head (Changes from, Done) and its summary
+  are on every chapter. Every stop with changes carries a small blue
+  square mark (its tab reads "has changes"); a chapter with none says so
+  under the comparison ("Nothing in How it works changed from version 2
+  to version 3."). Two versions compared as one text (one written before
+  the Blueprint had chapters), or that cannot be compared, are shown
+  whole, not paged. Finish puts What changed? away: the end card is about
+  the plan as it stands.
 
 - **Moving.** Under the card, **‹ Back: <previous>**, "N of 6" and a big
   yellow **Next: <next> ›** (Back is not shown on the first chapter). The
@@ -125,12 +149,19 @@ Blueprint (one text) and What changed? are not paged.
   Tab reaches the chosen stop once; ← and → move round the ends and show
   each stop, Home and End jump to the first and last.
 - **The end card.** At Build plan, Next reads **Finish** and shows the end
-  card, which takes the focus: what waits ("3 questions wait on you." with
-  **Answer the deck**; one question by its words; other things with
-  **See what waits**; or "Nothing waits on you. Margo carries on with the
-  plan as it is."), how the build plan stands ("Build plan · next up." and
-  "It is ready for you to approve." or "A minion is building X.", with
-  **See the build plan**), **‹ Back: Build plan** and **Start again from
+  card, which takes the focus (no stop on the road is chosen while it is
+  up, and the whole road shows walked): what waits ("3 questions wait on you." with
+  **Answer the deck**, whose deck gives the focus back to it when put
+  away, or to the card once nothing waits; one question by its words; when
+  all that waits is the build's, each thing named with its way there
+  ("Approve the build plan." with **Go to Approve**, "Merge Barcode
+  scanning." with its pull request, "Live updates stopped." with **Look
+  at it**); other things with **See what waits**; or "Nothing waits on
+  you. Margo carries on with the plan as it is."), how the build plan
+  stands ("Build plan · next up." and "It is ready for you to approve.",
+  "A minion is building X." or, on a plan with no repository that GC
+  creates none for, "Pantry Pal has no repository yet, so its build can't
+  start.", with **See the build plan**), **‹ Back: Build plan** and **Start again from
   The idea**. Once every heist is merged, the all-merged Archive offer
   stands beside the build plan's state with its own **Archive plan**.
 - **Where it opens.** A plan opens on the first stop with a dot, else on
@@ -149,9 +180,24 @@ Blueprint (one text) and What changed? are not paged.
   the answer in Decisions. The chapters watch the Blueprint's mounts only
   while a plan's parts are drawn; moving to another plan stops the watch
   and puts out a lit spot with its timer.
+- **The focus through a read.** A read draws the requirement or decision
+  a link focused, the end card's rows and the Waiting on you rows again;
+  the focus stays with the twin of what had it (each carries a
+  `data-focus` key). When a read takes that row out, the focus goes to
+  the end card, or to the Waiting on you list's first control (its chip
+  once nothing is listed), never to the page. A focused control that a
+  read pushes out of the chapter card's sight (the card scrolls inside the
+  window) is scrolled back into it, if it was in sight before the read.
 - **On a phone** (below 1100 px) one pane shows at a time, by a
   **Margo | Blueprint** switch: the Blueprint, or Margo while the plan has
-  none. A link from her words into the Blueprint shows it. Under the
+  none. A link from her words into the Blueprint shows it. Back on Margo,
+  her log is at its end (a reply that landed while the Blueprint showed is
+  in view) unless the owner had scrolled up, who keeps their place with
+  **↓ Latest**; the same holds when the log's box changes size (the
+  keyboard comes up, the window is resized). Her replies that land while
+  the Blueprint shows are counted on the Margo switch, as Gru's button
+  counts his ("Margo, 2 new replies" to a screen reader), until Margo is
+  shown or the window is wide enough for both panes. Under the
   header a slim coral line "Waiting on you · N" with **Answer the deck**
   (none when nothing waits), six coins with "3 of 6 · Requirements" under
   them, and a big Next with Back beside it.
@@ -167,13 +213,16 @@ Blueprint (one text) and What changed? are not paged.
   over, not merged, stopped or held) and the heists held on a plan
   conflict ("1 heist held on a plan conflict is binned: its minion stops,
   and it is not merged.", counted by the build status's `conflictHeld`),
-  or that GC can't tell how its build stands when that read failed.
+  or, when the build status is unreadable or the page's last read of the
+  build view failed, only that GC can't tell how its build stands (the
+  heists the page read before may have moved, so none is counted).
   **Archive it** calls `POST /api/plans/:id/archive`; **Keep it open**,
   Escape, ✕ and the scrim change nothing. Archived, the page shows the
   plan as it shows any archived plan (the notice, the quiet "archived"
   chip, the composer disabled) and the button goes, with the focus left
   on the Blueprint pane. A refusal says GC's words in the page's notice ("Pantry
-  Pal was not archived. …") and the button can be pressed again.
+  Pal was not archived. …") and the button can be pressed again, with the
+  focus back on it (the browser drops it while it is disabled).
 - **The all-merged offer.** Once the build has heists and every one is
   merged (the Build plan step's "all 5 merged"), one quiet line at the
   top of the Build plan chapter says "All 5 heists merged. Archive this
@@ -1135,7 +1184,10 @@ build plan for Pantry Pal was approved. GC queued 5 heists: 2 can start
 now, 3 wait for others." That line is for the moment after the press: it
 goes once a heist it handed over moves on or another heist stops, so it
 never says what is no longer true, and Approve then says only what can be
-done. Whatever goes or comes above, what is under the owner's pointer or
+done. The line is brought whole into sight, and when Approve went with the
+last heists it takes the focus from it (not the build plan's heading, even
+when a read while GC answered drew Approve away first). Whatever goes or
+comes above, what is under the owner's pointer or
 finger stays where it was (the page scrolls to keep it, or holds the place
 open). Each card says what its heist is now, in GC's words from `GET
 /api/plans/:id/build`'s status: "Queued for the next free minion", "A
@@ -3309,7 +3361,7 @@ page reads it with `fetch`, not `EventSource`. Events, each with JSON data:
 | `turn` | `{type, state, partial, answersWakeAt?}` | sent first, then at every change of state, including a quiet window armed, cleared or fired |
 | `delta` | `{type, text}` | the planner's next words in the running turn |
 | `tool` | `{type, name}` | she started a tool: what she said so far was working talk, and her reply starts again after it |
-| `plan` | `{type}` | something recorded about the plan changed, or a heist of its build changed state: read the plan, the conversation and the build again |
+| `plan` | `{type}` | something recorded about the plan changed, or a heist of its build changed state: read the plan, the conversation and the build again (the Plan room reads the plan list only for its picker: when it opens, and after a plan is started or archived) |
 
 `type` repeats the event's name. Nothing is replayed. A page that reconnects
 reads the plan and the messages after the last id it has. A page read that
