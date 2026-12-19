@@ -498,15 +498,10 @@ export function supervisionGuidance(
   const action: SupervisionAction =
     // A wall stops unconditionally: model advice never burns rungs on it.
     classifiedWall ? { kind: 'stop', reason: failureClass }
-    // THE GRANT LEG: a high-confidence act-band answer yields the same
-    // unattended restart the deterministic ladder would have run — no
-    // human ack required, no escalation row.
-    : restartAuthorized ? { kind: 'restart' }
-    // Uncertain advice is not a stop order: low confidence falls back to
-    // the exact deterministic behavior (the ladder) the no-service path
-    // would run, instead of stopping an agent the ladder would restart.
-    : restartRoute.path === 'fallback' ? { kind: 'restart' }
-    // Confirm band (or act with requireConfirm): the human gate owns it.
-    : { kind: 'stop', reason: restartAdvised ? 'restart_confirmation_required' : failureClass };
+    // Anything else runs the restart ladder, as the no-service path does.
+    // The one service GC builds, the deterministic one at the fixed bands,
+    // routes restart advice to act or to fallback, never to the confirm
+    // band, so no human gate is left here.
+    : { kind: 'restart' };
   return { failureClass, restartAdvised, restartAuthorized, action };
 }

@@ -11,7 +11,7 @@ import { join, relative } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { DirectiveBookkeepingError, DirectiveCheckpointError, thrownDetail, thrownText } from '../src/runtime/directive-checkpoint.js';
 import { loadConfig, retiredSectionsNotice } from '../src/config.js';
-import { deterministicFailureClass } from '../src/supervision/failure-class.js';
+import { deterministicFailureClass, FAILURE_CLASSES, type FailureClass } from '../src/supervision/failure-class.js';
 import { filteredState, redactedText } from '../src/redaction.js';
 import {
   supervisionDecisionRequest,
@@ -573,5 +573,34 @@ describe('Jev removed (owner ruling 2026-12-19)', () => {
     const loosened = { ...DECISION_THRESHOLDS, destructive: { act: 0.85, confirm: 0.7, requireConfirmOnAct: false } };
     expect(() => new DeterministicDecisionService(loosened)).toThrow(/destructive.*must be true/);
     expect(() => validateThresholdConfig(loosened)).toThrow(/a destructive route always waits for a human/);
+  });
+
+  it('at the fixed bands the deterministic service never routes a restart to the confirm band: a wall stops, anything else restarts', async () => {
+    // The one service main.ts builds. One reason for every class the
+    // deterministic classifier can return (it never returns transient_runtime).
+    const service = new DeterministicDecisionService(DECISION_THRESHOLDS);
+    const reasons: readonly (readonly [FailureClass, string])[] = [
+      ['provider_policy_refusal', 'cyber_policy: synthetic refusal'],
+      ['authentication_wall', 'HTTP 401 unauthorized'],
+      ['quota_wall', 'rate limit exceeded (429)'],
+      ['network_failure', 'fetch failed: ECONNRESET'],
+      ['turn_hang', 'turn hang: no events past the watchdog'],
+      ['fatal_runtime', 'fatal error: runtime crashed'],
+      ['unknown', 'opaque failure'],
+    ];
+    expect(reasons.map(([failureClass]) => failureClass).sort())
+      .toEqual(FAILURE_CLASSES.filter((failureClass) => failureClass !== 'transient_runtime').sort());
+    const walls: readonly FailureClass[] = ['provider_policy_refusal', 'authentication_wall', 'quota_wall'];
+    for (const [failureClass, reason] of reasons) {
+      expect(deterministicFailureClass(reason)).toBe(failureClass);
+      const request = supervisionDecisionRequest({ reason, agentId: 'agent', role: 'minion', restartCount: 0, breakerLimit: 3 });
+      const outcome = await service.decide(request);
+      const routes = Object.values(outcome.routes);
+      expect(routes.filter((route) => route.path === 'confirm' || route.requiresConfirm)).toEqual([]);
+      const wall = walls.includes(failureClass);
+      expect(outcome.routes.restart_advised.path).toBe(wall ? 'fallback' : 'act');
+      expect(supervisionGuidance(request.fallback, outcome, failureClass).action)
+        .toEqual(wall ? { kind: 'stop', reason: failureClass } : { kind: 'restart' });
+    }
   });
 });

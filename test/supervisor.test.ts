@@ -4101,41 +4101,6 @@ describe('supervisor — decision-backed failure guidance', () => {
     h.dispose();
   });
 
-  it('requires the Gru disposition when restart guidance is in the confirmation band', async () => {
-    const decide = vi.fn(async (request: Parameters<DecisionService['decide']>[0]) => {
-      const fallback = deterministicOutcome(request, DECISION_THRESHOLDS, 'disabled');
-      return {
-        ...fallback,
-        answers: { ...fallback.answers, restart_advised: { type: 'noul' as const, noul: 0.6 } },
-        routes: {
-          ...fallback.routes,
-          restart_advised: {
-            path: 'confirm' as const,
-            metric: 0.6,
-            metricKind: 'probability' as const,
-            requiresConfirm: true,
-            riskClass: 'operational' as const,
-          },
-        },
-        provenance: { source: 'jev' as const, fallbackReason: null, model: 'jev-test', latencyMs: 1, usage: null },
-      };
-    });
-    const h = boot({ decide } as unknown as DecisionService);
-    const handle = new FakeHandle('minion', 'minion-confirm-restart', null);
-    h.registry.adopt(handle);
-    const spawns = h.registry.spawnCalls.length;
-    handle.emit({ type: 'error', error: 'fatal opaque runtime failure', fatal: true });
-    await vi.waitFor(() => expect(handle.disposed).toBe(true));
-    expect(h.registry.spawnCalls).toHaveLength(spawns);
-    const incident = h.api.listNotifications({ limit: 50 }).find((row) => row.kind.includes('restart_confirmation_required'));
-    expect(incident).toMatchObject({ routing: 'action-required' });
-    expect(() => h.center.ack(incident!.id, 'test-human')).toThrow(/action-required/);
-    h.api.disposeMachineNotification(incident!.id, 'contradictory guidance reviewed');
-    h.supervisor.onNotificationDisposed(incident!.id);
-    await vi.waitFor(() => expect(h.registry.spawnCalls.length).toBe(spawns + 1));
-    h.dispose();
-  });
-
   it('applies deterministic provider-wall guards even when the decision service is unavailable', async () => {
     const h = boot({ decide: vi.fn(async () => { throw new Error('decision service down'); }) } as unknown as DecisionService);
     const handle = new FakeHandle('perkins', 'perkins-wall-decision-down', null);
