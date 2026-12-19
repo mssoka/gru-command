@@ -6,7 +6,7 @@ import { dirname, join } from 'node:path';
 import { LedgerDb } from '../src/ledger/db.js';
 import { LedgerApi } from '../src/ledger/api.js';
 import { EventBus } from '../src/events/bus.js';
-import { commandReferencesTree, LaneGitTimeoutError, LaneLiveProcessError, LaneRemoteTimeoutError, LaneSessionBusyError, processTableAsync, psEnumerator, slowRemovalNotice, slowRemovalNoticeId, sweepWorkNotice, WorktreeManager, type PausedProcess, type SavedWork, type TreeProcess, type WorktreeManagerOptions } from '../src/worktrees/manager.js';
+import { afterElapsed, commandReferencesTree, LaneGitTimeoutError, LaneLiveProcessError, LaneRemoteTimeoutError, LaneSessionBusyError, processTableAsync, psEnumerator, slowRemovalNotice, slowRemovalNoticeId, sweepWorkNotice, WorktreeManager, type PausedProcess, type RemovalWatchClock, type SavedWork, type TreeProcess, type WorktreeManagerOptions } from '../src/worktrees/manager.js';
 import { laneLifecycleHooks } from '../src/worktrees/slimming.js';
 import { NotificationCenter } from '../src/notifications/center.js';
 import { redactCredentials, REDACTION_PLACEHOLDER } from '../src/redaction.js';
@@ -3414,6 +3414,56 @@ describe('a release finishes a removal that was cut off, checks last, and says w
     const mainSource = readFileSync(join(import.meta.dirname, '..', 'src', 'main.ts'), 'utf8');
     expect(mainSource).toMatch(/onRemovalSlow: laneHooks\.onRemovalSlow/u);
     expect(mainSource).toMatch(/laneHooks\.closeStoppedRemovalRows\(\);/u);
+  });
+
+  it('a removal\'s warning and notice fire by the clock their elapsed time is told by: a timer that wakes a millisecond early waits out the rest, and the notice never says less than its threshold (CI on #777: 799 at 800)', () => {
+    // A fake clock whose timers fire only when the test says, with the clock
+    // reading whatever the test sets. Node counts a timer in whole
+    // milliseconds of its loop's clock and can wake it up to a millisecond
+    // before the watch's own clock has reached the delay.
+    let now = 0;
+    const timers: { readonly ms: number; readonly fire: () => void; cancelled: boolean; fired: boolean }[] = [];
+    const clock: RemovalWatchClock = {
+      now: () => now,
+      setTimer: (fire, ms) => {
+        const timer = { ms, fire, cancelled: false, fired: false };
+        timers.push(timer);
+        return { cancel: () => { timer.cancelled = true; } };
+      },
+    };
+    const pending = () => timers.filter((timer) => !timer.cancelled && !timer.fired);
+    const wake = (at: number): void => {
+      const [next] = pending();
+      if (next === undefined) throw new Error('no timer is armed');
+      now = at;
+      next.fired = true;
+      next.fire();
+    };
+
+    for (const started of [1_000, 1_000.4]) {
+      timers.length = 0;
+      const told: number[] = [];
+      now = started;
+      afterElapsed(clock, started, 800, (elapsedMs) => told.push(elapsedMs));
+      expect(pending().map(({ ms }) => ms)).toEqual([800]);
+      // The wake-up comes with 799.x ms passed by the watch's clock.
+      wake(started + 799.6);
+      expect(told, `started ${started}: not told before its threshold`).toEqual([]);
+      expect(pending(), `started ${started}: the rest is waited out`).toHaveLength(1);
+      wake(started + 800.2);
+      expect(told, `started ${started}: told once, at no less than the threshold`).toEqual([800]);
+      expect(pending()).toEqual([]);
+    }
+
+    // Cancelled before its threshold (the removal ended): never told, even by a late wake-up.
+    timers.length = 0;
+    const told: number[] = [];
+    now = 5_000;
+    const watch = afterElapsed(clock, 5_000, 800, (elapsedMs) => told.push(elapsedMs));
+    wake(5_799);
+    watch.cancel();
+    expect(pending()).toEqual([]);
+    expect(told).toEqual([]);
   });
 
   it('git past its bound gets SIGTERM first, so it can drop its lock files on the way out', async () => {
