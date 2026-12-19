@@ -15219,6 +15219,9 @@ export class LedgerApi {
           openNotes: this.planNotes(id).filter((note) => note.status === 'sent').map((note) => note.id),
           setUpFirst: this.planSetUp(id).needed,
           gameDev: context.gameDev === true,
+          // Read only for a game-dev plan: its heists handed over already
+          // need no task profile.
+          ...(context.gameDev === true ? { handedOver: new Set(this.planBuildState(id)?.handOvers.map((item) => item.key) ?? []) } : {}),
           pinPictures: (listed) => pinFigure(listed, this.planPictures(id)),
         });
       } catch (error) {

@@ -323,9 +323,13 @@ export interface BlueprintParseContext {
    * naming pictures is refused. */
   readonly pinPictures?: (value: unknown) => { readonly ok: readonly string[] } | { readonly no: string };
   /** The plan's repository is an explicit game-dev repository: every build
-   * heist carries a profile (`designer`, `engineer` or `quick`); a software
-   * plan refuses profiles. Absent: false (software). */
+   * heist not yet handed over carries a profile (`designer`, `engineer` or
+   * `quick`); a software plan refuses profiles. Absent: false (software). */
   readonly gameDev?: boolean;
+  /** Build heist keys an approval of this plan has handed over already: in
+   * a game-dev plan they need no profile (work handed over before the
+   * repository turned game-dev keeps the role settings it was given). */
+  readonly handedOver?: ReadonlySet<string>;
 }
 
 export interface BlueprintProblem {
@@ -986,7 +990,7 @@ function checkBuild(p: Problems, doc: BlueprintDocument, build: BuildPlan, conte
       p.add(`${path}.title`, `is the heist that sets up the new repository: its title is GC's, "${SET_UP_TITLE}", whatever the repository is called`);
     }
     if (context.gameDev === true) {
-      if (heist.profile === undefined) {
+      if (heist.profile === undefined && context.handedOver?.has(heist.key) !== true) {
         p.add(`${path}.profile`, `${named} is in a game-dev repository, so it needs a task profile: one of ${BUILD_HEIST_PROFILES.join(', ')} (designer for design/model work, engineer for code, quick for small changes)`);
       }
     } else if (heist.profile !== undefined) {

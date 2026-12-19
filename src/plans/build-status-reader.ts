@@ -17,7 +17,7 @@ import { buildHolds, type BuildCardRef, type BuildHold } from './build-plan.js';
 import { buildFactsOf, canApprove, type BuildViewFacts } from './build-rules.js';
 import { buildStatus, UNREADABLE_STATUS, UNMANAGED_REMEDY, type HandedOverHeist, type HoldActor, type JobReview } from './build-status.js';
 import { takeOutHeistId, takenOutKey, type BuildHeistChange, type BuildLimit, type BuildStatus, type BuildSummary } from './build-status-types.js';
-import { BLUEPRINT_FILE_HEIST, applyHeistProfiles, planEntryIdentity, planIntakeId, planVersionIdentities, setUpHeistKey, type PlanBuildSource } from './build-slice.js';
+import { BLUEPRINT_FILE_HEIST, applyHeistProfiles, planEntryIdentity, planIntakeId, planVersionIdentities, sameHeistIdentity, setUpHeistKey, type PlanBuildSource } from './build-slice.js';
 import { SET_UP_CI_SILENT_MS, setUpCiNotRunWords, setUpCiReason, setUpCiWords } from './new-repo.js';
 
 /**
@@ -320,7 +320,7 @@ function viewFactsOf(
       const base = own.slice(0, -1).reverse().find((standing) => newest.item.prerequisites.includes(standing.item.entryId));
       if (base !== undefined && base.dead) return 'failed';
     }
-    if (newest.item.identity === identities.get(key)) return 'handed-over';
+    if (sameHeistIdentity(identities, key, newest.item.identity)) return 'handed-over';
     return newest.started ? 'started' : 'changed';
   };
   const inPlan = new Set(build.heists.map((heist) => heist.key));
@@ -448,15 +448,13 @@ export function createBuildStatusReader(options: BuildStatusReaderOptions): Buil
       const blueprint = ledger.getPlanBlueprint(plan.id, plan.blueprintRevision);
       document = blueprint.format === 2 ? blueprint.document : null;
     }
-    const identities = new Map<string, string>();
+    let identities: ReadonlyMap<string, string> = new Map();
     let source: PlanBuildSource | null = null;
     if (document?.build != null) {
       // The same identities the hand-off compares: a heist reads the same
       // exactly when a minion would get the same heist and slice.
       source = applyHeistProfiles(ledger.planBuildSource(plan.id, plan.blueprintRevision), overrides);
-      for (const [key, identity] of planVersionIdentities(source)) {
-        if (key !== BLUEPRINT_FILE_HEIST) identities.set(key, identity);
-      }
+      identities = planVersionIdentities(source).without(BLUEPRINT_FILE_HEIST);
     }
     const read = { revision: plan.blueprintRevision, answers, document, identities, source, overridesKey };
     versionCache.set(plan.id, read);

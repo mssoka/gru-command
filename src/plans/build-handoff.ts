@@ -49,6 +49,7 @@ import {
   planIntakeId,
   planVersionIdentities,
   renderPlanHeistBriefing,
+  sameHeistIdentity,
   setUpHeistKey,
   type PlanBuildSource,
 } from './build-slice.js';
@@ -550,7 +551,7 @@ export function createBuildHandoff(options: BuildHandoffOptions): BuildHandoff {
       const base = own.slice(0, -1).reverse().find((item) => newest.prerequisites.includes(item.entryId));
       if (base !== undefined && base.dead) return 'failed';
     }
-    if (newest.identity === identities.get(key)) return 'handed-over';
+    if (sameHeistIdentity(identities, key, newest.identity)) return 'handed-over';
     if (newest.started) return 'started';
     return 'changed';
   }
@@ -656,7 +657,7 @@ export function createBuildHandoff(options: BuildHandoffOptions): BuildHandoff {
     const out = new Map<string, readonly BuildHeistChange[]>();
     for (const heist of build.heists) {
       const current = state.current.get(heist.key);
-      if (current === undefined || current.identity === identities.get(heist.key)) {
+      if (current === undefined || sameHeistIdentity(identities, heist.key, current.identity)) {
         out.set(heist.key, []);
         continue;
       }
@@ -1074,11 +1075,15 @@ export function createBuildHandoff(options: BuildHandoffOptions): BuildHandoff {
         const chosen = normalizedProfiles[heist.key];
         if (chosen !== undefined && chosen !== heist.profile) profileOverrides[heist.key] = chosen;
       }
-      const missing = build.heists.filter((heist) => (profileOverrides[heist.key] ?? heist.profile) === undefined);
+      // Only a heist this approval hands over for the first time needs a
+      // profile: work handed over before the repository turned game-dev
+      // keeps the role settings it was given.
+      const missing = build.heists.filter((heist) => selected.has(heist.key) && handoverOf(state, baselineIdentities, heist.key) === 'new' &&
+        (profileOverrides[heist.key] ?? heist.profile) === undefined);
       if (missing.length > 0) {
         throw new BuildHandoffError(
           'build_refused',
-          `A game-dev plan needs a task profile for every heist (${BUILD_HEIST_PROFILES.join(', ')}): ${missing.map((heist) => heist.title).join(', ')} ${missing.length === 1 ? 'has' : 'have'} none. Ask Margo to write the build plan again with a profile on every heist, or approve once it reads so.`,
+          `A game-dev plan needs a task profile for each heist it hands over (${BUILD_HEIST_PROFILES.join(', ')}): ${missing.map((heist) => heist.title).join(', ')} ${missing.length === 1 ? 'has' : 'have'} none. Choose one on the plan's waves, or ask Margo to give ${missing.length === 1 ? 'it' : 'them'} one.`,
         );
       }
     }

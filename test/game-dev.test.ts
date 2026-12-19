@@ -33,7 +33,8 @@ import { EventBus } from '../src/events/bus.js';
 import { BoardEngine } from '../src/board/engine.js';
 import { createBuildStatusReader } from '../src/plans/build-status-reader.js';
 import { NO_REVIEW_OWNER_LEDGER } from './helpers/no-review-owner-ledger.js';
-import { handoffFixture, entriesByHeist } from './helpers/plans-handoff-fixture.js';
+import { handoffFixture, entriesByHeist, writeVersion } from './helpers/plans-handoff-fixture.js';
+import { canonical, digest } from '../src/intake/types.js';
 import { routeFixDirectiveToMinion } from '../src/dispatch/fix-directive.js';
 import { BLUEPRINT_FILE_HEIST } from '../src/plans/build-status-types.js';
 import { spyOnSql } from './helpers/sql-spy.js';
@@ -443,6 +444,95 @@ model = "astern/astra"
     });
     expect(routed.delivered).toBe(true);
     expect(seen[0]).toMatchObject({ runtimeId: 'pi', model: 'astern/astra', thinkingLevel: 'high', taskProfile: 'designer' });
+  });
+});
+
+/** The build plan with each heist's profile set by `profileOf` (none when it
+ * gives undefined). */
+function withProfiles(doc: Record<string, unknown>, profileOf: (key: string) => string | undefined): Record<string, unknown> {
+  const build = doc['build'] as { heists: Record<string, unknown>[] };
+  return {
+    ...doc,
+    build: {
+      ...build,
+      heists: build.heists.map((heist) => {
+        const { profile: _profile, ...rest } = heist;
+        const profile = profileOf(String(heist['key']));
+        return profile === undefined ? rest : { ...rest, profile };
+      }),
+    },
+  };
+}
+
+describe('a repository turned game-dev with a plan in flight', () => {
+  it('needs a profile only on heists the approval hands over for the first time', async () => {
+    const gameRepos: string[] = [];
+    const h = await handoffFixture({ gameDev: { repos: gameRepos, profileChoices: heistProfileChoices(configWith('')) } });
+    const planId = h.agreedPlan('pantry', pantryPalAgreedDocument(), [], false);
+    expect((await h.approve(planId, ['shared-list'])).status).toBe(200);
+    // The owner adds the repository to [game_dev] repos and restarts.
+    gameRepos.push('pantry');
+    const rest = await h.approve(planId, ['barcode-scanning'], { profiles: { 'barcode-scanning': 'engineer' } });
+    expect(rest.status).toBe(200);
+    const briefing = JSON.parse(entriesByHeist(h).get('barcode-scanning')!.briefing) as { heist: { profile?: string } };
+    expect(briefing.heist.profile).toBe('engineer');
+    // A heist handed over now still needs one, by name.
+    const none = await h.approve(planId, ['quick-add']);
+    expect(none).toMatchObject({ status: 409, body: { error: 'build_refused' } });
+    expect(String(none.body['detail'])).toContain('Quick add has none');
+    expect(String(none.body['detail'])).not.toContain('Shared list');
+  });
+
+  it('lets Margo leave the heists handed over before without a profile', async () => {
+    const gameRepos: string[] = [];
+    const h = await handoffFixture({ gameDev: { repos: gameRepos, profileChoices: heistProfileChoices(configWith('')) } });
+    const planId = h.agreedPlan('pantry', pantryPalAgreedDocument(), [], false);
+    expect((await h.approve(planId, ['shared-list'])).status).toBe(200);
+    gameRepos.push('pantry');
+    writeVersion(h, planId, (doc) => withProfiles(doc, (key) => (key === 'shared-list' ? undefined : 'engineer')));
+    expect(h.ledger.getPlanView(planId).blueprint?.revision).toBe(2);
+    // A heist not handed over yet still needs one.
+    expect(() => writeVersion(h, planId, (doc) => withProfiles(doc, (key) => (key === 'shared-list' || key === 'quick-add' ? undefined : 'engineer'))))
+      .toThrow(/heists\[2\]\.profile/u);
+  });
+
+  it('reads a heist handed over as handed over when a version only names another profile', async () => {
+    const gameRepos: string[] = [];
+    const h = await handoffFixture({ gameDev: { repos: gameRepos, profileChoices: heistProfileChoices(configWith('')) } });
+    const planId = h.agreedPlan('pantry', pantryPalAgreedDocument(), [], false);
+    expect((await h.approve(planId, ['shared-list'])).status).toBe(200);
+    gameRepos.push('pantry');
+    expect((await h.approve(planId, ['barcode-scanning'], { profiles: { 'barcode-scanning': 'engineer' } })).status).toBe(200);
+    writeVersion(h, planId, (doc) => withProfiles(doc, () => 'designer'));
+    const view = await h.buildView(planId);
+    const read = (key: string) => view.heists.find((heist) => heist.key === key)!;
+    expect([read('shared-list').handover, read('barcode-scanning').handover]).toEqual(['handed-over', 'handed-over']);
+    expect([read('shared-list').changes, read('barcode-scanning').changes]).toEqual([[], []]);
+    // Approving the rest hands neither over again.
+    expect((await h.approve(planId, ['quick-add'])).status).toBe(200);
+    const heistIds = h.ledger.listPipelineEntries().map((entry) => (JSON.parse(entry.briefing) as { heist: { id: string } }).heist.id);
+    expect(['shared-list', 'barcode-scanning', 'quick-add'].map((key) => heistIds.filter((id) => id === key).length)).toEqual([1, 1, 1]);
+  });
+
+  it('still matches a hand-over GC 1.1.1 recorded with the profile in its identity', async () => {
+    const h = await handoffFixture({ gameDev: { repos: ['pantry'], profileChoices: heistProfileChoices(configWith('')) } });
+    const planId = h.agreedPlan('pantry', withProfiles(pantryPalAgreedDocument(), () => 'engineer'));
+    expect((await h.approve(planId, ['shared-list'])).status).toBe(200);
+    // Rewrite the recorded identity the way GC 1.1.1 computed it: the heist
+    // and its slice with the profile in, without version, policy and the like.
+    const entry = entriesByHeist(h).get('shared-list')!;
+    const parsed = JSON.parse(entry.briefing) as { heist: Record<string, unknown>; plan: Record<string, unknown> };
+    const { version: _version, policy: _policy, followUp: _followUp, takeOut: _takeOut, ...slice } = parsed.plan;
+    const recorded = digest(canonical({ heist: parsed.heist, plan: slice }));
+    const row = h.db.handle.prepare("SELECT seq, payload FROM events WHERE kind = 'plan.build-approved' ORDER BY seq DESC LIMIT 1").get() as { seq: number; payload: string };
+    const payload = JSON.parse(row.payload) as { handOvers: { key: string; identity: string }[] };
+    const before = payload.handOvers.find((item) => item.key === 'shared-list')!;
+    expect(before.identity).not.toBe(recorded);
+    before.identity = recorded;
+    h.db.handle.prepare('UPDATE events SET payload = ? WHERE seq = ?').run(JSON.stringify(payload), row.seq);
+    expect((await h.buildView(planId)).heists.find((heist) => heist.key === 'shared-list')?.handover).toBe('handed-over');
+    // Live updates waits on Shared list: the old record still counts as accepted.
+    expect((await h.approve(planId, ['live-updates'])).status).toBe(200);
   });
 });
 
