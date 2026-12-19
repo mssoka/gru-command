@@ -495,13 +495,24 @@ class WavesView implements BlueprintPartHandle {
     this.root.replaceChildren(...nodes);
 
     if (this.frame !== null) this.frame.scrollLeft = scrollLeft;
+    let told: HTMLElement | null = null;
     if (keep !== null) keep.focus({ preventScroll: true });
     else if (focusKey !== null) {
       const again = this.root.querySelector<HTMLElement>(`[data-focus="${CSS.escape(focusKey)}"]`);
-      (again ?? this.root.querySelector<HTMLElement>('[data-focus="head"]'))?.focus({ preventScroll: true });
+      // Approve went with the last heists: GC's words for what it did take
+      // the focus, not the heading.
+      told = again === null && focusKey === 'approve' ? this.root.querySelector<HTMLElement>('[data-focus="approved"]') : null;
+      (again ?? told ?? this.root.querySelector<HTMLElement>('[data-focus="head"]'))?.focus({ preventScroll: true });
     }
     this.placeLines();
     this.keepAnchor(anchor);
+    if (told !== null) this.inSight(told);
+  }
+
+  /** GC's words for what an approval did, whole in sight: drawn over the
+   * waves, they could start above the chapter's top (review 2026-12-19). */
+  private inSight(node: HTMLElement): void {
+    node.scrollIntoView?.({ block: 'nearest', behavior: reducedMotion() ? 'auto' : 'smooth' });
   }
 
   /** What the owner's hand or eyes are on, and where it stands now: the
@@ -1369,6 +1380,9 @@ class WavesView implements BlueprintPartHandle {
         if (chosen !== undefined && chosen !== heist.profile) profileChoices[heist.key] = chosen;
       }
     }
+    // Where the focus was at the press: a read while GC answers can draw
+    // Approve away and put the focus on the heading first.
+    const pressedFrom = document.activeElement instanceof HTMLElement && this.root.contains(document.activeElement) ? document.activeElement.dataset['focus'] ?? null : null;
     this.approving = true;
     this.refusal = null;
     this.approved = null;
@@ -1392,10 +1406,16 @@ class WavesView implements BlueprintPartHandle {
       this.approving = false;
     }
     if (this.disposed) return;
-    const hadFocus = this.root.contains(document.activeElement);
     this.draw();
-    // Approve went with the last heists: what happened takes the focus.
-    if (hadFocus && !this.root.contains(document.activeElement)) this.root.querySelector<HTMLElement>('[data-focus="approved"], [data-focus="approve"], [data-focus="head"]')?.focus({ preventScroll: true });
+    // Approve went with the last heists: what happened takes the focus,
+    // from where it fell (the page, or the heading a draw put it on). In
+    // that order: a selector list would give the first in the page, the head.
+    const pick = (key: string): HTMLElement | null => this.root.querySelector<HTMLElement>(`[data-focus="${CSS.escape(key)}"]`);
+    const active = document.activeElement;
+    const fell = active === null || active === document.body || (active === pick('head') && pressedFrom !== 'head');
+    if (pressedFrom !== null && pick(pressedFrom) === null && fell) (pick('approved') ?? pick('approve') ?? pick('head'))?.focus({ preventScroll: true });
+    const told = pick('approved');
+    if (told !== null) this.inSight(told);
   }
 
   // ── The large view ──

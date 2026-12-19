@@ -695,7 +695,12 @@ name) is the one constant `PLANNER_NAME` in `web/src/lib/plan-deck.ts`,
 whose card types the client uses too.
 
 - **Plan picker** (top bar) — every plan, the most recently changed
-  first, with what waits on the owner; **+ New plan** opens the form
+  first, with what waits on the owner. The list is read when the room
+  starts, when the picker opens (a press, or the focus), and after a plan
+  is started or archived, never on a `plan` event; the plan shown is named
+  as its own reads have it, its count from its open cards. A list read
+  that fails says so in the notice and leaves the picker as it was.
+  **+ New plan** opens the form
   (a name and, optionally, one of the managed repositories, read from the
   board's repository overview). With no plans the form is the page. A bare
   `/plan` opens the plan this browser showed last, else the newest, and
@@ -724,11 +729,15 @@ whose card types the client uses too.
   bubbles matching Gru's including the calm long-reply treatment, entries
   set by the shared composer rules (`web/src/ui/chat-composer-behavior.ts`:
   desktop Enter sends and Shift+Enter is a newline, touch Enter is a newline,
-  auto-grow), attachment chips above the input, and stick-to-bottom with
-  **↓ Latest** while the reader is in history. The room fits the window at
-  1100px and wider: two panes, Margo (380 px) and the Blueprint; the page
-  does not scroll, the log and a long chapter scroll inside, and the
-  composer stays at the pane's foot. A requirement id she names that the
+  auto-grow; a send empties the box only of what it sent, so words typed
+  while it was out stay), attachment chips above the input, and stick-to-bottom with
+  **↓ Latest** while the reader is in history (kept when a phone's switch
+  shows the log again or its box changes size). The room fits the window at
+  1100px and wider and 720px tall or more: two panes, Margo (380 px) and
+  the Blueprint; the page does not scroll, the log and a long chapter
+  scroll inside, and the composer stays at the pane's foot. Shorter or
+  narrower, the page scrolls to give the chapter half the window or more,
+  opening at its top, and Margo's pane keeps the window's height. A requirement id she names that the
   Blueprint has ("R7") is a link (`.plan-msg__place`) to it in
   Requirements.
 - **Blueprint** — six chapters on a road (`web/src/ui/plan-chapters.ts`;
@@ -747,6 +756,8 @@ whose card types the client uses too.
   Change it, Ask Margo), the ideas for later with stars, a version picker
   (the heading names an earlier version shown, "version 1 of 3"),
   What changed? ([PLAN-ROOM.md](./PLAN-ROOM.md), "The Blueprint page"),
+  paged like the chapters, each showing its own changes and a small blue
+  mark on every stop with some,
   and the owner's notes: Add a note on each part and on selected words,
   the open notes' words in blue, and the tray with Send notes to Margo
   ([PLAN-ROOM.md](./PLAN-ROOM.md#notes), "On the page"). A
@@ -838,8 +849,8 @@ wording.
   muddy brown), so the card flies out of the deck, which clips it. Under
   reduced motion there is no stamp, fly-off or confetti.
 
-A `plan` event, a turn that ends, and a reconnect read the plan and the
-messages again (nothing is replayed): the messages after the newest id a
+A `plan` event, a turn that ends, and a reconnect read the plan, the
+messages and the build again, not the plan list (nothing is replayed): the messages after the newest id a
 read brought, never after one the page added from a write's answer, so a
 message recorded in between is still read. A read still out after 4
 seconds when another is asked for is let go, silently, and the next one
@@ -922,9 +933,11 @@ screen.
   the end screen, the answers in the Decisions chapter), a dark-theme
   watch that nothing in the deck fades, the room fitting the window (no
   page scroll; the log and a long chapter scroll inside, the composer,
-  road and Next on screen) at 1440x900 and 1280x560, and the phone
-  layout (the Margo | Blueprint switch, the waiting line, the coins and
-  Next on screen) against the mock's plan routes
+  road and Next on screen) at 1440x760, the page scrolling at 1280x560
+  and 720x450 (200%) to give the chapter half the window, opening at its
+  top with Margo's composer on screen, and the phone layout (the Margo |
+  Blueprint switch, the waiting line, the coins, a chapter half the screen
+  and Next a scroll away) against the mock's plan routes
   (`web/mock/plans.ts`). It also measures the PLAN and BUILD tabs on `/`
   and `/plan` side by side at every breakpoint's edges from 360 to
   1920px (same place, same size, right after the brand, a full row half

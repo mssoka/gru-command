@@ -650,12 +650,16 @@ export function comparisonSummary(comparison: BlueprintComparison, pictures: rea
     return ids.length === 0 ? [] : [`${ids.length} ${word} (${ids.join(', ')})`];
   });
   if (groups.length > 0) sentences.push(`Requirements: ${groups.join(', ')}.`);
-  for (const change of comparison.pictures) {
-    const name = pictureName(pictures, change.key, change.to ?? change.from);
-    const where = BLUEPRINT_SECTION_TITLES[change.section];
-    if (change.change === 'changed') sentences.push(`A picture changed: ${name}, version ${change.from ?? 'latest'} to ${change.to ?? 'latest'}.`);
-    else if (change.change === 'added') sentences.push(`A picture was added to ${where}: ${name}.`);
-    else sentences.push(`A picture was taken out of ${where}: ${name}.`);
-  }
+  for (const change of comparison.pictures) sentences.push(pictureChangeWords(change, pictures));
   return sentences.join(' ');
+}
+
+/** One picture's change in words, as the summary says it: "A picture was
+ * taken out of How it's built: "kitchen"." `pictures` are the plan's. */
+export function pictureChangeWords(change: PictureChange, pictures: readonly Pick<PlanPicture, 'key' | 'version' | 'title'>[] = []): string {
+  const name = pictureName(pictures, change.key, change.to ?? change.from);
+  const where = BLUEPRINT_SECTION_TITLES[change.section];
+  if (change.change === 'changed') return `A picture changed: ${name}, version ${change.from ?? 'latest'} to ${change.to ?? 'latest'}.`;
+  if (change.change === 'added') return `A picture was added to ${where}: ${name}.`;
+  return `A picture was taken out of ${where}: ${name}.`;
 }

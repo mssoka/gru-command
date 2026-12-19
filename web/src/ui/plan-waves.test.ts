@@ -221,11 +221,41 @@ describe('Approve', () => {
     expect(r.$('.plan-waves__approve').classList.contains('is-ready')).toBe(true);
     const go = r.$<HTMLButtonElement>('.plan-waves__go');
     expect([go.textContent, go.getAttribute('aria-disabled')]).toEqual(['Approve', null]);
+    const seen: Element[] = [];
+    const scroll = vi.spyOn(HTMLElement.prototype, 'scrollIntoView').mockImplementation(function (this: HTMLElement) { seen.push(this); });
+    go.focus();
     go.click();
     await r.settle();
     expect(r.actions.approveBuild).toHaveBeenCalledWith({ revision: 3, sha256: 'a'.repeat(64), selected: KEYS, blueprintFile: true });
-    // GC's own words for what it did.
+    // GC's own words for what it did, brought whole into sight (review
+    // 2026-12-19: drawn over the waves, their first line was under the
+    // chapter's top); Approve, still drawn until the read, keeps the focus.
     expect(r.text('.plan-waves__approved')).toEqual([APPROVED_WORDS]);
+    expect([document.activeElement === r.$('.plan-waves__go'), seen.at(-1) === r.$('.plan-waves__approved'), scroll.mock.lastCall?.[0]])
+      .toEqual([true, true, expect.objectContaining({ block: 'nearest' })]);
+    // The read after it: Approve went with the last heists, so the words
+    // take the focus (not the heading), in sight above the waves.
+    seen.length = 0;
+    go.focus();
+    r.draw({ build: buildView({ approvals: [approval(KEYS)], blueprintFile: { path: COPY, current: true }, status: status({}) }, handedAll) });
+    expect([r.$$('.plan-waves__go').length, document.activeElement === r.$('.plan-waves__approved'), seen.at(-1) === r.$('.plan-waves__approved')]).toEqual([0, true, true]);
+    scroll.mockRestore();
+  });
+
+  it('gives the focus to GC\'s words when a read while GC answers draws Approve away and the focus onto the heading', async () => {
+    const r = rig();
+    r.draw();
+    let answer: (value: { words: string; handedOver: { key: string }[] }) => void = () => {};
+    r.actions.approveBuild.mockImplementation(() => new Promise((resolve) => { answer = resolve; }));
+    const go = r.$<HTMLButtonElement>('.plan-waves__go');
+    go.focus();
+    go.click();
+    // The read lands first: every heist handed over, no Approve.
+    r.draw({ build: buildView({ approvals: [approval(KEYS)], blueprintFile: { path: COPY, current: true }, status: status({}) }, handedAll) });
+    expect(document.activeElement).toBe(r.$('[data-focus="head"]'));
+    answer({ words: APPROVED_WORDS, handedOver: KEYS.map((key) => ({ key })) });
+    await r.settle();
+    expect(document.activeElement).toBe(r.$('.plan-waves__approved'));
   });
 
   it('leaves out what waits on a heist the owner unticks, and says so before they press', async () => {
