@@ -577,13 +577,21 @@ test.describe('a game plan profile select on a touch phone', () => {
   });
 });
 
-test('a game plan whose Blueprint predates game mode shows GAME DEV and missing profiles before Approve', async ({ page }) => {
+test('a game plan whose Blueprint predates game mode offers each heist a profile, engineer by default, and approves', async ({ page }) => {
   await control(page, '/__plan-game-dev?mode=missing');
   await control(page, '/__plan-build-repo?name=pantry-pal');
   await agreedPlan(page);
   const build = page.locator('#plan-build');
   await expect(build.locator('.plan-waves__mode')).toHaveText('GAME DEV');
-  await expect(build.locator('.plan-waves__profile-missing')).toHaveCount(5);
-  await expect(build.locator('.plan-waves__missing-profiles')).toContainText('no task profile');
-  await expect(build.locator('.plan-waves__go')).toHaveAttribute('aria-disabled', 'true');
+  const selects = build.locator('.plan-waves__profile-select');
+  await expect(selects).toHaveCount(5);
+  for (const select of await selects.all()) await expect(select).toHaveValue('engineer');
+  await expect(build.locator('.plan-waves__missing-profiles')).toContainText('so each goes as engineer unless you pick another');
+  await selects.first().selectOption('designer');
+  await expect(build.locator('.plan-waves__missing-profiles')).not.toContainText('Shared list');
+  await expect(build.locator('.plan-waves__go')).not.toHaveAttribute('aria-disabled', 'true');
+  const approved = page.waitForRequest((request) => request.method() === 'POST' && request.url().endsWith('/build/approve'));
+  await build.locator('.plan-waves__go').click();
+  const sent = (await approved).postDataJSON() as { readonly profiles?: Readonly<Record<string, string>> };
+  expect(sent.profiles).toEqual({ 'shared-list': 'designer', 'barcode-scanning': 'engineer', 'quick-add': 'engineer', 'live-updates': 'engineer', 'offline-ticks': 'engineer' });
 });

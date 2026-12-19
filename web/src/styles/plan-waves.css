@@ -255,8 +255,8 @@ body.plan-waves-open { overflow: hidden; }
 .plan-waves__profile-label { display: grid; gap: 3px; min-width: 0; max-width: 100%; font-size: 12px; line-height: 1.3; letter-spacing: 0; text-transform: none; font-weight: 700; color: var(--muted); }
 .plan-waves__profile-select { box-sizing: border-box; width: 100%; max-width: 100%; min-width: 0; padding: 6px 8px; font-size: 14px; line-height: 1.3; letter-spacing: 0; text-transform: none; }
 .plan-waves__profile-chip { display: inline-block; max-width: 100%; font-size: 12px; font-weight: 700; line-height: 1.35; letter-spacing: 0; text-transform: none; color: var(--muted); overflow-wrap: anywhere; }
-.plan-waves__profile--missing { padding-left: 8px; border-left: 3px solid var(--band-needs-you); }
-.plan-waves__profile-missing { margin: 0; font-size: 12.5px; line-height: 1.35; font-weight: 700; color: var(--ink); overflow-wrap: anywhere; }
+/* Heists going as GC's default profile: a note under Approve, not a wait. */
+.plan-waves__missing-profiles { margin: 0; flex: 1 1 100%; font-size: 12.5px; line-height: 1.35; font-weight: 700; color: var(--ink); overflow-wrap: anywhere; }
 .plan-waves__builds { margin: 0; padding: 0; list-style: none; display: grid; gap: 3px; font-size: 12.5px; line-height: 1.35; }
 .plan-waves__build { overflow-wrap: anywhere; }
 .plan-waves__rid {

@@ -251,6 +251,15 @@ How a profile is chosen and kept:
   or `quick`). Margo assigns it in the build plan; the owner sees it on the
   waves and can override it before approving. Software plans reject a heist
   `profile`.
+- **A repository turned game-dev with a plan in flight.** Heists handed over
+  before the repository joined `[game_dev] repos` keep the settings they were
+  given and need no profile. Every heist still to hand over needs one: the
+  waves offer the profile choice on such a heist, `engineer` until you or
+  Margo pick another, and Approve sends it. A Blueprint version that only
+  gives a handed-over heist a profile (or another profile) does not count as
+  changing it, so nothing is handed over again.
+- A profile you pick for a heist you leave unticked stays picked for the
+  next approval, until Margo rewrites that heist.
 - On dispatch, GC resolves the profile's runtime, model and thinking level
   once and records them with the job. Resume, retry, fix directives and
   supervisor restarts reuse that exact assignment.

@@ -1535,7 +1535,7 @@ describe('GAME DEV profile controls', () => {
     expect(r.actions.approveBuild).toHaveBeenCalledWith(expect.objectContaining({ profiles: {} }));
   });
 
-  it('shows GAME DEV and the missing-profile state on a game plan whose Blueprint predates game mode', () => {
+  it('offers the profile choice, engineer by default, on a game plan whose Blueprint predates game mode', async () => {
     const r = rig();
     r.draw({
       plan: { ...plan, gameDev: true },
@@ -1543,10 +1543,36 @@ describe('GAME DEV profile controls', () => {
       build: { ...buildView(), gameDev: true, profiles },
     });
     expect(r.text('.plan-waves__mode')).toEqual(['GAME DEV']);
-    expect(r.$$('.plan-waves__profile-missing')).toHaveLength(5);
-    expect(r.text('.plan-waves__missing-profiles')[0]).toContain('no task profile');
-    expect(r.$('.plan-waves__go').getAttribute('aria-disabled')).toBe('true');
-    expect(r.$$('.plan-waves__profile-select')).toHaveLength(0);
+    expect(r.$$('.plan-waves__profile-missing')).toHaveLength(0);
+    expect(r.$$('.plan-waves__profile-select').map((select) => (select as HTMLSelectElement).value)).toEqual(['engineer', 'engineer', 'engineer', 'engineer', 'engineer']);
+    expect(r.text('.plan-waves__missing-profiles')[0]).toBe('The Blueprint gives these heists no task profile, so each goes as engineer unless you pick another: Shared list, Barcode scanning, Quick add, Live updates, Offline ticks.');
+    expect(r.$('.plan-waves__go').getAttribute('aria-disabled')).toBeNull();
+    const shared = r.$<HTMLSelectElement>('.plan-waves__card[data-key="shared-list"] .plan-waves__profile-select');
+    shared.value = 'designer';
+    shared.dispatchEvent(new Event('change', { bubbles: true }));
+    r.$('.plan-waves__go').click();
+    await r.settle();
+    expect(r.actions.approveBuild).toHaveBeenCalledWith(expect.objectContaining({
+      profiles: { 'shared-list': 'designer', 'barcode-scanning': 'engineer', 'quick-add': 'engineer', 'live-updates': 'engineer', 'offline-ticks': 'engineer' },
+    }));
+  });
+
+  it('needs no profile on heists handed over before game mode and offers one on the rest', async () => {
+    const r = rig();
+    const handed = { 'shared-list': 'handed-over' as const, 'barcode-scanning': 'handed-over' as const };
+    r.draw({
+      plan: { ...plan, gameDev: true },
+      blueprint: revision(3, agreed),
+      build: { ...buildView({}, handed), gameDev: true, profiles },
+    });
+    expect(r.$$('.plan-waves__profile-select')).toHaveLength(3);
+    expect(r.text('.plan-waves__card[data-key="shared-list"] .plan-waves__profile-chip')).toEqual(['No task profile: handed over before game mode']);
+    expect(r.text('.plan-waves__missing-profiles')[0]).toContain(': Quick add, Live updates, Offline ticks.');
+    r.$('.plan-waves__go').click();
+    await r.settle();
+    expect(r.actions.approveBuild).toHaveBeenCalledWith(expect.objectContaining({
+      profiles: { 'quick-add': 'engineer', 'live-updates': 'engineer', 'offline-ticks': 'engineer' },
+    }));
   });
 
   it('leaves a software plan waves without any GAME DEV or profile wrapper', () => {
