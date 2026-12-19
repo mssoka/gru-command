@@ -51,6 +51,13 @@ there, with or without a managed repository), two panes side by side
 Blueprint (the rest, about 1000 px at 1440). The room fits the window: the
 page does not scroll, the conversation's log and a long chapter scroll
 inside their panes, and the composer, the road and Next stay on screen.
+Below 720 px tall, or under 1100 px wide (a phone, 200% zoom), fitting
+the room to the window left the chapter one to four lines (review
+2026-12-19), so there the page scrolls instead: the chapter keeps half the
+window or more (at most what leaves the road and Next on screen with it),
+the page opens at its top, and Margo's pane keeps the window's height with
+the composer on screen (beside the Blueprint it stays put as the page
+scrolls; a phone's Margo view does not scroll the page).
 
 - **Margo's conversation**: the messages, a composer, her words live while
   she thinks (read from the stream), and **Ask her again** when messages or

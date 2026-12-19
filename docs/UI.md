@@ -714,9 +714,11 @@ whose card types the client uses too.
   while it was out stay), attachment chips above the input, and stick-to-bottom with
   **↓ Latest** while the reader is in history (kept when a phone's switch
   shows the log again or its box changes size). The room fits the window at
-  1100px and wider: two panes, Margo (380 px) and the Blueprint; the page
-  does not scroll, the log and a long chapter scroll inside, and the
-  composer stays at the pane's foot. A requirement id she names that the
+  1100px and wider and 720px tall or more: two panes, Margo (380 px) and
+  the Blueprint; the page does not scroll, the log and a long chapter
+  scroll inside, and the composer stays at the pane's foot. Shorter or
+  narrower, the page scrolls to give the chapter half the window or more,
+  opening at its top, and Margo's pane keeps the window's height. A requirement id she names that the
   Blueprint has ("R7") is a link (`.plan-msg__place`) to it in
   Requirements.
 - **Blueprint** — six chapters on a road (`web/src/ui/plan-chapters.ts`;
@@ -912,9 +914,11 @@ screen.
   the end screen, the answers in the Decisions chapter), a dark-theme
   watch that nothing in the deck fades, the room fitting the window (no
   page scroll; the log and a long chapter scroll inside, the composer,
-  road and Next on screen) at 1440x900 and 1280x560, and the phone
-  layout (the Margo | Blueprint switch, the waiting line, the coins and
-  Next on screen) against the mock's plan routes
+  road and Next on screen) at 1440x760, the page scrolling at 1280x560
+  and 720x450 (200%) to give the chapter half the window, opening at its
+  top with Margo's composer on screen, and the phone layout (the Margo |
+  Blueprint switch, the waiting line, the coins, a chapter half the screen
+  and Next a scroll away) against the mock's plan routes
   (`web/mock/plans.ts`). It also measures the PLAN and BUILD tabs on `/`
   and `/plan` side by side at every breakpoint's edges from 360 to
   1920px (same place, same size, right after the brand, a full row half

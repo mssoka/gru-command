@@ -226,6 +226,8 @@ test('on a phone the room shows Margo or the Blueprint by a switch, with no side
   await expect(page.locator('#plan-talk')).toBeHidden();
   await expect(page.locator('#plan-doc')).toBeVisible();
   await expect(page.locator('#plan-waiting-count')).toHaveText('Waiting on you · 2');
+  // It opens at its top: the Waiting line under the bar, not behind it.
+  expect(await page.evaluate(() => window.scrollY)).toBe(0);
   await expect(page.locator('#plan-deck-open')).toBeInViewport();
   await expect(page.locator('#plan-stage')).toBeHidden();
   // Version 1 opens at the stop that waits on the owner (owner ruling
@@ -241,7 +243,11 @@ test('on a phone the room shows Margo or the Blueprint by a switch, with no side
   await expect(page.locator('#plan-chapter-back')).toBeInViewport({ ratio: 1 });
   const doc = await geometry();
   expect(doc.overflow).toBe(false);
-  expect(doc.pageScrolls).toBe(false);
+  // The chapter keeps half the screen or more (review 2026-12-19: fitted
+  // to the window it had about 190px): the Blueprint's page scrolls to it
+  // and to Next, while Margo's view above stays put.
+  expect(doc.pageScrolls).toBe(true);
+  expect(await page.locator('#plan-chapter-panel').evaluate((panel) => panel.clientHeight)).toBeGreaterThanOrEqual(844 / 2 - 1);
   // The room leaves room for the bar as drawn, three rows here: the page
   // measures it (#693), as BUILD does, rather than guess 72px.
   const chrome = () => page.evaluate(() => ({
@@ -337,7 +343,7 @@ test('desktop: the page stays put; the conversation and a long chapter each scro
   expect(await page.locator('#plan-chapter-panel').evaluate((panel) => panel.scrollTop)).toBe(0);
 });
 
-test('desktop short window: the page still stays put, each pane keeps a usable height, and the composer and Next are on screen (owner ruling 2026-12-19)', async ({ page }) => {
+test('desktop short window: the chapter keeps half the window, the page scrolls to the road and Next, and Margo\'s pane stays on screen with its composer (review 2026-12-19)', async ({ page }) => {
   await page.setViewportSize({ width: 1280, height: 560 });
   await pair(page);
   await page.goto('/plan');
@@ -347,12 +353,53 @@ test('desktop short window: the page still stays put, each pane keeps a usable h
   await expect(page.locator('#plan-doc-title')).toHaveText('Blueprint · version 1');
   await expect(page.locator('#plan-log .plan-msg--planner:not(#plan-live)')).toHaveCount(1);
 
+  // Fitted to 560px the chapter had 183px, a few lines: under 720px tall
+  // the page scrolls instead, and opens at its top.
   const short = await roomGeometry(page);
-  expect(short.pageScrolls).toBe(false);
+  expect(short.pageScrolls).toBe(true);
+  expect(await page.evaluate(() => window.scrollY)).toBe(0);
   expect(short.log.height).toBeGreaterThanOrEqual(160);
-  expect(short.chapter.height).toBeGreaterThanOrEqual(120);
+  expect(short.chapter.height).toBeGreaterThanOrEqual(560 / 2 - 1);
+  expect([short.chapter.overflowY, short.chapter.scrolls]).toEqual(['auto', true]);
   await expect(page.locator('#plan-send')).toBeInViewport({ ratio: 1 });
+  // Scrolled to the end: the road under the bar, Next and the composer on screen.
+  await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight));
+  const end = await roomGeometry(page);
+  expect(end.road.top).toBeGreaterThanOrEqual(end.barBottom);
   await expect(page.locator('#plan-chapter-next')).toBeInViewport({ ratio: 1 });
+  await expect(page.locator('#plan-send')).toBeInViewport({ ratio: 1 });
+});
+
+test('at 200% zoom (720 by 450): the Blueprint opens at its top with the chapter half the window, and Margo\'s view fits the window, composer on screen (review 2026-12-19)', async ({ page }) => {
+  await page.setViewportSize({ width: 720, height: 450 });
+  await pair(page);
+  await page.goto('/plan');
+  await startPlan(page, 'Pantry Pal');
+  await page.locator('#plan-input').fill('A household app that knows what is in the pantry.');
+  await page.locator('#plan-send').click();
+  await expect(page.locator('#plan-doc-title')).toHaveText('Blueprint · version 1');
+  await page.reload();
+  await expect(page.locator('#plan-doc-title')).toHaveText('Blueprint · version 1');
+  await page.locator('#plan-show-doc').click();
+  await page.locator('#plan-tab-requirements').click();
+  await settled(page);
+  // It opens at its top: the Waiting line under the bar (it sat behind it,
+  // the page opened 135px down), and the chapter has half the window, not a line.
+  const open = await page.evaluate(() => ({
+    scrollY: window.scrollY,
+    barBottom: document.getElementById('command-bar')!.getBoundingClientRect().bottom,
+    waiting: document.getElementById('plan-waiting-count')!.getBoundingClientRect().top,
+    panel: document.getElementById('plan-chapter-panel')!.clientHeight,
+  }));
+  expect(open.scrollY).toBe(0);
+  expect(open.waiting).toBeGreaterThanOrEqual(open.barBottom);
+  expect(open.panel).toBeGreaterThanOrEqual(450 / 2 - 1);
+  await page.locator('#plan-chapter-next').scrollIntoViewIfNeeded();
+  await expect(page.locator('#plan-chapter-next')).toBeInViewport({ ratio: 1 });
+  // Margo's view keeps the window: her log scrolls in itself, the composer on screen.
+  await page.locator('#plan-show-talk').click();
+  await expect(page.locator('#plan-send')).toBeInViewport({ ratio: 1 });
+  expect(await page.evaluate(() => document.documentElement.scrollHeight <= window.innerHeight + 1)).toBe(true);
 });
 
 test('Margo chat matches Gru\'s: bubbles, time marks, composer rules, chips above, and it fits in Arial on desktop and phone (#693)', async ({ page }) => {
