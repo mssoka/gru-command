@@ -890,7 +890,10 @@ once.
 profile (runtime, model, thinking) when the job has one, as its parent
 does; otherwise on the minion role's config. A profile record that cannot
 be read, or a profile that cannot spawn, ends the child with that named
-error (`TaskProfileError`) as its result.
+error (`TaskProfileError`) as its result. Either runtime holds a child to
+its authority: a read-only child gets only read, grep, find and ls
+(claude-code: `Read`, `Grep`, `Glob`, with no MCP servers), and a writer
+gets the minion set. Its final report is collected on both.
 
 - **Parentage is a relationship, not another role.** A child is a
   minion-role session whose agent row carries `parentage = 'child'` and

@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from 'vitest';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
 import { configPathFor, loadConfig, type Role, type RuntimeId } from '../src/config.js';
@@ -12,6 +12,7 @@ import { RuntimeRegistry, SessionToolError, decideSessionTools } from '../src/ru
 import { CHILD_WORKER_TOOL_NAMES, CHILD_WORKER_TOOLS, type AgentHandle, type AgentRuntime, type ManagedWorkflowSession, type NativeAgentTool, type SpawnOptions } from '../src/runtime/types.js';
 import { JOB_TASK_PROFILE_EVENT, persistedTaskProfile, taskProfileEventPayload, type ResolvedTaskProfile } from '../src/game-dev.js';
 import { SessionStore } from '../src/sessions/store.js';
+import { parseTranscriptContent } from '../src/transcripts/service.js';
 import { InMemoryWorktreePort } from './helpers/in-memory-worktrees.js';
 import { makeFixtureRepo, type FixtureRepo } from './helpers/fixture-repo.js';
 import { StubScript, makeStubModelRuntime, type StubResponder } from './helpers/stub-model.js';
@@ -306,6 +307,57 @@ describe('registry session tools (issue #161)', () => {
       expect(childSpawn.options).toMatchObject({ model: 'gru-stub/stub-model', thinkingLevel: 'high' });
     } finally {
       await f.registry.disposeHandle(parent);
+    }
+  });
+
+  it('a read-only child is held to reading on either runtime, a writer gets the minion set, and each reports back (lead review item 2)', async () => {
+    const doubleLog = join(mkdtempSync(join(tmpdir(), 'gru-session-tools-double-')), 'double-log.jsonl');
+    const previousLog = process.env['CLAUDE_DOUBLE_LOG'];
+    process.env['CLAUDE_DOUBLE_LOG'] = doubleLog;
+    cleanup.push(() => { if (previousLog === undefined) delete process.env['CLAUDE_DOUBLE_LOG']; else process.env['CLAUDE_DOUBLE_LOG'] = previousLog; });
+    for (const runtime of ['pi', 'claude-code'] as const) {
+      for (const authority of ['read-only', 'writer'] as const) {
+        const label = `${runtime}, ${authority}`;
+        // The child's first call tries to write in its lane; its next call reports.
+        let tried = false;
+        const responder: StubResponder = () => {
+          if (tried) return { deltas: [`report: ${authority} child done`] };
+          tried = true;
+          return { deltas: [], toolCall: { id: 'try-write', name: 'bash', args: { command: 'touch written-by-child' } } };
+        };
+        const f = await fixture({ roleRuntime: runtime, script: responder });
+        await f.job('job-1');
+        f.ledger.registerAgent({ id: 'minion-1', role: 'minion', jobId: 'job-1', parentage: 'top-level' });
+        const admission = f.children.request({ parentAgentId: 'minion-1', jobId: 'job-1', purpose: 'try to write', authority,
+          task: 'Write a file, then report.', idempotencyKey: `k-${runtime}-${authority}` });
+        const deadline = Date.now() + 15_000;
+        while (f.ledger.getChildWorker(admission.record.id)?.resultState === null) {
+          if (Date.now() > deadline) throw new Error(`${label}: the child never recorded a result`);
+          await new Promise((resolve) => setTimeout(resolve, 10));
+        }
+        const record = f.ledger.getChildWorker(admission.record.id)!;
+        expect(record.resultState, `${label}: ${record.resultSummary}`).toBe('done');
+        const spawn = f.registry.seen.find((seen) => seen.options.agentId === record.id)!;
+        expect(spawn.runtime, label).toBe(runtime);
+        expect(spawn.options.roleTools, label).toEqual(authority === 'read-only' ? ['read', 'grep', 'find', 'ls'] : undefined);
+        if (runtime === 'pi') {
+          // pi runs the child's own bash call only for a writer: a read-only
+          // child's call comes back an error and writes nothing.
+          const { entries } = parseTranscriptContent(readFileSync(record.resultRef!, 'utf-8'));
+          const call = entries.find((entry) => entry.kind === 'tool_result' && entry.toolName === 'bash')!;
+          expect(call.isError, `${label}: ${call.text}`).toBe(authority === 'read-only');
+          if (authority === 'writer') expect(existsSync(join(f.worktrees.getWorktree(record.id)!.path, 'written-by-child')), label).toBe(true);
+          expect(record.resultSummary, label).toBe(`report: ${authority} child done`);
+        } else {
+          // claude-code gets only the mapped built-ins, and no MCP servers.
+          const argv = (readFileSync(doubleLog, 'utf-8').trim().split('\n').map((line) => JSON.parse(line) as { argv: string[]; prompt: string }))
+            .filter((entry) => entry.prompt.includes(record.id)).at(-1)!.argv;
+          expect(argv[argv.indexOf('--tools') + 1], label).toBe(authority === 'read-only' ? 'Read,Grep,Glob' : 'Read,Bash,Edit,Write,Grep,Glob');
+          expect(argv, label).toContain('--strict-mcp-config');
+          expect(argv, label).not.toContain('--mcp-config');
+          expect(record.resultSummary, label).toContain('Child worker briefing');
+        }
+      }
     }
   });
 

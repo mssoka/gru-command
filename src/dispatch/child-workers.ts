@@ -233,6 +233,12 @@ export function countAssistantEntries(sessionFile: string | null): number | null
   }
 }
 
+/** A trailing transcript entry that is not part of the report: a raw
+ * stream frame, or a claude-code turn's successful result frame. */
+function isInertTrailer(entry: { readonly kind: string; readonly text: string; readonly isError: boolean }): boolean {
+  return entry.kind === 'other' || (entry.kind === 'system' && !entry.isError && entry.text === 'turn result: success');
+}
+
 /**
  * Extract the child's own FINAL report from the transcript suffix after
  * `fromAssistantIndex` — the entries THIS child turn produced. The report
@@ -252,10 +258,12 @@ export function extractFinalReport(
     const { entries, tornLines } = parseTranscriptContent(readFileSync(sessionFile, 'utf-8'));
     if (tornLines > 0) return null;
     const last = entries.at(-1);
-    // Trailing non-message frames (claude raw stream frames) are inert:
-    // the final message itself must still be the assistant report.
+    // Trailing non-message frames (claude raw stream frames) are inert, and
+    // so is a claude-code turn's own SUCCESS result frame, which follows its
+    // last assistant message; a failed turn's result is not, so it refuses.
+    // The final message itself must still be the assistant report.
     let candidateIndex = entries.length - 1;
-    while (candidateIndex >= 0 && entries[candidateIndex]?.kind === 'other') candidateIndex -= 1;
+    while (candidateIndex >= 0 && isInertTrailer(entries[candidateIndex]!)) candidateIndex -= 1;
     const candidate = entries[candidateIndex];
     if (last === undefined || candidate === undefined || candidate.kind !== 'assistant') return null;
     // Count assistant entries up to and including the candidate — it must

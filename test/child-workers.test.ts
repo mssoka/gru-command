@@ -18,6 +18,7 @@ import {
   ChildWorkerService,
   MAX_CHILDREN_PER_PARENT,
   READ_ONLY_CHILD_TOOLS,
+  extractFinalReport,
 } from '../src/dispatch/child-workers.js';
 import type { DispatchService } from '../src/dispatch/service.js';
 import type { WaveRunner } from '../src/dispatch/perkins.js';
@@ -1135,6 +1136,28 @@ describe('tracked child workers: lifecycle, results and recovery', () => {
     expect(ledger2.countChildWorkers().lifetimeCreations).toBe(1);
     expect(ledger2.getChildWorker(admission.record.id)!.resultState).toBe('done');
     reopened.close();
+  });
+});
+
+describe('tracked child workers: the final report on claude-code (lead review item 2)', () => {
+  it('reads a claude-code child\'s report past the turn\'s success result frame, and refuses one whose turn failed', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'gru-child-claude-report-'));
+    try {
+      const file = join(dir, 'claude.jsonl');
+      const frames = (result: Record<string, unknown>) => [
+        { type: 'session', version: 1, id: 's-1', cwd: dir },
+        { type: 'system', subtype: 'init', session_id: 's-1', tools: ['Read', 'Grep', 'Glob'] },
+        { type: 'user', message: { role: 'user', content: 'Child worker briefing — c-1' } },
+        { type: 'assistant', message: { role: 'assistant', content: [{ type: 'text', text: 'the lane reads clean' }] } },
+        { type: 'result', session_id: 's-1', ...result },
+      ].map((frame) => JSON.stringify(frame)).join('\n');
+      writeFileSync(file, `${frames({ subtype: 'success', is_error: false, result: 'the lane reads clean' })}\n`);
+      expect(extractFinalReport(file, 0)).toBe('the lane reads clean');
+      writeFileSync(file, `${frames({ subtype: 'error_during_execution', is_error: true })}\n`);
+      expect(extractFinalReport(file, 0)).toBeNull();
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });
 
