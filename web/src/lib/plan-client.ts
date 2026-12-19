@@ -221,6 +221,8 @@ export type PlanTurnStateJson = 'idle' | 'queued' | 'thinking';
 export interface PlanTurnJson {
   readonly state: PlanTurnStateJson;
   readonly partial: string;
+  /** While a quiet window is armed for owner answers: when it fires. */
+  readonly answersWakeAt?: string;
 }
 
 export interface PlanConversationJson {
@@ -233,7 +235,7 @@ export interface PlanConversationJson {
 }
 
 export type PlanStreamEventJson =
-  | { readonly type: 'turn'; readonly state: PlanTurnStateJson; readonly partial: string }
+  | { readonly type: 'turn'; readonly state: PlanTurnStateJson; readonly partial: string; readonly answersWakeAt?: string }
   | { readonly type: 'delta'; readonly text: string }
   | { readonly type: 'tool'; readonly name: string }
   | { readonly type: 'plan' };

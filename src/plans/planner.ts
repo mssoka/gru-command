@@ -80,10 +80,12 @@ export interface PlanTurnView {
   readonly state: PlanTurnState;
   /** What the planner has said so far in the turn that is running. */
   readonly partial: string;
+  /** While a quiet window is armed for owner answers: when it fires. */
+  readonly answersWakeAt?: string;
 }
 
 export type PlanStreamEvent =
-  | { readonly type: 'turn'; readonly state: PlanTurnState; readonly partial: string }
+  | { readonly type: 'turn'; readonly state: PlanTurnState; readonly partial: string; readonly answersWakeAt?: string }
   | { readonly type: 'delta'; readonly text: string }
   /** The planner started a tool: she is working, not stuck. What she said
    * before it was working talk; her reply starts again after it. */
@@ -620,8 +622,9 @@ export function createPlanner(options: PlannerOptions): Planner {
   let served: { readonly handleId: string; readonly planId: string } | null = null;
   /** Turns that followed by themselves since the owner last asked for one. */
   const followUps = new Map<string, number>();
-  /** Quiet timers armed while a deck still has waiting cards after an answer. */
-  const answerTimers = new Map<string, ReturnType<typeof setTimeout>>();
+  /** Quiet timers armed while a deck still has waiting cards after an answer,
+   * with the instant each fires. */
+  const answerTimers = new Map<string, { readonly timer: ReturnType<typeof setTimeout>; readonly at: number }>();
   let disposed = false;
   let idleWaiters: (() => void)[] = [];
 
@@ -636,8 +639,10 @@ export function createPlanner(options: PlannerOptions): Planner {
   }
 
   function turnOf(planId: string): PlanTurnView {
-    if (running?.planId === planId) return { state: 'thinking', partial: running.partial };
-    return { state: queue.includes(planId) ? 'queued' : 'idle', partial: '' };
+    const armed = answerTimers.get(planId);
+    const wake = armed === undefined ? {} : { answersWakeAt: new Date(armed.at).toISOString() };
+    if (running?.planId === planId) return { state: 'thinking', partial: running.partial, ...wake };
+    return { state: queue.includes(planId) ? 'queued' : 'idle', partial: '', ...wake };
   }
 
   function announce(planId: string): void {
@@ -650,7 +655,7 @@ export function createPlanner(options: PlannerOptions): Planner {
     const planId = payload?.planId;
     if (typeof planId !== 'string') return;
     emit(planId, { type: 'plan' });
-    if (event.kind === 'plan.archived') clearAnswerTimer(planId);
+    if (event.kind === 'plan.archived' && clearAnswerTimer(planId)) announce(planId);
     if (event.kind === 'plan.question.answered' && typeof payload?.wakeClaim === 'object' && payload.wakeClaim !== null) {
       wakeOnOwnerAnswer(planId, typeof payload.key === 'string' ? payload.key : null);
     }
@@ -675,12 +680,12 @@ export function createPlanner(options: PlannerOptions): Planner {
     return 'Margo has not answered your latest messages yet. Try again when you are ready.';
   }
 
-  function clearAnswerTimer(planId: string): void {
-    const timer = answerTimers.get(planId);
-    if (timer !== undefined) {
-      clearTimeout(timer);
-      answerTimers.delete(planId);
-    }
+  function clearAnswerTimer(planId: string): boolean {
+    const armed = answerTimers.get(planId);
+    if (armed === undefined) return false;
+    clearTimeout(armed.timer);
+    answerTimers.delete(planId);
+    return true;
   }
 
   /** Claim pending owner-answer wakes and queue one turn for them. Claims
@@ -729,7 +734,7 @@ export function createPlanner(options: PlannerOptions): Planner {
       return;
     }
     if (ledger.planAnswerWakeClaims(planId).length === 0) return;
-    clearAnswerTimer(planId);
+    const hadTimer = clearAnswerTimer(planId);
     // A conflict answered with a change starts its turn at once, whatever
     // else waits: a minion is held on it. It still claims any pending
     // answers with it, so the deck is one coalesced turn.
@@ -738,15 +743,21 @@ export function createPlanner(options: PlannerOptions): Planner {
       && question.answer !== null && !conflictLeftAsIs(question.card, question.answer));
     const waiting = view.questions.some((question) => question.status === 'open' && question.parkedAt === null);
     if (conflictChange || !waiting) {
+      if (hadTimer) announce(planId);
       wakeForAnswers(planId);
       return;
     }
+    const at = Date.now() + PLANNER_ANSWER_QUIET_MS;
     const timer = setTimeout(() => {
+      const armed = answerTimers.get(planId);
+      if (armed?.timer !== timer) return;
       answerTimers.delete(planId);
+      announce(planId);
       wakeForAnswers(planId);
     }, PLANNER_ANSWER_QUIET_MS);
     timer.unref?.();
-    answerTimers.set(planId, timer);
+    answerTimers.set(planId, { timer, at });
+    announce(planId);
   }
 
   function schedule(planId: string): void {
@@ -1022,7 +1033,10 @@ export function createPlanner(options: PlannerOptions): Planner {
         if (ledger.planAnswerWakeClaims(planId).length > 0) wakeOnOwnerAnswer(planId);
         // A conflict answer with a change (including one recorded before
         // wake claims existed) owes its turn at once: the minion is held.
-        if (pendingConflictAnswers(view).length > 0) schedule(planId);
+        if (pendingConflictAnswers(view).length > 0) {
+          if (clearAnswerTimer(planId)) announce(planId);
+          schedule(planId);
+        }
       }
     },
     retry(planId): void {
@@ -1052,7 +1066,7 @@ export function createPlanner(options: PlannerOptions): Planner {
     dispose(): void {
       disposed = true;
       unsubscribeBus();
-      for (const timer of answerTimers.values()) clearTimeout(timer);
+      for (const armed of answerTimers.values()) clearTimeout(armed.timer);
       answerTimers.clear();
       queue.length = 0;
       listeners.clear();

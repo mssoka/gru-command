@@ -623,6 +623,23 @@ describe('the Plan room page', () => {
     expect(h.text('.plan-talk__status')).toBe('');
   });
 
+  it('hides Ask her again while the quiet window is armed and shows it when the turn fails with answers owed', async () => {
+    const h = harness();
+    h.setOwedAnswers(2);
+    h.client.messages.mockResolvedValue({
+      messages: [], turn: { state: 'idle', partial: '', answersWakeAt: '2026-12-15T12:01:30.000Z' }, owed: 0, owedAnswers: 2,
+    });
+    await h.view.start();
+    expect(h.$('#plan-retry').hidden).toBe(false);
+    expect(h.$('#plan-retry button').hidden).toBe(true);
+    expect(h.text('.plan-talk__retry-text')).toBe(`${PLANNER_NAME} reads your answers when the deck is done, or in about a minute.`);
+    // The window fires and the turn fails, leaving the answers owed: now Offer her again.
+    h.stream().onEvent({ type: 'turn', state: 'idle', partial: '' });
+    expect(h.$('#plan-retry').hidden).toBe(false);
+    expect(h.$('#plan-retry button').hidden).toBe(false);
+    expect(h.text('.plan-talk__retry-text')).toBe(`${PLANNER_NAME} has not drawn your last 2 answers into the plan yet.`);
+  });
+
   it('offers to ask again when unread answers are owed and no message waits', async () => {
     const h = harness();
     h.setOwedAnswers(1);

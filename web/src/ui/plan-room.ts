@@ -1018,7 +1018,7 @@ export class PlanRoomView {
     switch (event.type) {
       case 'turn': {
         const wasRunning = this.turn.state === 'thinking';
-        this.turn = { state: event.state, partial: event.partial };
+        this.turn = { state: event.state, partial: event.partial, ...(event.answersWakeAt === undefined ? {} : { answersWakeAt: event.answersWakeAt }) };
         if (event.state === 'thinking') {
           this.liveTurn = { partial: event.partial, working: wasRunning ? this.liveTurn.working : null, settling: false };
         } else {
@@ -1748,9 +1748,15 @@ export class PlanRoomView {
       }
       this.live.replaceChildren(...parts);
     }
-    const retry = state === 'idle' && !live.settling && (this.owed > 0 || this.owedAnswers > 0) && this.view?.plan.status === 'planning';
-    this.retryRow.hidden = !retry;
-    if (retry) {
+    const planning = this.view?.plan.status === 'planning';
+    const armedWake = state === 'idle' && !live.settling && planning && this.turn.answersWakeAt !== undefined;
+    const retry = state === 'idle' && !live.settling && !armedWake && planning && (this.owed > 0 || this.owedAnswers > 0);
+    this.retryRow.hidden = !retry && !armedWake;
+    this.retryRow.classList.toggle('plan-talk__wake', armedWake);
+    this.retryButton.hidden = armedWake;
+    if (armedWake) {
+      this.retryText.textContent = `${PLANNER_NAME} reads your answers when the deck is done, or in about a minute.`;
+    } else if (retry) {
       const messages = this.owed === 1 ? 'message' : `${this.owed} messages`;
       const answers = this.owedAnswers === 1 ? 'answer' : `${this.owedAnswers} answers`;
       this.retryText.textContent = this.owed > 0 && this.owedAnswers > 0

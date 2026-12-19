@@ -49,9 +49,10 @@ there, with or without a managed repository):
 
 - **Margo's conversation**: the messages, a composer, her words live while
   she thinks (read from the stream), and **Ask her again** when messages or
-  owner card answers are owed and no turn is running. A line says the
-  conversation is about this plan only; factory alerts and the Gru chat stay
-  in BUILD.
+  owner card answers are owed and no turn is running or armed; while a quiet
+  window is armed the page says "Margo reads your answers when the deck is
+  done, or in about a minute." instead. A line says the conversation is about
+  this plan only; factory alerts and the Gru chat stay in BUILD.
 - **The Blueprint**: the current revision, as a formatted page. The pane
   holds two mounts (`web/src/ui/plan-blueprint.ts`): **How it works**
   (`#plan-flow`, the flow diagram, below; hidden while the revision has no
@@ -3077,7 +3078,7 @@ about. `about` is the part of the Blueprint an owner message is about:
 checked against that revision; a message has `questionKey` or `about`,
 never both. The message that sends the tray has `about: {kind: "notes",
 notes, revision}`, and only GC writes that one.
-`deliveredAt` is set on an owner message once a turn that read it replied. `turn` is `{state, partial}`: `idle`, `queued` or `thinking`,
+`deliveredAt` is set on an owner message once a turn that read it replied. `turn` is `{state, partial, answersWakeAt?}`: `idle`, `queued` or `thinking`, with `answersWakeAt` (ISO time) while a quiet window is armed for owner answers;
 with what the planner has said so far in a running turn.
 
 ### The stream
@@ -3088,7 +3089,7 @@ page reads it with `fetch`, not `EventSource`. Events, each with JSON data:
 
 | Event | Data | Meaning |
 |---|---|---|
-| `turn` | `{type, state, partial}` | sent first, then at every change of state |
+| `turn` | `{type, state, partial, answersWakeAt?}` | sent first, then at every change of state, including a quiet window armed, cleared or fired |
 | `delta` | `{type, text}` | the planner's next words in the running turn |
 | `tool` | `{type, name}` | she started a tool: what she said so far was working talk, and her reply starts again after it |
 | `plan` | `{type}` | something recorded about the plan changed, or a heist of its build changed state: read the plan, the conversation and the build again |

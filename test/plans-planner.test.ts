@@ -1395,6 +1395,40 @@ describe('the planner wakes on owner answers', () => {
     expect(f.ledger.plansWithPendingPlannerTurns()).toEqual([]);
   });
 
+  it('shows an armed quiet window on the turn view and announces it armed, fired and cleared', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const f = fixture();
+    const id = f.start();
+    f.ledger.askPlanQuestions(id, [openCard('one'), openCard('two')]);
+    const seen: PlanStreamEvent[] = [];
+    f.planner.subscribe(id, (event) => { seen.push(event); });
+    choose(f, id, 'one', 1);
+    const armed = f.planner.turnOf(id);
+    expect(armed.state).toBe('idle');
+    expect(armed.answersWakeAt).toEqual(expect.any(String));
+    expect(Date.parse(armed.answersWakeAt!) - Date.now()).toBeGreaterThan(PLANNER_ANSWER_QUIET_MS - 5_000);
+    expect(seen.at(-1)).toMatchObject({ type: 'turn', state: 'idle', answersWakeAt: armed.answersWakeAt });
+    await vi.advanceTimersByTimeAsync(PLANNER_ANSWER_QUIET_MS);
+    await f.planner.idle();
+    expect(f.planner.turnOf(id)).toEqual({ state: 'idle', partial: '' });
+    expect(seen.some((event) => event.type === 'turn' && event.state === 'idle' && event.answersWakeAt === undefined)).toBe(true);
+
+    // Cleared when a later answer leaves no card waiting and wakes at once.
+    const other = f.start('Other');
+    f.ledger.askPlanQuestions(other, [openCard('a'), openCard('b')]);
+    const seenOther: PlanStreamEvent[] = [];
+    f.planner.subscribe(other, (event) => { seenOther.push(event); });
+    choose(f, other, 'a', 2);
+    expect(f.planner.turnOf(other).answersWakeAt).toEqual(expect.any(String));
+    choose(f, other, 'b', 3);
+    await f.planner.idle();
+    expect(f.planner.turnOf(other)).toEqual({ state: 'idle', partial: '' });
+    const turns = seenOther.filter((event): event is Extract<PlanStreamEvent, { type: 'turn' }> => event.type === 'turn');
+    expect(turns.some((event) => event.answersWakeAt !== undefined)).toBe(true);
+    expect(turns.at(-1)?.answersWakeAt).toBeUndefined();
+    expect(turns.at(-1)?.state).toBe('idle');
+  });
+
   it('names the kept answer when an answer-woken turn cannot start', async () => {
     const f = fixture();
     const id = f.start();

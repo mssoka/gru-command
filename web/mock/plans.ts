@@ -264,32 +264,38 @@ let buildRepo: string | null = null;
 let buildSize: 1 | 5 | 30 = 5;
 /** Quiet pause after an answer while cards still wait (mirrors GC). */
 const MOCK_ANSWER_QUIET_MS = 90_000;
-const answerTimers = new Map<string, ReturnType<typeof setTimeout>>();
+const answerTimers = new Map<string, { readonly timer: ReturnType<typeof setTimeout>; readonly at: number }>();
 
-function clearAnswerTimer(planId: string): void {
-  const timer = answerTimers.get(planId);
-  if (timer !== undefined) {
-    clearTimeout(timer);
-    answerTimers.delete(planId);
-  }
+function clearAnswerTimer(planId: string): boolean {
+  const armed = answerTimers.get(planId);
+  if (armed === undefined) return false;
+  clearTimeout(armed.timer);
+  answerTimers.delete(planId);
+  return true;
 }
 
 /** One coalesced turn per deck: at once when no card waits (parked cards
  * do not count), else after the quiet window since the latest answer. */
 function scheduleAnswerWake(entry: MockPlan): void {
   if (entry.record.status === 'archived') return;
-  clearAnswerTimer(entry.record.id);
+  const hadTimer = clearAnswerTimer(entry.record.id);
   const waiting = entry.questions.some((question) => question.status === 'open' && question.parkedAt === null);
   if (!waiting) {
+    if (hadTimer) emit(entry, { type: 'turn', ...turnOf(entry.record.id) });
     enqueue(entry);
     return;
   }
+  const at = Date.now() + MOCK_ANSWER_QUIET_MS;
   const timer = setTimeout(() => {
+    const armed = answerTimers.get(entry.record.id);
+    if (armed?.timer !== timer) return;
     answerTimers.delete(entry.record.id);
+    emit(entry, { type: 'turn', ...turnOf(entry.record.id) });
     if (entry.record.status === 'planning') enqueue(entry);
   }, MOCK_ANSWER_QUIET_MS);
   timer.unref?.();
-  answerTimers.set(entry.record.id, timer);
+  answerTimers.set(entry.record.id, { timer, at });
+  emit(entry, { type: 'turn', ...turnOf(entry.record.id) });
 }
 
 /** Game-dev mode for the mock (POST /__plan-game-dev): off, profiles on
@@ -442,8 +448,10 @@ function emit(entry: MockPlan, event: PlanStreamEventJson): void {
 }
 
 function turnOf(id: string): PlanTurnJson {
-  if (running === id) return { state: 'thinking', partial: plans.get(id)?.partial ?? '' };
-  return { state: queue.includes(id) ? 'queued' : 'idle', partial: '' };
+  const armed = answerTimers.get(id);
+  const wake = armed === undefined ? {} : { answersWakeAt: new Date(armed.at).toISOString() };
+  if (running === id) return { state: 'thinking', partial: plans.get(id)?.partial ?? '', ...wake };
+  return { state: queue.includes(id) ? 'queued' : 'idle', partial: '', ...wake };
 }
 
 function owed(entry: MockPlan): readonly PlanMessageJson[] {
@@ -2109,7 +2117,7 @@ async function handle(req: IncomingMessage, res: ServerResponse, url: URL): Prom
   }
   if (part === 'archive') {
     entry.record = { ...entry.record, status: 'archived', updatedAt: now() };
-    clearAnswerTimer(entry.record.id);
+    if (clearAnswerTimer(entry.record.id)) emit(entry, { type: 'turn', ...turnOf(entry.record.id) });
     for (const run of entry.research.filter((candidate) => candidate.running)) {
       updateResearchRun(entry, run.id, (candidate) => ({
         ...candidate, state: 'stopped', detail: 'the plan was archived', queries: candidate.search ? ['shared list app pricing'] : [], endedAt: now(), running: false,
@@ -4033,7 +4041,7 @@ function seedTileShapePictures(): void {
 
 export function resetPlans(): void {
   generation += 1;
-  for (const timer of answerTimers.values()) clearTimeout(timer);
+  for (const armed of answerTimers.values()) clearTimeout(armed.timer);
   answerTimers.clear();
   for (const end of [...openStreams]) end();
   plans.clear();
