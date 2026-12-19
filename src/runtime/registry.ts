@@ -1025,6 +1025,7 @@ export class RuntimeRegistry {
         ...(cwd !== undefined ? { cwd } : {}),
         ...((workflowSession?.agentId ?? options.agentId) !== undefined ? { agentId: workflowSession?.agentId ?? options.agentId } : {}),
         ...(options.roleTools !== undefined ? { roleTools: options.roleTools } : {}),
+        ...(options.untrustedLane === true ? { untrustedLane: true as const } : {}),
         ...((workflowSession?.workerVerification ?? options.workerVerification) !== undefined &&
           (options.reviewLead ?? options.isolatedReview) === undefined
           ? { workerVerification: workflowSession?.workerVerification ?? options.workerVerification } : {}),
