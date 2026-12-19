@@ -1067,7 +1067,7 @@ export class PlanRoomView {
     this.panes.hidden = false;
     this.viewSwitch.hidden = false;
     this.renderAll();
-    this.openChapter(planId);
+    this.drawAlone(() => this.openChapter(planId));
     if (this.streamAbort === null && this.reconnectTimer === null) this.openStream(generation);
     if (this.deckFor === planId) {
       this.deckFor = null;
@@ -1145,7 +1145,8 @@ export class PlanRoomView {
       if (settled || answered) this.liveTurn.settling = false;
       this.renderAll();
       // Her first version of a plan begun from nothing opens at the stop that waits.
-      if (this.planId !== null) this.openChapter(this.planId);
+      const shown = this.planId;
+      if (shown !== null) this.drawAlone(() => this.openChapter(shown));
     } catch (error) {
       if (generation !== this.generation || this.refused(error)) return;
       if (error instanceof PlanClientError && error.code === 'plan_not_found') {
@@ -1300,7 +1301,7 @@ export class PlanRoomView {
         void this.refresh();
         return;
     }
-    this.drawTurn();
+    this.drawAlone(() => this.renderTurn());
   }
 
   // ------------------------------------------------------------------
@@ -1454,15 +1455,16 @@ export class PlanRoomView {
    * is live, has said it already, and maybe something newer since. */
   private applyTurn(turn: PlanTurnJson): void {
     if (!this.streamLive) this.turn = turn;
-    this.drawTurn();
+    this.drawAlone(() => this.renderTurn());
   }
 
-  /** Draw her turn alone. A throw is said, never thrown into the stream (it
-   * would take it for a lost connection and connect again) or into a write's
+  /** Draw one part outside renderAll. A throw is said, never thrown into a
+   * read's catch (it would read again for good), into the stream (it would
+   * take it for a lost connection and connect again) or into a write's
    * catch (the write went through: "Not sent" would be untrue). */
-  private drawTurn(): void {
+  private drawAlone(draw: () => void): void {
     try {
-      this.renderTurn();
+      draw();
     } catch (error) {
       this.drawFailed(error);
     }

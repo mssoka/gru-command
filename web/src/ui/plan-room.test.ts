@@ -29,6 +29,7 @@ import { approvableNow } from '../lib/plan-waves.js';
 import { PANTRY_AGREED, exampleDocument } from '../../mock/plan-examples.js';
 import { PLANNER_NAME } from '../lib/plan-deck.js';
 import { BLUEPRINT_EMPTY_TEXT, BLUEPRINT_SHOWN_EVENT, type BlueprintView, type PlanBlueprintParts } from './plan-blueprint.js';
+import { PlanChapters } from './plan-chapters.js';
 import { mountPlanDeck, type PlanDeckOptions } from './plan-deck.js';
 import { ComposerBehaviorError, coarsePointerQuery, wireComposerBehavior } from './chat-composer-behavior.js';
 import {
@@ -1221,6 +1222,48 @@ describe('a read that fails and a draw that fails are told apart', () => {
     expect(reads(h)).toEqual(after.map((count) => count + 1));
     expect(h.$('.plan-room__notice').hidden).toBe(true);
     expect(h.text('#plan-doc-body')).toContain('the sections');
+    h.view.stop();
+  });
+
+  it('says a chapter it could not open as her first version is read could not be shown, and never reads again for it', async () => {
+    vi.useFakeTimers();
+    vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const show = vi.spyOn(PlanChapters.prototype, 'show').mockImplementation(() => { throw new Error('This chapter cannot be opened'); });
+    // A plan begun from nothing: no Blueprint yet, so no chapter opens.
+    const h = harness({ path: OTHER, reconnectDelaysMs: WAITS });
+    await h.view.start();
+    await flush();
+    expect(show).not.toHaveBeenCalled();
+    // Her first version is read: its chapter opens, and cannot.
+    const other = h.views.get(OTHER)!;
+    h.views.set(OTHER, { ...other, plan: { ...other.plan, blueprintRevision: 1 }, blueprint: { planId: OTHER, revision: 1, createdAt: 't', format: 1, body: '# Invoice export' } });
+    h.stream().onEvent({ type: 'plan' });
+    await flush();
+    expect(show).toHaveBeenCalledTimes(1);
+    const after = reads(h);
+    await vi.advanceTimersByTimeAsync(120_000);
+    expect(reads(h)).toEqual(after);
+    expect(h.text('.plan-room__notice')).toBe('The plan could not be shown. This chapter cannot be opened. Reload the page, or tell Gru if it keeps happening.');
+    // The next read draws again, and a draw that works takes the notice down.
+    show.mockRestore();
+    h.stream().onEvent({ type: 'plan' });
+    await flush();
+    expect(h.$('.plan-room__notice').hidden).toBe(true);
+    h.view.stop();
+  });
+
+  it('opens a plan whose chapter it cannot open: says it could not be shown and still listens for it', async () => {
+    vi.useFakeTimers();
+    vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    vi.spyOn(PlanChapters.prototype, 'show').mockImplementation(() => { throw new Error('This chapter cannot be opened'); });
+    const h = harness({ reconnectDelaysMs: WAITS });
+    await h.view.start();
+    await flush();
+    expect(h.text('.plan-room__notice')).toBe('The plan could not be shown. This chapter cannot be opened. Reload the page, or tell Gru if it keeps happening.');
+    expect(h.streams).toHaveLength(1);
+    const after = reads(h);
+    await vi.advanceTimersByTimeAsync(120_000);
+    expect(reads(h)).toEqual(after);
     h.view.stop();
   });
 
