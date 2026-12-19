@@ -760,7 +760,7 @@ async function main(): Promise<number> {
     lesson: () => dailyLessons.view(),
     enabled: () => config.lessons.enabled && config.lessons.dailyCardWriter,
     wantPhrases: breakRoomGiphyKey !== null,
-    names: () => managedRepos.names(),
+    names: () => live.names(),
     tryPlace: () => registry.tryReserveResident(),
     tryTurn: (id) => reviewTurnIfFree(pacing.gate, id),
     // Bob's runtime, model and thinking, on Perkins's pool role (as Vector):
