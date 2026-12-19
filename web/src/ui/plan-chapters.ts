@@ -216,6 +216,8 @@ export class PlanChapters {
 
     // ── The footer: Back, where the reader is, and a named Next.
     this.foot = el('div', 'plan-chapter__foot');
+    // Back and Next hold the bottom: the note bar never covers them.
+    this.foot.dataset['keepClear'] = '';
     this.backButton = el('button', 'pp-btn pp-btn--secondary plan-chapter__back');
     this.backButton.type = 'button';
     this.backButton.id = 'plan-chapter-back';

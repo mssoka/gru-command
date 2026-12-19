@@ -1298,13 +1298,16 @@ archived plan show none, and the tray shows only under the latest.
   there is no room above. It never covers a button, a link, a field or
   Margo's yellow words: it slides along the row past one, or goes a row
   further off. It stays beside the words, within the column of the part
-  they are in. On a touch screen it never covers the selected words,
-  and then no control. It sits at the bottom of the screen, clear of the
-  system's own selection menu; when the words, or a control such as a
-  note's buttons, are under it there, it goes across the part's column
-  just under the controls that stand at the top (on a phone, the app's
-  own header) or under the words: in the top half first, then lower down.
-  When nothing is clear of both, it goes over a control rather than the
+  they are in. On a touch screen it never covers the selected words or
+  a chapter's Back and Next (they hold the bottom of a phone's screen, so
+  they count as its edge), and then no control. It sits at the bottom of
+  the screen, clear of the system's own selection menu; when the words,
+  Back and Next, or a control such as a note's buttons, are under it
+  there, it goes across the part's column just under the controls that
+  stand at the top (on a phone, the app's own header) or under the words:
+  in the top half first, then lower down. A gap between controls that
+  holds the bar but not its margins comes next; when nothing is clear of
+  both, it goes over a control rather than the
   words; when nothing is clear of the words (a short screen, the keyboard
   open, the words filling it), it does not show, and the block's own Add
   a note does it. Wherever words
