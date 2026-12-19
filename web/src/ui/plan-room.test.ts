@@ -21,6 +21,7 @@ import {
   type PlanViewQuestionJson,
   PLAN_STREAM_QUIET_MS,
   PlanClient,
+  parseStreamEvent,
 } from '../lib/plan-client.js';
 import type { BuildSummary, HeistState } from '../../../src/plans/build-status-types.js';
 import type { PlanBoardView } from '../lib/board-protocol.js';
@@ -967,6 +968,20 @@ describe('the Plan room page', () => {
     expect(h.$('#plan-retry').hidden).toBe(false);
     expect(h.$('#plan-retry button').hidden).toBe(false);
     expect(h.text('.plan-talk__retry-text')).toBe(`${PLANNER_NAME} has not drawn your last 2 answers into the plan yet.`);
+  });
+
+  it('shows the quiet line, not Ask her again, when the live stream\'s turn line arms the wake after a card answer', async () => {
+    const h = harness();
+    await h.view.start();
+    // One of two cards answered: GC arms the 90 s wake and says so on the
+    // stream, as the turn line it sends (read by the page's own parser).
+    h.setOwedAnswers(1);
+    const armed = parseStreamEvent('turn', JSON.stringify({ type: 'turn', state: 'idle', partial: '', answersWakeAt: '2026-12-15T12:01:30.000Z' }));
+    h.stream().onEvent(armed!);
+    h.stream().onEvent({ type: 'plan' });
+    await h.settle();
+    expect([h.$('#plan-retry').hidden, h.$('#plan-retry button').hidden, h.text('.plan-talk__retry-text')])
+      .toEqual([false, true, `${PLANNER_NAME} reads your answers when the deck is done, or in about a minute.`]);
   });
 
   it('offers to ask again when unread answers are owed and no message waits', async () => {

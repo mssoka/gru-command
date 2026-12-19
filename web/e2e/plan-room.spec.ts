@@ -779,6 +779,23 @@ test('the question deck: ask about a card, park it, change one, lock in her pick
   ]);
 });
 
+test('one card of two answered on a live page: Margo reads the answers when the deck is done, and no Ask her again is offered (review 2026-12-19, A1)', async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  await planWithCards(page, 'Pantry Pal');
+  await page.locator('#plan-deck-open').click();
+  const layer = page.locator('#plan-deck-layer');
+  await expect(layer.locator('.plan-deck__question')).toHaveText('Where does the list live?');
+  await layer.getByRole('button', { name: 'Lock it in' }).click();
+  await expect(layer.locator('.plan-deck__question')).toHaveText('How do you two sign in?');
+  // The answer arms GC's quiet window; the stream's turn line says so.
+  await page.keyboard.press('Escape');
+  await expect(layer).toBeHidden();
+  await expect(page.locator('#plan-retry')).toBeVisible();
+  await expect(page.locator('.plan-talk__retry-text')).toHaveText('Margo reads your answers when the deck is done, or in about a minute.');
+  await expect(page.locator('#plan-retry button')).toBeHidden();
+});
+
 test('dark theme: a disabled button in the room keeps a solid fill, never a faded yellow', async ({ page }) => {
   await page.setViewportSize({ width: 1440, height: 900 });
   await pair(page);
