@@ -1,10 +1,11 @@
 /**
  * The daily card's writer (daily-card.ts): at most one small call per UTC
- * day and lesson. A fresh isolated session on Bob's role and model (never
- * Gru's chat session, which it never touches) sees the lesson alone, has no
- * tools but `gc_submit_daily_card`, and its answer is checked in code. The
- * card is cached durably (daily-card-store.ts), so a restart never pays for
- * it again.
+ * day and lesson. A fresh isolated session on Bob's runtime and model,
+ * registered on Perkins's pool role (DAILY_CARD_SESSION_ROLE), never Gru's
+ * chat session or resident Bob, which it never touches, sees the lesson
+ * alone, has no tools but `gc_submit_daily_card`, and its answer is
+ * checked in code. The card is cached durably (daily-card-store.ts), so a
+ * restart never pays for it again.
  *
  * It never runs on the snapshot path: a timer checks every 5 minutes (and
  * once at start) whether the day's lesson has a card. It never waits on or
@@ -20,7 +21,8 @@ import { mkdirSync } from 'node:fs';
 import type { LogLevel } from '../logger.js';
 import { promptWithTerminalVerdict } from '../runtime/prompt-verdict.js';
 import { isRateLimitErrorText, type PacingGate, type PacingLease } from '../runtime/pacing.js';
-import type { AgentHandle, IsolatedReviewPolicy, NativeAgentTool } from '../runtime/types.js';
+import type { Role, RuntimeId } from '../config.js';
+import type { AgentHandle, IsolatedReviewPolicy, NativeAgentTool, SpawnOptions } from '../runtime/types.js';
 import type { DailyLessonView } from './daily.js';
 import {
   adageProblem,
@@ -62,8 +64,9 @@ export interface DailyCardWriterDeps {
   readonly tryPlace: () => (() => void) | null;
   /** A review turn if one is free now, or null (never a queued wait). */
   readonly tryTurn: (id: string) => Promise<{ release(): void } | null>;
-  /** A fresh isolated session on Bob's role, on `place`, which it then
-   * owns, a failed spawn included (main: the registry releases it). */
+  /** A fresh isolated session on Bob's model (dailyCardSpawnOptions), on
+   * `place`, which it then owns, a failed spawn included (main: the
+   * registry releases it). */
   readonly spawn: (policy: IsolatedReviewPolicy, place: () => void, signal: AbortSignal) => Promise<AgentHandle>;
   readonly dispose: (handle: AgentHandle) => Promise<void>;
   readonly limitPatterns?: readonly RegExp[];
@@ -302,6 +305,27 @@ export async function reviewTurnIfFree(gate: Pick<PacingGate, 'acquireReviewTurn
     if (busy.signal.aborted) return null;
     throw error;
   }
+}
+
+/** The role the session is spawned and registered on: Perkins's pool role,
+ * as Vector's isolated sessions are, never Bob's. The crew rail treats gru,
+ * silas, bob and margo as one-owner roles, so a second live bob row would
+ * show as a duplicate owner beside resident Bob, and the yield report would
+ * count its turn as Bob's. Its runtime, model and thinking are still Bob's
+ * (owner ruling 2026-12-19), passed as overrides. */
+export const DAILY_CARD_SESSION_ROLE: Role = 'perkins';
+
+/** Bob's runtime, model and thinking level, as config resolves them. */
+export interface DailyCardModel {
+  readonly runtimeId: RuntimeId;
+  readonly model: string;
+  readonly thinkingLevel: string;
+}
+
+/** The session's spawn options: isolated, in its empty folder, on Bob's
+ * runtime, model and thinking. */
+export function dailyCardSpawnOptions(bob: DailyCardModel, policy: IsolatedReviewPolicy, cwd: string, signal: AbortSignal): SpawnOptions {
+  return { cwd, signal, isolatedReview: policy, runtimeId: bob.runtimeId, model: bob.model, thinkingLevel: bob.thinkingLevel };
 }
 
 /** The empty folder the session starts in (created owner-only). */

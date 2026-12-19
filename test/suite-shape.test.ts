@@ -151,7 +151,7 @@ function shellCommandSubstitutionDepthAt(codeLines: readonly string[], lineIndex
 const PINS: Record<string, number> = {
   'break-room.test.ts': 10,
   'daily-card.test.ts': 11,
-  'daily-card-writer.test.ts': 9,
+  'daily-card-writer.test.ts': 10,
   'classify-scheduled-verification-red.test.ts': 21,
   'assert-binned-baseline.test.ts': 3,
   'classify-baseline.test.ts': 32,

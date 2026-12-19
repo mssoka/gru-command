@@ -1,7 +1,7 @@
 import { homedir } from 'node:os';
 import { basename, join } from 'node:path';
 import { chmodSync, lstatSync, mkdirSync, readFileSync, statSync } from 'node:fs';
-import { configPathFor, loadConfig, ConfigError } from './config.js';
+import { configPathFor, loadConfig, ConfigError, resolveSpawnPolicy } from './config.js';
 import { announceConfigDefaults, logConfigDefaultsOutcome, runConfigDefaultsStep } from './config-defaults.js';
 import { bootServiceEnvironment, type ServiceEnvironment } from './service-environment.js';
 import { loadOrCreateIdentity } from './identity.js';
@@ -126,7 +126,7 @@ import { JournalStore } from './lessons/journal.js';
 import { BibleStore } from './lessons/bible.js';
 import { DailyLessonCache } from './lessons/daily.js';
 import { DailyCardStore } from './lessons/daily-card-store.js';
-import { DailyCardWriter, dailyCardSessionDir, reviewTurnIfFree } from './lessons/daily-card-writer.js';
+import { DailyCardWriter, DAILY_CARD_SESSION_ROLE, dailyCardSessionDir, dailyCardSpawnOptions, reviewTurnIfFree } from './lessons/daily-card-writer.js';
 import { createBibleReferences } from './lessons/references.js';
 import {
   DreamEngine,
@@ -748,7 +748,7 @@ async function main(): Promise<number> {
     prepareWorkerTurn: laneHooks.beforeWorkerTurn,
   });
   // The Break Room card's daily line (owner rulings 2026-12-19): one small
-  // isolated session on Bob's role and model per UTC day and lesson, in
+  // isolated session on Bob's model per UTC day and lesson, in
   // Gru's voice, cached durably. The snapshot only reads the cache; the
   // session runs from the writer's own timer (started below with the other
   // helpers), takes a place and a review turn only when both are free now,
@@ -763,9 +763,16 @@ async function main(): Promise<number> {
     names: () => managedRepos.names(),
     tryPlace: () => registry.tryReserveResident(),
     tryTurn: (id) => reviewTurnIfFree(pacing.gate, id),
+    // Bob's runtime, model and thinking, on Perkins's pool role (as Vector):
+    // a second live bob row would read as a duplicate of resident Bob.
     spawn: async (policy, place, signal) => {
-      const handle = await registry.spawnWithResident('bob', { cwd: dailyCardSessionDir(join(config.dataDir, 'break-room', 'session')), signal, isolatedReview: policy }, place);
-      ledger.registerAgent({ id: handle.id, role: 'bob', label: 'daily card', sessionFile: handle.sessionFile, parentage: 'top-level' });
+      const bobRuntime = registry.runtimeIdFor('bob');
+      const bobPolicy = resolveSpawnPolicy(config, bobRuntime, 'bob');
+      const cwd = dailyCardSessionDir(join(config.dataDir, 'break-room', 'session'));
+      const handle = await registry.spawnWithResident(DAILY_CARD_SESSION_ROLE, dailyCardSpawnOptions(
+        { runtimeId: bobRuntime, model: bobPolicy.model, thinkingLevel: bobPolicy.thinkingLevel }, policy, cwd, signal,
+      ), place);
+      ledger.registerAgent({ id: handle.id, role: DAILY_CARD_SESSION_ROLE, label: 'daily card', sessionFile: handle.sessionFile, parentage: 'top-level' });
       return handle;
     },
     dispose: (handle) => registry.disposeHandle(handle),

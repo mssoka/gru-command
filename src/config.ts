@@ -329,7 +329,7 @@ export interface LessonsConfig {
   /** Maximum pointer lines injected into one briefing/directive. */
   readonly maxReferences: number;
   /** The Break Room card's daily line (owner rulings 2026-12-19): one
-   * small session on Bob's role writes a sentence of plain wisdom for the
+   * small session on Bob's model writes a sentence of plain wisdom for the
    * day's lesson (src/lessons/daily-card-writer.ts). Off: no call is made
    * and the card shows GC's own words for the lesson's mood. */
   readonly dailyCardWriter: boolean;

@@ -3,7 +3,15 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { DailyCardStore, DAILY_CARD_STORE_KEEP } from '../src/lessons/daily-card-store.js';
-import { DailyCardWriter, DAILY_CARD_ATTEMPTS, DAILY_CARD_RETRY_MS, reviewTurnIfFree, type DailyCardWriterDeps } from '../src/lessons/daily-card-writer.js';
+import {
+  DailyCardWriter,
+  DAILY_CARD_ATTEMPTS,
+  DAILY_CARD_RETRY_MS,
+  DAILY_CARD_SESSION_ROLE,
+  dailyCardSpawnOptions,
+  reviewTurnIfFree,
+  type DailyCardWriterDeps,
+} from '../src/lessons/daily-card-writer.js';
 import { PacingGate } from '../src/runtime/pacing.js';
 import { dailyCardKey, DAILY_CARD_SUBMIT_TOOL } from '../src/lessons/daily-card.js';
 import type { DailyLessonView } from '../src/lessons/daily.js';
@@ -229,6 +237,26 @@ describe('daily card review turn', () => {
     const again = await reviewTurnIfFree(gate, 'daily-card:three');
     expect(again).not.toBeNull();
     again?.release();
+  });
+});
+
+describe('daily card session registration', () => {
+  it('runs on Bob\'s runtime, model and thinking, registered on Perkins\'s pool role, never as a second Bob', () => {
+    // The crew rail treats gru, silas, bob and margo as one-owner roles: a
+    // second live bob row would be shown as a duplicate owner beside
+    // resident Bob, and the yield report would count its turn as Bob's.
+    expect(DAILY_CARD_SESSION_ROLE).toBe('perkins');
+    const policy = { systemPrompt: 'p', tools: [], nativeTools: [] };
+    const signal = new AbortController().signal;
+    expect(dailyCardSpawnOptions({ runtimeId: 'pi', model: 'provider/bob-model', thinkingLevel: 'low' }, policy, '/empty', signal)).toEqual({
+      cwd: '/empty', signal, isolatedReview: policy, runtimeId: 'pi', model: 'provider/bob-model', thinkingLevel: 'low',
+    });
+    const main = readFileSync(join(import.meta.dirname, '..', 'src', 'main.ts'), 'utf8');
+    expect(main).toContain("const bobRuntime = registry.runtimeIdFor('bob');");
+    expect(main).toContain("const bobPolicy = resolveSpawnPolicy(config, bobRuntime, 'bob');");
+    expect(main).toContain('registry.spawnWithResident(DAILY_CARD_SESSION_ROLE, dailyCardSpawnOptions(');
+    expect(main).toContain("ledger.registerAgent({ id: handle.id, role: DAILY_CARD_SESSION_ROLE, label: 'daily card',");
+    expect(main).not.toContain("spawnWithResident('bob'");
   });
 });
 

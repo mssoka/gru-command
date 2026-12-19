@@ -152,8 +152,11 @@ it (owner rulings 2026-12-19), and the lesson, word for word, and its
 chapter sit one click away.
 
 - **Who writes it.** Once per UTC day and lesson, one small session on
-  Bob's role and model (never Gru's chat session) sees the lesson alone,
-  has no tools but `gc_submit_daily_card`, and answers in Gru's voice:
+  Bob's runtime, model and thinking level sees the lesson alone. It is
+  registered on Perkins's pool role, as Vector's sessions are, so the crew
+  shows it as "daily card", never as a second Bob, and it never touches
+  Gru's chat or resident Bob. It has no tools but
+  `gc_submit_daily_card`, and answers in Gru's voice:
   about 1.5k tokens in and under 150 out. With a GIPHY key it also sends
   up to two GIF moods (one common word each, such as `oops` or `waiting`).
   The service runs it from its own timer (at start, then every 5 minutes
