@@ -29,14 +29,23 @@ async function say(page: Page, text: string, version: number): Promise<void> {
   await expect(page.locator('#plan-turn')).toHaveText('ready');
 }
 
-/** Pantry Pal, no repository, agreed with Margo: version 4. */
-async function agreedPlan(page: Page): Promise<string> {
+/** Pantry Pal, no repository, agreed with Margo: version 4. `game`: the
+ * owner ticks "This is a game" on New plan (the form's shot goes there). */
+async function agreedPlan(page: Page, game: TestInfo | null = null): Promise<string> {
   await page.goto('/');
   await page.locator('#pair-token').fill(MOCK_TOKEN);
   await page.locator('#pair-submit').click();
   await expect(page.locator('#chat-view')).toBeVisible();
   await page.goto('/plan');
   await page.locator('#plan-new-name').fill('Pantry Pal');
+  if (game !== null) {
+    // There while no repository is picked (the page test covers a picked
+    // one hiding it), and off until ticked.
+    await expect(page.locator('#plan-new-game-field')).toBeVisible();
+    await expect(page.locator('#plan-new-game')).not.toBeChecked();
+    await page.locator('#plan-new-game').check();
+    await page.locator('#plan-new-form').screenshot({ path: game.outputPath('new-repo', 'game-new-plan.png') });
+  }
   await page.locator('#plan-new-start').click();
   await expect(page).toHaveURL(/\/plan\/plan-[0-9a-f]{12}$/u);
   await say(page, 'A household app that knows what is in the pantry.', 1);
@@ -170,6 +179,18 @@ test('Approve names the repository GC creates; a failure is one line here and on
   await page.goto('/');
   await expect(page.locator('#board-owner .board-band__head')).toBeVisible();
   await expect(page.locator('#board-owner .board-owner__row--plan-repository')).toHaveCount(0);
+});
+
+test('a plan marked a game on New plan is a game plan before it has a repository: GAME DEV, a profile on each heist, and the proposal to list its new repository', async ({ page }, info) => {
+  await control(page, '/__plan-new-repo?ci=off');
+  await agreedPlan(page, info);
+  const build = page.locator('#plan-build');
+  await expect(build.locator('.plan-waves__mode')).toHaveText('GAME DEV');
+  await expect(build.locator('.plan-waves__profile-select').first()).toBeVisible();
+  await shot(page, info, 'game-before-the-press');
+  await build.locator('.plan-waves__go').click();
+  await expect(build.locator('.plan-waves__approved')).toContainText('To make it a game repository in config.toml too, add "pantry-pal" to repos under [game_dev] and restart GC.');
+  await shot(page, info, 'game-approved');
 });
 
 test('on a phone the repository\'s name, its words, the line to run and Try again fit one column, nothing sideways, every control 44px tall', async ({ page }, info) => {
