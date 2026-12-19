@@ -780,7 +780,8 @@ describe('game playbook and planning template', () => {
     expect(game.managedSkills?.gameDevPlaybook).toBeDefined();
     expect(game.managedSkills?.gameDevPlaybook).toContain('AGENTS.md');
     expect(game.managedSkills?.gameDevPlaybook).toContain('real renders or real frames');
-    expect(game.managedSkills?.gameDevPlaybook).toContain('Steam Deck');
+    expect(game.managedSkills?.gameDevPlaybook?.replace(/\s+/gu, ' ')).toContain('each target platform the project names (for example desktop, handheld, mobile, web)');
+    expect(game.managedSkills?.gameDevPlaybook).not.toContain('Steam Deck');
     expect(game.managedSkills?.gameDevPlaybook).toContain('deterministic simulation');
     expect(game.managedSkills?.gameDevPlaybook).toContain('game test checklist');
     expect(game.managedSkills?.gameDevPlaybook).toContain('task profile');
@@ -792,7 +793,7 @@ describe('game playbook and planning template', () => {
     expect(software.managedSkills?.gameDevPlaybook).toBeUndefined();
     const softwareNote = managedSkillsPromptNote(software.managedSkills!, 'pi');
     expect(softwareNote).not.toContain('Game development build playbook');
-    expect(softwareNote).not.toContain('Steam Deck');
+    expect(softwareNote).not.toContain('target platform');
   });
 
   it('gives the Decision boards section to a designer heist only', async () => {
@@ -849,7 +850,8 @@ describe('game playbook and planning template', () => {
     expect(playbook).toContain('AGENTS.md');
     expect(template).toContain('Design pillars');
     expect(template).toContain('player experience');
-    expect(template).toContain('Steam Deck');
+    expect(template.replace(/\s+/gu, ' ')).toContain('each target platform the project names (for example desktop, handheld, mobile, web)');
+    expect(template).not.toContain('Steam Deck');
     expect(template).toContain('Test plan');
     expect(template).toContain('"designer"');
     expect(template).toContain('"engineer"');

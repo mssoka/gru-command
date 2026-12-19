@@ -34,11 +34,11 @@ own instructions, the approved plan, or GC's safety rules.
   the built change. Tests and logs alone are not enough for something a player
   sees or hears. Capture frames where the project keeps them as evidence, and
   actually inspect them before reporting done.
-- Check the platforms the project targets. For desktop and Steam Deck or other
-  handheld targets, check the project's frame budget/performance, readable
-  UI and text at handheld size, resolution and aspect handling, controller and
-  keyboard/mouse input, and the existing build/export path. Report the real
-  checks you ran.
+- Check each target platform the project names (for example desktop,
+  handheld, mobile, web): its frame budget/performance, readable UI and text
+  at that platform's screen size, resolution and aspect handling, the input
+  it uses (keyboard/mouse, controller, touch), and the existing build/export
+  path. Report the real checks you ran.
 - Where the project states deterministic simulation, fixed timesteps, replay,
   save/load or decision-log rules, follow them and prove the rule: run the
   project's determinism or replay check, or explain the exact evidence you
@@ -50,8 +50,8 @@ own instructions, the approved plan, or GC's safety rules.
 - Run the repository's checks (build, tests, lint, and any project-specific
   verification) and report the exact commands and outcomes.
 - Report what changed, what you verified, the real frames or renders you
-  looked at (with paths or links), platform checks (desktop and Steam Deck
-  where targeted), and what still needs testing. Say which checks are for the
+  looked at (with paths or links), the platform checks for each target
+  platform the project names, and what still needs testing. Say which checks are for the
   owner to judge by playing, looking or listening; never tick an owner-only
   check for them.
 - Keep proofs, captures and working notes under the private operational

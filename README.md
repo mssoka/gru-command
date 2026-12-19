@@ -120,8 +120,9 @@ repos = ["my-game"]
 What it adds for that repository:
 
 - **Game playbook and planning template** — minions read the project's
-  `AGENTS.md`, project context, GDD and decision log, check real frames and
-  target platforms (desktop/handheld), follow the project's determinism and
+  `AGENTS.md`, project context, GDD and decision log, check real frames on
+  each target platform the project names (for example desktop, handheld,
+  mobile, web), follow the project's determinism and
   replay rules, and report what still needs owner testing. Margo's game
   template shapes design pillars, player experience, content, art/audio,
   technical limits and a test plan.
