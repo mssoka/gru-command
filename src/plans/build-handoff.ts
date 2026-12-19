@@ -263,13 +263,20 @@ function refuseStaleBoardReleases(questions: readonly PlanViewQuestion[], build:
  * the card is a board, its revision is the one shown, the option is one of
  * its own, and every released heist is in the build plan. Returns the pending
  * choice the build source reads. */
-function verifyBoardDecision(questions: readonly PlanViewQuestion[], decision: NonNullable<ApproveBody['decision']>, build: BuildPlan): PendingBoardChoice {
+function verifyBoardDecision(questions: readonly PlanViewQuestion[], decision: NonNullable<ApproveBody['decision']>, build: BuildPlan, resent: boolean): PendingBoardChoice {
   const question = questions.find((candidate) => candidate.key === decision.key);
   if (question === undefined || !isBoardCard(question.card)) {
     throw new PlanError('plan_invalid', `decision.key must name a decision board of this plan: "${decision.key}" is no board card`);
   }
   if (question.status === 'withdrawn') {
     throw new PlanError('question_withdrawn', `question "${decision.key}" was withdrawn and no longer needs an answer`);
+  }
+  // A board is decided once (#745 review): only the approval that decided
+  // it, sent again, carries its choice a second time.
+  if (question.status === 'answered' && !resent) {
+    const said = question.answer === null ? '' : describePlanAnswer(question.card, question.answer);
+    throw new PlanError('question_answered',
+      `The board “${question.card.question}” is already decided: ${said}${question.note === null ? '' : ` (note: ${question.note})`}. A different choice needs a new board: ask Margo for one.`);
   }
   if (question.cardRevision !== decision.cardRevision) {
     throw new PlanError('question_changed',
@@ -1051,7 +1058,7 @@ export function createBuildHandoff(options: BuildHandoffOptions): BuildHandoff {
     const build = doc.build;
     refuseStaleBoardReleases(view.questions, build);
     const boardDecisionInput = input.decision;
-    const pendingDecision = boardDecisionInput === undefined ? undefined : verifyBoardDecision(view.questions, boardDecisionInput, build);
+    const pendingDecision = boardDecisionInput === undefined ? undefined : verifyBoardDecision(view.questions, boardDecisionInput, build, same);
     const keys = build.heists.map((heist) => heist.key);
     const titles = new Map(build.heists.map((heist) => [heist.key, heist.title]));
     const droppedStarted = droppedStartedOf(state, build);
@@ -1287,7 +1294,7 @@ export function createBuildHandoff(options: BuildHandoffOptions): BuildHandoff {
         // and everything after reads the answered plan; a refusal rolls all
         // of it back (#745).
         if (boardDecisionInput !== undefined) {
-          verifyBoardDecision(fresh.questions, boardDecisionInput, build);
+          verifyBoardDecision(fresh.questions, boardDecisionInput, build, same);
           ledger.answerPlanQuestion(planId, boardDecisionInput.key, {
             answer: { kind: 'option', optionId: boardDecisionInput.optionId },
             note: boardDecisionInput.note,

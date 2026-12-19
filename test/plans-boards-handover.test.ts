@@ -208,3 +208,25 @@ describe('released heists wait for the board\'s choice in the pipeline (#745 rev
     expect(h.ledger.getPipelineEntry(entries.get('shared-list')!.id)!.holdReason).toBe('I want to see the design first');
   });
 });
+
+describe('an answered board takes no second decision (#745 review)', () => {
+  it('refuses a different choice on a board already decided, in one line, and changes nothing', async () => {
+    const h = await handoffFixture();
+    const planId = h.agreedPlan();
+    askBoard(h, planId, ['shared-list']);
+    expect((await approveBoard(h, planId, ['shared-list'])).status).toBe(200);
+    const approvals = h.ledger.planBuildState(planId)!.approval.approvalId;
+    const entries = h.ledger.listPipelineEntries().length;
+    const view = await h.buildView(planId);
+    const again = await h.call('POST', `/api/plans/${planId}/build/approve`, {
+      surface: 'plan-room', revision: view.revision, sha256: view.sha256, selected: [], blueprintFile: false,
+      decision: { key: 'board-layout', optionId: 'list', note: null, cardRevision: 1 },
+    });
+    expect(again.status).toBe(409);
+    expect(again.body).toMatchObject({ error: 'question_answered' });
+    expect(again.body['detail']).toBe('The board “How should the pantry look?” is already decided: A grid (note: Grid for Sam.). A different choice needs a new board: ask Margo for one.');
+    expect(h.ledger.getPlanView(planId).questions.find((question) => question.key === 'board-layout')!.answer).toEqual({ kind: 'option', optionId: 'grid' });
+    expect(h.ledger.planBuildState(planId)!.approval.approvalId).toBe(approvals);
+    expect(h.ledger.listPipelineEntries().length).toBe(entries);
+  });
+});

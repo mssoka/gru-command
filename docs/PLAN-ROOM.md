@@ -2211,7 +2211,11 @@ board and the inline board in FOR YOU share `web/src/ui/plan-board.ts`:
   records commit, the build approval is recorded with
   `boardDecision: {key, optionId, note, says}`, and the notice/FEED words
   post; any refusal rolls all of it back. A stale `cardRevision` answers
-  `409 question_changed`; an unknown release answers `409
+  `409 question_changed`; a board already decided (on the board or
+  separately) takes no second decision: `409 question_answered` ("The board
+  “<question>” is already decided: <choice>. A different choice needs a new
+  board: ask Margo for one."), and only the approval that decided it, sent
+  again, carries its choice a second time; an unknown release answers `409
   plan_board_releases`; a missing tick on a released heist that has not
   started and was never handed over answers `409 build_selection`
   ("tick it too, so the choice and its heists go together"); a stale
