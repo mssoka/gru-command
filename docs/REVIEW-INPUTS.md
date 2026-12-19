@@ -706,7 +706,10 @@ only its own job; the lane token binds only that job's active lane): a
 run; `ci` binds the recorded CI observation (or a clean full verify run);
 `capture` binds a media record at that head; `link` is a bounded http(s) URL;
 `note` is bounded text. Unknown items, unbound records and every attempt to
-tick an owner-only item refuse by name. Evidence may be recorded at the lane's
+tick an owner-only item refuse by name. An item the job's latest checklist
+does not list yet (a fix commit touched new paths) takes its definition from
+the lane's `[[test_check]]` items, then GC's generic checks, so a fix round
+records its evidence before the next review freezes the item. Evidence may be recorded at the lane's
 current head after the review freezes (never for another head than the one
 the gate evaluates): the terminal gate re-evaluates the frozen item
 definitions against live evidence at the reviewed head, so a required agent

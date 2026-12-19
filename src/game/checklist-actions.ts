@@ -20,6 +20,7 @@ import {
   JOB_TEST_CHECKLIST_EVIDENCE_EVENT,
   JOB_TEST_CHECKLIST_WAIVER_EVENT,
   checklistEventSetFromLedger,
+  checklistItemDefinition,
   parseChecklistEvent,
   type TestChecklistEvidencePayload,
   type TestChecklistItem,
@@ -148,11 +149,14 @@ export function recordChecklistEvidence(input: RecordEvidenceInput): RecordEvide
   // Evidence may be recorded at any lane head: the gate re-evaluates the
   // frozen item definitions against live evidence and requires each record's
   // head to match the head being reviewed. A newer head is never refused.
-  const item = checklist.items.find((candidate) => candidate.id === input.itemId);
-  if (item === undefined) {
+  // A check the latest checklist does not list yet (a fix round that touched
+  // new paths) is defined by the lane manifest or the generic resource.
+  const item = checklist.items.find((candidate) => candidate.id === input.itemId) ??
+    checklistItemDefinition(input.manifest, input.itemId);
+  if (item === null) {
     throw new GameChecklistError(
       'checklist_unknown_item',
-      `job "${job.id}"'s test checklist has no item "${input.itemId}"`,
+      `job "${job.id}"'s test checklist has no item "${input.itemId}", and neither the lane's .gru-command/worktree.toml [[test_check]] items nor GC's generic checks define it`,
       404,
     );
   }

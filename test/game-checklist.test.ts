@@ -464,6 +464,44 @@ describe('game test checklist evidence, waivers, rendering and gate (#746)', () 
     expect(noteView.agentItems.find((item) => item.id === 'note')?.detail).toBe('passed: Manual read-through done');
   });
 
+  it('records a fix round\'s evidence for a check its new paths add, which the last frozen checklist does not list yet', () => {
+    const { ledger } = openLedger();
+    const jobId = 'job-fix-round';
+    ledger.addJob({ id: jobId, repo: 'game-fixture', title: 'Game change', briefing: 'Fix combat' });
+    // Round 1 froze H1, which touched only src/sim/**: the repo's audio-glue
+    // check (audio/**) and the generic owner checks for audio are not listed.
+    const round1 = deriveFrozenChecklist({
+      mode: 'game', manifest: manifest(), changedFiles: ['src/sim/tick.ts'],
+      seed: plannedChecklistSeed({ title: 'Combat', briefing: '' }), headSha: HEAD,
+    })!;
+    expect(round1.items.map((item) => item.id)).not.toContain('audio-glue');
+    ledger.appendCustomEvent({ kind: JOB_TEST_CHECKLIST_EVENT, jobId, payload: round1 });
+    const job = { id: jobId, repo: 'game-fixture', prUrl: null };
+    // The fix commit H2 also touches audio/**: the minion records audio-glue
+    // at H2 before round 2 freezes, so that round can pass.
+    const recorded = recordChecklistEvidence({
+      ledger, job, manifest: manifest(), jobScopes: [], headSha: OTHER_HEAD, itemId: 'audio-glue', url: 'https://example.invalid/mix',
+    });
+    expect(recorded.payload).toMatchObject({ itemId: 'audio-glue', kind: 'link', outcome: 'passed', headSha: OTHER_HEAD });
+    const round2 = deriveFrozenChecklist({
+      mode: 'game', manifest: manifest(), changedFiles: ['src/sim/tick.ts', 'audio/mix.ogg'],
+      seed: plannedChecklistSeed({ title: 'Combat', briefing: '' }), headSha: OTHER_HEAD,
+    })!;
+    ledger.appendCustomEvent({ kind: JOB_TEST_CHECKLIST_EVENT, jobId, payload: round2 });
+    const view = evaluateChecklist(checklistEventSetFromLedger(ledger, jobId)!);
+    expect(view.agentItems.find((item) => item.id === 'audio-glue')?.state).toBe('passed');
+    // The fallback keeps every other refusal: a generic owner check the
+    // latest list lacks is still an owner check, and an id nobody defines is
+    // still unknown.
+    ledger.appendCustomEvent({ kind: JOB_TEST_CHECKLIST_EVENT, jobId, payload: round1 });
+    expect(() => recordChecklistEvidence({
+      ledger, job, manifest: manifest(), jobScopes: [], headSha: OTHER_HEAD, itemId: 'gc-listen', note: 'sounds fine',
+    })).toThrow(expect.objectContaining({ code: 'owner_only_item' }));
+    expect(() => recordChecklistEvidence({
+      ledger, job, manifest: manifest(), jobScopes: [], headSha: OTHER_HEAD, itemId: 'nobody-defines-this', note: 'x',
+    })).toThrow(expect.objectContaining({ code: 'checklist_unknown_item' }));
+  });
+
   it('records owner waivers only for owner-only items with a reason, and never as a pass', () => {
     const { ledger } = openLedger();
     const jobId = 'job-waive';

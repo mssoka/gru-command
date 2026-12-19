@@ -441,6 +441,22 @@ function capChecklistItems(
   return capped;
 }
 
+/** The definition a check id has for this lane, whether or not the job's
+ * latest checklist lists it: the lane manifest's `[[test_check]]` item, else
+ * the generic item of that id (a repository id always owns its id). A fix
+ * round that touches new paths records evidence for the checks those paths
+ * add before the next review freezes them. Null when nobody defines the id. */
+export function checklistItemDefinition(
+  manifest: WorktreeManifest,
+  itemId: string,
+  resource: GameChecklistResource = gameChecklistResource(),
+): TestChecklistItem | null {
+  const repo = (manifest.testChecks ?? []).find((item) => item.id === itemId);
+  if (repo !== undefined) return manifestItemToChecklist(repo);
+  const generic = resource.items.find((item) => item.id === itemId);
+  return generic === undefined ? null : genericItemToChecklist(generic);
+}
+
 function allRepoItemIds(manifest: WorktreeManifest): ReadonlySet<string> {
   return new Set((manifest.testChecks ?? []).map((item) => item.id));
 }

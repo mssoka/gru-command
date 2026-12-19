@@ -367,7 +367,10 @@ tells minions the exact call; the owner does not post evidence by hand):
 | `note` | Bounded text. |
 
 Agents can never tick an owner-only item; unknown items, wrong-head/dirty
-records and unbound evidence are refused by name. Evidence recorded at the
+records and unbound evidence are refused by name. A check the job's latest
+checklist does not list yet, because a fix commit touched new paths, is looked
+up in the lane's `[[test_check]]` items and GC's generic checks, so its
+evidence can be recorded before the next review freezes it. Evidence recorded at the
 lane's current head after review freezes still counts when the gate
 re-evaluates the frozen item definitions at the reviewed head; evidence at an
 older head stays stale.
