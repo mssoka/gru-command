@@ -225,6 +225,9 @@ export interface PlannerPromptInput {
   readonly filmIssues?: Readonly<Record<string, 'gone' | 'over-budget' | 'no-images'>>;
   /** The game-dev planning template, only for a game-dev repository. */
   readonly gameTemplate?: string | null;
+  /** Her session holds the template from an earlier turn of this plan (no
+   * compaction since): the turn names it instead of sending it again. */
+  readonly gameTemplateGiven?: boolean;
 }
 
 /** Conflict cards the owner answered with a change (not "Leave the plan as
@@ -498,7 +501,9 @@ export function buildPlannerPrompt(input: PlannerPromptInput): string {
     ...(plan.repo === null ? ['It is a project that has no repository yet.'] : ['It is for this repository in the workspace:', quoted(plan.repo)]),
     ...(input.gameTemplate === undefined || input.gameTemplate === null || input.gameTemplate.trim() === ''
       ? []
-      : ['', 'This repository is in game-development mode. Use this game planning template:', '', input.gameTemplate.trim()]),
+      : input.gameTemplateGiven === true
+        ? ['This repository is in game-development mode: keep to the game planning template GC gave you earlier in this session.']
+        : ['', 'This repository is in game-development mode. Use this game planning template:', '', input.gameTemplate.trim()]),
     `This turn is about this plan only: every call you make uses ${plan.id}. GC refuses your writes to any other plan.`,
     '',
     `GC is at ${ops.baseUrl}. Its token is the [auth] token in the config file. Read it into a variable at the start of every command that calls GC (a variable does not last from one command to the next), and never print it:`,
@@ -619,7 +624,10 @@ export function createPlanner(options: PlannerOptions): Planner {
   let running: { readonly planId: string; partial: string } | null = null;
   /** The session and plan of the last turn that ended well: that session
    * still has this plan's conversation in front of it. */
-  let served: { readonly handleId: string; readonly planId: string } | null = null;
+  /** The session that served the last turn, and whether it holds the game
+   * template: null after a failed turn or a compaction (the session no
+   * longer holds the conversation word for word). */
+  let served: { readonly handleId: string; readonly planId: string; readonly gameTemplate: boolean } | null = null;
   /** Turns that followed by themselves since the owner last asked for one. */
   const followUps = new Map<string, number>();
   /** Quiet timers armed while a deck still has waiting cards after an answer,
@@ -943,6 +951,10 @@ export function createPlanner(options: PlannerOptions): Planner {
         }
       }
     }
+    // The game template goes whole once per session (and after a
+    // compaction); later turns only name it.
+    const gameTemplate = options.gameTemplate === undefined ? undefined : options.gameTemplate(read.view.plan.repo);
+    const gameTemplateGiven = !fresh && served?.gameTemplate === true;
     const prompt = buildPlannerPrompt({
       plan: read.view.plan,
       ops: options.ops(),
@@ -955,7 +967,7 @@ export function createPlanner(options: PlannerOptions): Planner {
       limits: buildLimitsOf(planId),
       notes: open,
       conflicts: pendingConflictAnswers(read.view),
-      ...(options.gameTemplate === undefined ? {} : { gameTemplate: options.gameTemplate(read.view.plan.repo) }),
+      ...(gameTemplate === undefined ? {} : { gameTemplate, ...(gameTemplateGiven ? { gameTemplateGiven } : {}) }),
       ...(imagesUnavailable ? { imagesUnavailable: true } : {}),
       ...(Object.keys(mediaIssues).length > 0 ? { mediaIssues } : {}),
       ...(Object.keys(filmIssues).length > 0 ? { filmIssues } : {}),
@@ -999,7 +1011,7 @@ export function createPlanner(options: PlannerOptions): Planner {
       return false;
     }
     // After a compaction the session no longer holds the conversation word for word.
-    served = compacted ? null : { handleId: handle.id, planId };
+    served = compacted ? null : { handleId: handle.id, planId, gameTemplate: gameTemplate !== undefined && gameTemplate !== null && gameTemplate.trim() !== '' };
     const reply = ledger.recordPlannerReply(planId, { text: replyText(turn.partial), throughMessageId: through, questionKey: about });
     if (reply === null) notice(planId, 'Margo finished without a reply. The Blueprint and the questions show what she changed.');
     return true;

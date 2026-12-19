@@ -49,7 +49,9 @@ game checklist, game lenses or extra reads.
    pillars and player experience, content, art and audio, technical limits
    (engine/platform/determinism/replay/save rules where the project states
    them), and a test plan. She asks decisions in the question deck and can use
-   decision boards for taste/design choices.
+   decision boards for taste/design choices. GC sends her the template once
+   per session (again after a compaction or in a new session); later turns
+   only remind her of it.
 2. **Agree the build plan.** In a game repository every build heist carries a
    `profile` (`designer`, `engineer` or `quick`). The waves show each heist's
    profile and the resolved runtime/model; you can override the profile before

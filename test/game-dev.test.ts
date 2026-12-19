@@ -890,6 +890,70 @@ describe('planner game template wiring', () => {
   });
 });
 
+describe('planner game template once per session', () => {
+  it('sends the template on a fresh session, after a compaction and when the repository turns game-dev, and names it otherwise', async () => {
+    const { ledger } = tempLedger();
+    const bus = new EventBus();
+    const prompts: string[] = [];
+    const listeners = new Set<(event: RuntimeEvent) => void>();
+    let compactNext = false;
+    const sessionOf = (id: string) => ({
+      id,
+      capabilities: { images: false },
+      subscribe: (listener: (event: RuntimeEvent) => void) => { listeners.add(listener); return () => { listeners.delete(listener); }; },
+      promptWithVerdict: async (text: string, _options?: PromptOptions): Promise<PromptTurnVerdict> => {
+        prompts.push(text);
+        for (const listener of [...listeners]) {
+          if (compactNext) listener({ type: 'compaction_end' } as RuntimeEvent);
+          listener({ type: 'text_delta', delta: 'Noted.' });
+        }
+        compactNext = false;
+        return { ok: true, error: null };
+      },
+      endBackgroundWait: async () => {},
+    });
+    let session = sessionOf('margo-1');
+    const gameRepos = new Set(['game-fixture']);
+    const planGame = ledger.createPlan({ name: 'A game', repo: 'game-fixture' }, () => true);
+    const planLater = ledger.createPlan({ name: 'Later a game', repo: 'later-fixture' }, () => true);
+    const template = 'GAME TEMPLATE: design pillars, profiles designer and engineer.';
+    const planner = createPlanner({
+      ledger, bus, dataDir: tempDir(),
+      slot: { ensure: async () => session as unknown as AgentHandle },
+      ops: () => ({ baseUrl: 'http://127.0.0.1:1', configPath: '/tmp/gc-config.toml' }),
+      gameTemplate: (repo) => (repo !== null && gameRepos.has(repo) ? template : null),
+    });
+    runs.push(() => planner.dispose());
+    const turn = async (planId: string, text: string): Promise<string> => {
+      planner.say(planId, { text });
+      await planner.idle();
+      return prompts.at(-1)!;
+    };
+    const named = 'This repository is in game-development mode: keep to the game planning template GC gave you earlier in this session.';
+    // A fresh session gets it whole.
+    expect(await turn(planGame.id, 'Start the game.')).toContain(template);
+    // The same session, next turn: named, not sent again.
+    const second = await turn(planGame.id, 'Add a boss.');
+    expect(second).not.toContain(template);
+    expect(second).toContain(named);
+    // A compaction in a turn: the next turn gets it again.
+    compactNext = true;
+    await turn(planGame.id, 'Long talk.');
+    expect(await turn(planGame.id, 'After the compaction.')).toContain(template);
+    // A new session gets it again.
+    session = sessionOf('margo-2');
+    expect(await turn(planGame.id, 'New session.')).toContain(template);
+    // Another plan in the same session starts fresh too.
+    const software = await turn(planLater.id, 'An app for now.');
+    expect(software).not.toContain(template);
+    expect(software).not.toContain('game-development mode');
+    // That plan's repository turns game-dev in the same session: sent whole once.
+    gameRepos.add('later-fixture');
+    expect(await turn(planLater.id, 'It is a game now.')).toContain(template);
+    expect(await turn(planLater.id, 'Next.')).toContain(named);
+  });
+});
+
 describe('game-dev build status board projection', () => {
   it('reads a game job task profile from its recorded event, and leaves a software plan without game fields', async () => {
     const home = tempDir();
