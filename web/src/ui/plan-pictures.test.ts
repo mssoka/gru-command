@@ -554,6 +554,40 @@ describe('reactions and pins: focus, keyboard, resize and refusal', () => {
   });
 });
 
+describe('a decision board\'s pictures (#745 review)', () => {
+  it('fetch an option\'s picture only once its tile is on screen, so a phone showing one option loads only that one', async () => {
+    const watched: { readonly target: Element; readonly fire: (on: boolean) => void }[] = [];
+    class SeenObserver {
+      constructor(private readonly callback: IntersectionObserverCallback) {}
+      observe(target: Element): void {
+        watched.push({ target, fire: (on) => this.callback([{ target, isIntersecting: on } as IntersectionObserverEntry], this as never) });
+      }
+      disconnect(): void {}
+      unobserve(): void {}
+      takeRecords(): IntersectionObserverEntry[] { return []; }
+    }
+    vi.stubGlobal('IntersectionObserver', SeenObserver);
+    try {
+      const { shelf, loads } = shelfOf([picture('list'), picture('grid')]);
+      const list = shelf.tile({ planId: PLAN, place: 'board:board-layout:list', refs: ['list@1'], label: 'A list' });
+      const grid = shelf.tile({ planId: PLAN, place: 'board:board-layout:grid', refs: ['grid@1'], label: 'A grid' });
+      document.body.append(list.picture, list.larger, grid.picture, grid.larger);
+      await settle();
+      expect(loads).toEqual([]);
+      watched.find((entry) => entry.target.contains(list.picture) || list.picture.contains(entry.target))!.fire(true);
+      await settle();
+      expect(loads).toEqual([`${PLAN} list@1 light`]);
+      expect(list.picture.querySelector('img')?.getAttribute('src')).toMatch(/^blob:/u);
+      // The large view loads what it shows at once.
+      grid.larger.click();
+      await settle();
+      expect(loads).toEqual([`${PLAN} list@1 light`, `${PLAN} grid@1 light`]);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+});
+
 describe('an option\'s tile', () => {
   it('gives the picture alone for the option\'s button, its words leading with the title, and a Larger that opens all', async () => {
     const { shelf } = shelfOf([picture('list'), picture('list-empty')]);

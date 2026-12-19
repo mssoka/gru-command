@@ -320,6 +320,11 @@ class PictureFigure {
   private largeStage: HTMLElement | null = null;
   private reactionArea: HTMLElement | null = null;
   private resizeObserver: ResizeObserver | null = null;
+  /** A decision board's picture waits to be fetched until it is on screen
+   * (#745 review): the load that waits, and what watches for it. */
+  private seen = false;
+  private waiting: (() => void) | null = null;
+  private seenObserver: IntersectionObserver | null = null;
   private reactionUi: ReactionUi | null = null;
   /** A spot being placed in the large view, before it is added as a note. */
   private pinPreview: { readonly x: number; readonly y: number } | null = null;
@@ -404,6 +409,9 @@ class PictureFigure {
 
   stop(): void {
     this.stopped = true;
+    this.seenObserver?.disconnect();
+    this.seenObserver = null;
+    this.waiting = null;
     this.stopPlay();
     this.large?.modal.close();
     this.resizeObserver?.disconnect();
@@ -548,7 +556,7 @@ class PictureFigure {
       stage.replaceChildren();
     }
     const shown = picture.kind === 'clip' ? this.clip(picture, description.id, large) : this.still(picture, description.id, large);
-    void this.shelf.load(planId, picture).then((loaded) => {
+    this.whenOnScreen(large, () => void this.shelf.load(planId, picture).then((loaded) => {
       if (token !== this.painted.get(stage)) return;
       if ('error' in loaded) {
         this.showFailure(stage, description, large, picture, loaded);
@@ -583,7 +591,34 @@ class PictureFigure {
       shown.node.addEventListener('loadedmetadata', () => this.placePins(stage, shown.node));
       // Moving only when the owner flips, and never through transparency.
       if (flipped && !reducedMotion()) shown.node.classList.add('plan-fig__in');
-    });
+    }));
+  }
+
+  /** Runs a decision board's picture load once the figure is on screen or
+   * near it (#745 review): a phone shows one option at a time and a folded
+   * FOR YOU row shows none, so the other options' files are fetched only
+   * when they are shown. GC keeps no smaller copy of a still (it reads no
+   * image formats), so the file that is fetched is the file itself. Any
+   * other figure, the large view, and a page without IntersectionObserver
+   * load at once. */
+  private whenOnScreen(large: boolean, go: () => void): void {
+    const ObserverClass = this.shelf.document.defaultView?.IntersectionObserver;
+    if (large || this.seen || !this.options.place.startsWith('board:') || ObserverClass === undefined) {
+      go();
+      return;
+    }
+    this.waiting = go;
+    if (this.seenObserver !== null) return;
+    this.seenObserver = new ObserverClass((entries) => {
+      if (!entries.some((entry) => entry.isIntersecting)) return;
+      this.seen = true;
+      this.seenObserver?.disconnect();
+      this.seenObserver = null;
+      const run = this.waiting;
+      this.waiting = null;
+      run?.();
+    }, { rootMargin: '200px' });
+    this.seenObserver.observe(this.root);
   }
 
   /** Pins of this picture version's spot notes, drawn over the picture;

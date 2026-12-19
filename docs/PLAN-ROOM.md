@@ -2208,7 +2208,13 @@ board and the inline board in FOR YOU share `web/src/ui/plan-board.ts`:
   board pictures use place `board:<card key>:<option id>`, so reactions and
   pinned notes work there (card/option places keep their existing no-reaction
   rule). The pictures are fetched on demand from the authenticated Pictures
-  route into blob URLs, never embedded in the card, events or snapshot.
+  route into blob URLs, never embedded in the card, events or snapshot. A
+  board's pictures are fetched only once they are on screen or near it
+  (#745 review): a phone shows one option at a time, so the others' files
+  wait until the owner flips to them, and the large view loads what it
+  shows at once. GC keeps no smaller copy of a still (it reads no image
+  formats and takes no image library), so a tile fetches the file itself;
+  drawings are small SVG.
 - **Ask for another take** sends an owner message about the card
   (`POST /api/plans/:id/messages` with `questionKey`) and does not answer it.
   It reaches Margo, never the heist: GC has no path that passes words to a
