@@ -1,5 +1,7 @@
 // @vitest-environment happy-dom
 
+import { existsSync, readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { el } from './dom.js';
 import { BreakRoomPanel, giphySearchUrl, lessonExcerpt, parseGiphySearchResponse, sameBreakRoomView, type BreakRoomFetch } from './break-room.js';
@@ -64,10 +66,27 @@ async function flush(): Promise<void> {
   await new Promise((resolve) => setTimeout(resolve, 0));
 }
 
+/** Stand-ins for the page's `online` and `visibilitychange` events. */
+function pageEvents(visibility: DocumentVisibilityState = 'visible') {
+  const windowTarget = new EventTarget();
+  const documentTarget = Object.assign(new EventTarget(), { visibilityState: visibility });
+  return {
+    window: windowTarget,
+    document: documentTarget,
+    online: () => windowTarget.dispatchEvent(new Event('online')),
+    show: () => {
+      documentTarget.visibilityState = 'visible';
+      documentTarget.dispatchEvent(new Event('visibilitychange'));
+    },
+  };
+}
+
 function mountPanel(overrides: {
   fetchImpl?: BreakRoomFetch;
   reducedMotion?: () => boolean;
   storage?: StorageLike | null;
+  events?: ReturnType<typeof pageEvents>;
+  now?: () => number;
 } = {}): { mount: HTMLElement; panel: BreakRoomPanel } {
   const mount = el('section', 'break-room');
   document.body.replaceChildren(mount);
@@ -77,22 +96,38 @@ function mountPanel(overrides: {
       fetchImpl: overrides.fetchImpl,
       reducedMotion: overrides.reducedMotion,
       storage: overrides.storage,
+      events: overrides.events ?? pageEvents(),
+      ...(overrides.now === undefined ? {} : { now: overrides.now }),
     }),
   };
 }
 
 describe('Break Room helpers', () => {
-  it('builds the client-side GIPHY search URL with minions and rating=pg', () => {
-    const url = new URL(giphySearchUrl('a key&more'));
+  it('asks GIPHY for exactly one minion GIF at the day\'s place in the top 25, with only the fields the card shows', () => {
+    const url = new URL(giphySearchUrl('a key&more', '2026-12-19'));
     expect(url.origin + url.pathname).toBe('https://api.giphy.com/v1/gifs/search');
     expect(url.searchParams.get('api_key')).toBe('a key&more');
     expect(url.searchParams.get('q')).toBe('minions');
-    expect(url.searchParams.get('limit')).toBe('25');
     expect(url.searchParams.get('rating')).toBe('pg');
+    // One result (about 10 KB) instead of 25 (about 237 KB): GIPHY picks,
+    // the board neither filters nor reorders its results.
+    expect(url.searchParams.get('limit')).toBe('1');
+    expect(url.searchParams.get('offset')).toBe('22');
+    // Every rendition stays (no bundle): the reduced-motion still is one.
+    expect(url.searchParams.get('fields')).toBe('title,url,user,images');
+    expect(url.searchParams.get('bundle')).toBeNull();
+    const offsets = new Set<string>();
+    for (let day = 10; day <= 28; day += 1) {
+      const offset = Number(new URL(giphySearchUrl('k', `2026-12-${day}`)).searchParams.get('offset'));
+      expect(offset).toBeGreaterThanOrEqual(0);
+      expect(offset).toBeLessThan(25);
+      offsets.add(String(offset));
+    }
+    expect(offsets.size).toBeGreaterThan(5);
   });
 
   it('validates GIPHY media, page links, credit and media fallbacks', () => {
-    const pick = parseGiphySearchResponse(giphyBody(), '2026-12-19');
+    const pick = parseGiphySearchResponse(giphyBody());
     expect(pick).toEqual({
       title: 'Banana Minions GIF by Respective',
       credit: 'Banana Minions GIF by Respective',
@@ -101,20 +136,14 @@ describe('Break Room helpers', () => {
       gifUrl: GIF,
       stillUrl: STILL,
     });
-    expect(parseGiphySearchResponse(giphyBody([giphyItem({ url: 'https://evil.test/gif' })]), '2026-12-19')?.pageUrl).toBeNull();
-    expect(parseGiphySearchResponse({ data: [{ images: { fixed_height: { url: 'http://media.giphy.com/x.gif' } } }] }, '2026-12-19')).toBeNull();
-    expect(parseGiphySearchResponse({ data: [{ images: {} }] }, '2026-12-19')).toBeNull();
-    expect(parseGiphySearchResponse(null, '2026-12-19')).toBeNull();
+    expect(parseGiphySearchResponse(giphyBody([giphyItem({ url: 'https://evil.test/gif' })]))?.pageUrl).toBeNull();
+    expect(parseGiphySearchResponse({ data: [{ images: { fixed_height: { url: 'http://media.giphy.com/x.gif' } } }] })).toBeNull();
+    expect(parseGiphySearchResponse({ data: [{ images: {} }] })).toBeNull();
+    expect(parseGiphySearchResponse(null)).toBeNull();
+    // GIPHY's own order stands: the first usable result is the one shown.
     const second = giphyItem({ id: 'second', title: 'Laughing Minions', url: 'https://giphy.com/gifs/minions-laugh' });
-    const list = giphyBody([giphyItem(), second]);
-    const firstPick = parseGiphySearchResponse(list, '2026-12-19');
-    expect(firstPick).not.toBeNull();
-    expect(parseGiphySearchResponse(list, '2026-12-19')).toEqual(firstPick);
-    const distinct = new Set<string>();
-    for (let day = 19; day <= 28; day += 1) {
-      distinct.add(parseGiphySearchResponse(list, `2026-12-${day}`)?.title ?? '');
-    }
-    expect(distinct.size).toBe(2);
+    const list = giphyBody([second, giphyItem()]);
+    expect(parseGiphySearchResponse(list)?.title).toBe('Laughing Minions');
   });
 
   it('excerpts a long lesson without losing the full text', () => {
@@ -166,6 +195,8 @@ describe('Break Room panel', () => {
     expect(url.searchParams.get('api_key')).toBe(KEY);
     expect(url.searchParams.get('q')).toBe('minions');
     expect(url.searchParams.get('rating')).toBe('pg');
+    expect(url.searchParams.get('limit')).toBe('1');
+    expect(url.searchParams.get('offset')).toBe('22');
     const video = mount.querySelector<HTMLVideoElement>('video.break-room__gif');
     expect(video).not.toBeNull();
     expect(video?.autoplay).toBe(true);
@@ -225,5 +256,131 @@ describe('Break Room panel', () => {
     expect(toggle.getAttribute('aria-expanded')).toBe('true');
     expect(storage.map.has('gru-break-room-collapsed')).toBe(false);
     expect(mount.querySelector('video.break-room__gif')).not.toBeNull();
+  });
+
+  it('retries a failed call when the page comes back online, and when it is shown again', async () => {
+    let calls = 0;
+    const fetchImpl = vi.fn(async () => {
+      calls += 1;
+      if (calls === 1) throw new TypeError('Failed to fetch');
+      if (calls === 2) return response({ message: 'busy' }, false, 503);
+      return response(giphyBody());
+    });
+    const events = pageEvents();
+    const { mount, panel } = mountPanel({ fetchImpl, events, reducedMotion: () => false });
+    panel.render(view());
+    await flush();
+    expect(mount.querySelector('.break-room__note')?.textContent).toBe('GIPHY unavailable — lesson only.');
+    events.online();
+    await flush();
+    expect(fetchImpl).toHaveBeenCalledTimes(2);
+    expect(mount.querySelector('.break-room__note')?.textContent).toBe('GIPHY unavailable — lesson only.');
+    events.show();
+    await flush();
+    expect(fetchImpl).toHaveBeenCalledTimes(3);
+    expect(mount.querySelector('video.break-room__gif')).not.toBeNull();
+    // A success settles it: later signals make no call.
+    events.online();
+    events.show();
+    await flush();
+    expect(fetchImpl).toHaveBeenCalledTimes(3);
+  });
+
+  it('retries on a later snapshot no sooner than 30 s after the last try, at most 3 calls per card', async () => {
+    let now = 1_000_000;
+    const fetchImpl = vi.fn(async () => response({ message: 'busy' }, false, 429));
+    const events = pageEvents();
+    const { panel } = mountPanel({ fetchImpl, events, now: () => now });
+    panel.render(view());
+    await flush();
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
+    panel.render(view()); // the next snapshot, too soon
+    await flush();
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
+    now += 30_000;
+    panel.render(view());
+    await flush();
+    expect(fetchImpl).toHaveBeenCalledTimes(2);
+    events.online();
+    await flush();
+    expect(fetchImpl).toHaveBeenCalledTimes(3);
+    now += 60_000;
+    panel.render(view());
+    events.online();
+    events.show();
+    await flush();
+    expect(fetchImpl).toHaveBeenCalledTimes(3);
+    // A new card (the next day) starts its own count.
+    panel.render(view({ date: '2026-12-20' }));
+    await flush();
+    expect(fetchImpl).toHaveBeenCalledTimes(4);
+  });
+
+  it('never retries an answer that will not change: a refused key or no usable GIF', async () => {
+    for (const answer of [() => response({ message: 'Unauthorized' }, false, 403), () => response(giphyBody([]))]) {
+      const fetchImpl = vi.fn(async () => answer());
+      const events = pageEvents();
+      const { panel } = mountPanel({ fetchImpl, events, now: () => 0 });
+      panel.render(view());
+      await flush();
+      events.online();
+      events.show();
+      panel.render(view());
+      await flush();
+      expect(fetchImpl).toHaveBeenCalledTimes(1);
+    }
+  });
+
+  it('a retry answered after the card was rebuilt is dropped (generation guard)', async () => {
+    const answers: Array<(value: Response) => void> = [];
+    let calls = 0;
+    const fetchImpl = vi.fn(() => {
+      calls += 1;
+      if (calls === 1) return Promise.reject(new TypeError('Failed to fetch'));
+      return new Promise<Response>((resolve) => { answers.push(resolve); });
+    });
+    const events = pageEvents();
+    const { mount, panel } = mountPanel({ fetchImpl, events, reducedMotion: () => false });
+    panel.render(view());
+    await flush();
+    events.online(); // the retry is in flight…
+    await flush();
+    panel.render(view({ giphyApiKey: null })); // …when the key is removed
+    answers[0]!({ ok: true, status: 200, json: async () => giphyBody() } as Response);
+    await flush();
+    expect(mount.querySelector('.break-room__media')).toBeNull();
+    expect(mount.querySelector('video')).toBeNull();
+  });
+
+  it('does not retry while collapsed, and retries when expanded again', async () => {
+    let calls = 0;
+    const fetchImpl = vi.fn(async () => {
+      calls += 1;
+      if (calls === 1) throw new TypeError('Failed to fetch');
+      return response(giphyBody());
+    });
+    const events = pageEvents();
+    const { mount, panel } = mountPanel({ fetchImpl, events, reducedMotion: () => false });
+    panel.render(view());
+    await flush();
+    const toggle = mount.querySelector<HTMLButtonElement>('.break-room__toggle')!;
+    toggle.click(); // collapse
+    events.online();
+    await flush();
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
+    toggle.click(); // expand
+    await flush();
+    expect(fetchImpl).toHaveBeenCalledTimes(2);
+    expect(mount.querySelector('video.break-room__gif')).not.toBeNull();
+  });
+
+  it('shows the whole GIF in its frame: contained, never cropped', () => {
+    const file = [join(process.cwd(), 'src/styles/components.css'), join(process.cwd(), 'web/src/styles/components.css')].find((path) => existsSync(path))!;
+    const css = readFileSync(file, 'utf8');
+    const rule = (/\.break-room__gif\s*\{([^}]*)\}/u.exec(css)?.[1] ?? '').replace(/\s+/gu, ' ');
+    // GIPHY's fixed_height renditions measured 160 to 484 px wide at 200 px
+    // tall: cover in the 280:200 frame cut up to 44% of one.
+    expect(rule).toContain('object-fit: contain;');
+    expect(rule).not.toContain('cover');
   });
 });

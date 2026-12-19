@@ -149,7 +149,7 @@ function shellCommandSubstitutionDepthAt(codeLines: readonly string[], lineIndex
  * Adding a test? Bump this pin — that is the point.
  */
 const PINS: Record<string, number> = {
-  'break-room.test.ts': 4,
+  'break-room.test.ts': 10,
   'classify-scheduled-verification-red.test.ts': 21,
   'assert-binned-baseline.test.ts': 3,
   'classify-baseline.test.ts': 32,
@@ -241,7 +241,7 @@ const PINS: Record<string, number> = {
   'config-defaults.test.ts': 50,
   'config-managed-repos.test.ts': 6,
   'config-env-service.test.ts': 2,
-  'config-env.test.ts': 25,
+  'config-env.test.ts': 26,
   'config-generate.test.ts': 29,
   'config.test.ts': 91,
   'creation-continuation-custody.test.ts': 46,
@@ -469,7 +469,7 @@ const PINS: Record<string, number> = {
   'spec-rulings-drift.test.ts': 5,
   'specialist-dispose-bounded.test.ts': 2,
   'stall-context.test.ts': 9,
-  'static.test.ts': 11,
+  'static.test.ts': 12,
   'stub-runtime.test.ts': 14,
   'suite-shape.test.ts': 7,
   'supervisor.test.ts': 323,

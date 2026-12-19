@@ -99,6 +99,10 @@ export function createStaticRoot(dir: string): StaticRoot {
             ? 'public, max-age=31536000, immutable'
             : 'public, max-age=3600',
         'x-content-type-options': 'nosniff',
+        // The pages load third-party media (the Break Room's GIPHY GIF):
+        // other sites never learn the board's address (a Tailscale host
+        // name, say) from the Referer.
+        ...(isHtml ? { 'referrer-policy': 'same-origin' } : {}),
       });
       if (req.method === 'HEAD') {
         res.end();

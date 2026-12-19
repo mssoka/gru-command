@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { isValidSnapshot, type BoardSnapshot } from './board-protocol.js';
+import { isValidSnapshot, parseBoardServerFrame, withoutMalformedBreakRoom, type BoardSnapshot } from './board-protocol.js';
 
 function snapshot(): BoardSnapshot {
   return {
@@ -43,5 +43,18 @@ describe('Break Room snapshot block', () => {
     ]) {
       expect(isValidSnapshot({ ...snapshot(), breakRoom: broken } as unknown), JSON.stringify(broken)).toBe(false);
     }
+  });
+
+  it('drops a malformed block from a pushed frame and keeps the snapshot, so a bad lesson never blanks the board', () => {
+    const broken = { date: '2026-12-19', lesson: { ...lesson, chapterTitle: '' }, giphyApiKey: 'key' };
+    const frame = parseBoardServerFrame({ type: 'board', snapshot: { ...snapshot(), breakRoom: broken } });
+    expect(frame?.type).toBe('board');
+    expect(frame?.type === 'board' ? frame.snapshot.breakRoom : 'no frame').toBeNull();
+    // A valid block passes through untouched; anything else about the snapshot is still checked.
+    const valid = { date: '2026-12-19', lesson, giphyApiKey: 'key' };
+    const kept = parseBoardServerFrame({ type: 'board', snapshot: { ...snapshot(), breakRoom: valid } });
+    expect(kept?.type === 'board' ? kept.snapshot.breakRoom : null).toEqual(valid);
+    expect(parseBoardServerFrame({ type: 'board', snapshot: { ...snapshot(), repos: 'nope', breakRoom: broken } })).toBeNull();
+    expect(withoutMalformedBreakRoom('not a snapshot')).toBe('not a snapshot');
   });
 });
