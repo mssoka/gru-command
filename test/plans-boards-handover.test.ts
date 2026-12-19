@@ -145,3 +145,66 @@ describe('a heist-published board is approved from the board (#745 review)', () 
     expect(entriesByHeist(h).get('quick-add')!.briefing).toContain('A grid');
   });
 });
+
+const merge = (h: HandoffFixture, entryId: string): void => {
+  h.db.handle.prepare("UPDATE jobs SET status = 'merged' WHERE id = ?").run(entryId);
+};
+
+describe('released heists wait for the board\'s choice in the pipeline (#745 review)', () => {
+  it('holds the not-started entries a heist-published board releases, so they never start before the choice; the approval replaces them', async () => {
+    const h = await handoffFixture();
+    const planId = h.agreedPlan();
+    expect((await h.approve(planId, ALL, { blueprintFile: false })).status).toBe(200);
+    const designer = await publishFromDesigner(h);
+    const held = entriesByHeist(h);
+    for (const key of ['quick-add', 'live-updates']) {
+      expect(h.ledger.getPipelineEntry(held.get(key)!.id)!.holdReason, key).toBe('the board “How should the pantry look?” decides it: approve your choice to start it');
+    }
+    expect(h.ledger.getPipelineEntry(held.get('offline-ticks')!.id)!.holdReason).toBeNull();
+    // The designer merges while the board still waits: its dependents stay put.
+    merge(h, designer);
+    expect(h.pipeline.assess([held.get('live-updates')!.id]).get(held.get('live-updates')!.id)).toBe('waiting');
+    const view = await heists(h, planId);
+    expect(view.get('live-updates')).toMatchObject({ handover: 'handed-over' });
+    // The board's approval replaces them with entries that carry the choice and start.
+    expect((await approveBoard(h, planId, [])).status).toBe(200);
+    const after = entriesByHeist(h);
+    expect(h.ledger.getPipelineEntry(held.get('live-updates')!.id)!.state).toBe('cancelled');
+    expect(h.ledger.getPipelineEntry(after.get('live-updates')!.id)!.holdReason).toBeNull();
+    expect(h.pipeline.assess([after.get('live-updates')!.id]).get(after.get('live-updates')!.id)).toBe('ready');
+  });
+
+  it('holds at Margo\'s board ask too, and a withdrawn board, or an archived plan, lets its heists go as they are', async () => {
+    const h = await handoffFixture();
+    const planId = h.agreedPlan();
+    expect((await h.approve(planId, ALL, { blueprintFile: false })).status).toBe(200);
+    askBoard(h, planId, ['barcode-scanning']);
+    const entry = entriesByHeist(h).get('barcode-scanning')!;
+    expect(h.ledger.getPipelineEntry(entry.id)!.holdReason).toContain('the board “How should the pantry look?” decides it');
+    expect(h.pipeline.assess([entry.id]).get(entry.id)).toBe('waiting');
+    h.ledger.withdrawPlanQuestion(planId, 'board-layout');
+    expect(h.ledger.getPipelineEntry(entry.id)!.holdReason).toBeNull();
+    expect(h.pipeline.assess([entry.id]).get(entry.id)).toBe('ready');
+    // Asked again, it holds again; archiving the plan ends the board's hold.
+    askBoard(h, planId, ['barcode-scanning']);
+    expect(h.ledger.getPipelineEntry(entry.id)!.holdReason).toContain('decides it');
+    h.ledger.archivePlan(planId);
+    expect(h.ledger.getPipelineEntry(entry.id)!.holdReason).toBeNull();
+  });
+
+  it('follows a reworded board\'s releases and never takes over or clears someone else\'s hold', async () => {
+    const h = await handoffFixture();
+    const planId = h.agreedPlan();
+    expect((await h.approve(planId, ALL, { blueprintFile: false })).status).toBe(200);
+    const entries = entriesByHeist(h);
+    h.ledger.holdPipelineEntry({ id: entries.get('shared-list')!.id, reason: 'I want to see the design first', by: 'owner' });
+    askBoard(h, planId, ['shared-list', 'barcode-scanning']);
+    expect(h.ledger.getPipelineEntry(entries.get('shared-list')!.id)!.holdReason).toBe('I want to see the design first');
+    expect(h.ledger.getPipelineEntry(entries.get('barcode-scanning')!.id)!.holdReason).toContain('decides it');
+    // Margo narrows the board to Shared list: Barcode scanning goes as it is.
+    askBoard(h, planId, ['shared-list']);
+    expect(h.ledger.getPipelineEntry(entries.get('barcode-scanning')!.id)!.holdReason).toBeNull();
+    h.ledger.withdrawPlanQuestion(planId, 'board-layout');
+    expect(h.ledger.getPipelineEntry(entries.get('shared-list')!.id)!.holdReason).toBe('I want to see the design first');
+  });
+});

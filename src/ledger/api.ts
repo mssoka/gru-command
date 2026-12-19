@@ -15163,6 +15163,9 @@ export class LedgerApi {
       updatePlanStatus(this.db, id, 'archived', now);
       this.appendEvent({ kind: 'plan.archived', payload: { planId: id } });
       this.releasePlanConflictHoldsOnArchive(id);
+      for (const question of selectQuestions(this.db, id)) {
+        if (isBoardCard(question.card)) this.syncPlanBoardHolds(id, question.key, true);
+      }
       return this.requirePlan(id);
     });
   }
@@ -16423,6 +16426,7 @@ export class LedgerApi {
           `this would leave ${open} unanswered questions; a deck holds at most ${MAX_OPEN_PLAN_QUESTIONS}. ` +
             'Ask only what is costly to undo or depends on taste or money, decide the rest yourself and mark it in the Blueprint as assumed');
       }
+      for (const input of changedCards) this.syncPlanBoardHolds(id, input.key);
       if (changed) touchPlan(this.db, id, now);
       return inputs.map((input) => selectQuestion(this.db, id, input.key) as PlanQuestion);
     });
@@ -16574,6 +16578,7 @@ export class LedgerApi {
       updateQuestionWithdrawn(this.db, id, key);
       touchPlan(this.db, id, now);
       this.appendEvent({ kind: 'plan.question.withdrawn', payload: { planId: id, key } });
+      if (isBoardCard(question.card)) this.syncPlanBoardHolds(id, key);
       return this.requirePlanQuestion(id, key);
     });
   }
@@ -17102,6 +17107,60 @@ export class LedgerApi {
   }
 
   /**
+   * Holds the not-started pipeline entries of the heists an open decision
+   * board releases, so none starts before the owner's choice (#745 review).
+   * The hold names the board and follows a reworded board's releases; a
+   * withdrawn board, or a card that is no longer a board, lets its heists go
+   * as they are. A board answered on its own keeps its holds: those entries
+   * lack the choice, and the approval that hands them over again replaces
+   * them. Archiving the plan ends its boards' holds (`archived`), as it ends
+   * its conflict holds. Only this board's own holds are placed, reworded or
+   * cleared: an entry someone else holds is left as it is.
+   */
+  private syncPlanBoardHolds(planId: string, key: string, archived = false): void {
+    const question = selectQuestion(this.db, planId, key);
+    if (question?.status === 'answered' && !archived) return;
+    const live = !archived && question !== null && question.status === 'open' && isBoardCard(question.card);
+    const reason = live ? `the board “${question.card.question}” decides it: approve your choice to start it`.slice(0, 500) : null;
+    const notStarted = (entry: PipelineEntryRecord | null): entry is PipelineEntryRecord => entry !== null && (entry.state === 'waiting' || entry.state === 'ready');
+    const ownHold = (entry: PipelineEntryRecord): boolean => {
+      if (entry.holdReason === null) return false;
+      const payload = this.latestEventByPayloadField('pipeline.held', 'entry_id', entry.id)?.payload as { reason?: unknown; board?: { planId?: unknown; key?: unknown } } | undefined;
+      return payload?.reason === entry.holdReason && payload.board?.planId === planId && payload.board.key === key;
+    };
+    const held = new Set<string>();
+    if (live) {
+      const newest = new Map<string, string>();
+      for (const handOver of this.planBuildState(planId)?.handOvers ?? []) {
+        if (handOver.takeOut !== true) newest.set(handOver.key, handOver.entryId);
+      }
+      for (const released of boardReleasesOf(question.card)) {
+        const entryId = newest.get(released);
+        if (entryId !== undefined) held.add(entryId);
+      }
+    }
+    const ours = (this.db.prepare(
+      "SELECT DISTINCT json_extract(payload, '$.entry_id') AS id FROM events WHERE kind = 'pipeline.held' AND json_extract(payload, '$.board.planId') = ? AND json_extract(payload, '$.board.key') = ?",
+    ).all(planId, key) as Row[]).map((row) => str(row.id));
+    const ts = nowIso();
+    for (const id of ours) {
+      const entry = this.getPipelineEntry(id);
+      if (held.has(id) || !notStarted(entry) || !ownHold(entry)) continue;
+      this.db.prepare('UPDATE pipeline_entries SET hold_reason = NULL, updated_at = ? WHERE id = ?').run(ts, id);
+      if (this.hasPipelineSupersessionSchema()) this.db.prepare('UPDATE pipeline_entries SET hold_witness = NULL WHERE id = ?').run(id);
+      this.appendEvent({ kind: 'pipeline.hold-cleared', payload: { entry_id: id, reason: archived ? 'the plan was archived' : question?.status === 'withdrawn' ? 'the board was withdrawn' : 'the board no longer releases it', by: 'owner', board: { planId, key } } });
+    }
+    if (reason === null) return;
+    for (const id of held) {
+      const entry = this.getPipelineEntry(id);
+      if (!notStarted(entry) || entry.holdReason === reason || (entry.holdReason !== null && !ownHold(entry))) continue;
+      this.db.prepare("UPDATE pipeline_entries SET hold_reason = ?, state = 'waiting', updated_at = ? WHERE id = ?").run(reason, ts, id);
+      if (this.hasPipelineSupersessionSchema()) this.db.prepare('UPDATE pipeline_entries SET hold_witness = ? WHERE id = ?').run(randomUUID(), id);
+      this.appendEvent({ kind: 'pipeline.held', payload: { entry_id: id, reason, by: 'owner', board: { planId, key } } });
+    }
+  }
+
+  /**
    * A heist publishes a decision board for its plan (#745) with its job
    * token: an options card whose `board.releases` names the build heists its
    * choice releases (default: the heists that wait directly on the publisher).
@@ -17234,6 +17293,7 @@ export class LedgerApi {
           card: boardCardSnapshot(question.card),
         },
       });
+      this.syncPlanBoardHolds(slice.planId, question.key);
       touchPlan(this.db, slice.planId, now);
       return { planId: slice.planId, key: question.key, question, again: false };
     });

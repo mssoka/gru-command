@@ -2137,6 +2137,24 @@ approval (with or without `decision`) refuses an open or parked board whose
 `releases` name a heist the build plan no longer has (`plan_board_releases`),
 naming the board and the missing keys.
 
+**Released heists already handed over wait in the pipeline.** A board can
+be asked after its heists were handed over: a designer heist publishes its
+board while the heists that wait on it sit queued, or Margo asks a board
+about work already approved. When the board is asked or reworded (Margo's
+ask or the job route), GC holds the newest not-started (`waiting`/`ready`)
+pipeline entry of every heist it releases, with an owner hold that names
+the board: "Held by you: the board “<question>” decides it: approve your
+choice to start it". So none of them starts before the choice, even once
+the designer heist merges. The `pipeline.held` event carries `board:
+{planId, key}`, and only that board's own holds are ever placed, reworded
+or cleared: an entry already held for another reason is left as it is. A
+reworded board's holds follow its new `releases`; withdrawing the board, or
+archiving the plan, clears them (`pipeline.hold-cleared`), and the heists
+go as they are. The board's approval replaces the held entries (they are
+cancelled and handed over again carrying the choice). A board answered
+separately keeps its holds: those entries lack the choice, so the heists
+show as changed on the waves until an approval hands them over again.
+
 **One approval records the choice and releases the heists.** The Plan room's
 board and the inline board in FOR YOU share `web/src/ui/plan-board.ts`:
 
