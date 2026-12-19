@@ -404,6 +404,13 @@ the PR description (`<!-- gc-test-checklist:begin/end -->`, written/repaired
 by the PR publisher while `[pr_media]` allows autonomous writes). GC host
 sections are stripped from PR evidence checks.
 
+The board shows checklists for open game jobs only. Each snapshot finds
+every open game job's newest checklist in one batched query, then reads a
+bounded page of evidence for each job that has one; a finished job's
+checklist stays in the ledger but is neither read nor pushed. A checklist
+record that cannot be read costs only its own row (logged once), never the
+board.
+
 **When you need `[[test_check]]`:** add items when the project has game checks
 that should follow changed paths (for example combat rules, replay/determinism
 logs, level balance, audio, input, text). Without any, GC still adds the

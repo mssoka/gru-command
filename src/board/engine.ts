@@ -21,7 +21,7 @@ import type { PlanConflictSummary } from '../ledger/plans.js';
 import type { PlanBoardSummary } from '../plans/board.js';
 import { ownerReadyRow, type OwnerPrView } from './owner-actions.js';
 import type { TestChecklistView } from '../game/checklist-types.js';
-import { checklistEventSetFromLedger, evaluateChecklist } from '../game/checklist.js';
+import { JOB_TEST_CHECKLIST_EVENT, checklistEventSetFromLedger, evaluateChecklist } from '../game/checklist.js';
 import { ownerPrMediaView } from '../media/publisher.js';
 import type { PrMediaConfig } from '../config.js';
 import {
@@ -639,6 +639,8 @@ export class BoardEngine {
   private readonly planBuilds: ((plans: readonly BuildStatusPlan[]) => PlanBuildsView) | null;
   private readonly prMediaPublishing: () => boolean;
   private readonly repoIsGame: ((repo: string) => boolean) | null;
+  /** Malformed checklist records already logged (job id and seq). */
+  private readonly badChecklistLogged = new Set<string>();
   private readonly ledger: LedgerApi;
   private readonly bus: EventBus;
   private readonly log: Log;
@@ -1335,16 +1337,22 @@ export class BoardEngine {
     jobPlans: PlanBuildsView['jobs'],
   ): Map<string, JobView[]> {
     const byRepo = new Map<string, JobView[]>();
+    const isGame = (job: JobSummary): boolean =>
+      jobPlans.get(job.id)?.gameDev === true || this.repoIsGame?.(job.repo) === true;
+    // Issue #746, #749 review: one batched read finds the newest checklist of
+    // every open game job; a finished job's checklist is history and is not
+    // read or pushed. Only a job that has one reads its evidence. Software
+    // jobs add no query at all.
+    const openGameJobIds = jobs.filter((job) => !isJobTerminal(job.status) && isGame(job)).map((job) => job.id);
+    const latestChecklists = openGameJobIds.length === 0
+      ? new Map<string, EventRecord>()
+      : this.ledger.latestJobEventsOfKind(JOB_TEST_CHECKLIST_EVENT, openGameJobIds);
     for (const job of jobs) {
       const plan = jobPlans.get(job.id);
-      const gameDev = plan?.gameDev === true || this.repoIsGame?.(job.repo) === true;
-      // Issue #746: at most one bounded checklist event read per GAME job;
-      // software jobs do no extra query at all.
+      const gameDev = isGame(job);
       let testChecklist: TestChecklistView | undefined;
-      if (gameDev) {
-        const events = checklistEventSetFromLedger(this.ledger, job.id);
-        if (events !== null) testChecklist = evaluateChecklist(events);
-      }
+      const latest = latestChecklists.get(job.id);
+      if (latest !== undefined) testChecklist = this.checklistView(job.id, latest);
       const view = {
         ...this.jobView(job, activityByJob.get(job.id) ?? null, attemptsByRound, roundsByJob, lanesByJob),
         plan: plan === undefined ? null : { id: plan.planId, name: plan.planName },
@@ -1358,6 +1366,24 @@ export class BoardEngine {
       byRepo.set(job.repo, group);
     }
     return byRepo;
+  }
+
+  /** One open game job's checklist view. A malformed record costs that
+   * row its checklist (logged once per record), never the snapshot. */
+  private checklistView(jobId: string, latest: EventRecord): TestChecklistView | undefined {
+    try {
+      const events = checklistEventSetFromLedger(this.ledger, jobId, { latest });
+      return events === null ? undefined : evaluateChecklist(events);
+    } catch (error) {
+      const key = `${jobId}:${String(latest.seq)}`;
+      if (!this.badChecklistLogged.has(key)) {
+        this.badChecklistLogged.add(key);
+        this.log('warn', 'board: game test checklist unreadable; the job row shows none', {
+          job: jobId, seq: latest.seq, error: String(error instanceof Error ? error.message : error).slice(0, 300),
+        });
+      }
+      return undefined;
+    }
   }
 
   private jobView(

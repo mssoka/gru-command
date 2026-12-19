@@ -927,9 +927,11 @@ describe('game test checklist routes and board surfaces (#746)', () => {
     ledger.setRoundStatus(round.id, 'verdict-posted');
     ledger.setRoundVerdict(round.id, 'approved');
     const latestReads = vi.spyOn(ledger, 'latestJobEvent');
+    const batchedReads = vi.spyOn(ledger, 'latestJobEventsOfKind');
     const snapshot = engine.snapshot();
-    const checklistReads = latestReads.mock.calls.filter((call) => call[0] === 'job-game' && call[1] === JOB_TEST_CHECKLIST_EVENT);
-    expect(checklistReads).toHaveLength(1);
+    // One batched read for every open game job; no per-job checklist read.
+    expect(latestReads.mock.calls.filter((call) => call[1] === JOB_TEST_CHECKLIST_EVENT)).toHaveLength(0);
+    expect(batchedReads.mock.calls.filter((call) => call[0] === JOB_TEST_CHECKLIST_EVENT)).toEqual([[JOB_TEST_CHECKLIST_EVENT, ['job-game']]]);
     const gameRow = snapshot.repos.flatMap((repo) => repo.jobs).find((job) => job.id === 'job-game')!;
     expect(gameRow.testChecklist?.ownerItems.find((item) => item.id === 'look')).toMatchObject({
       state: 'waived', detail: 'waived by owner — Owner watched the clip',
@@ -948,5 +950,41 @@ describe('game test checklist routes and board surfaces (#746)', () => {
     expect(soloLatest.mock.calls.filter((call) => call[1] === JOB_TEST_CHECKLIST_EVENT)).toHaveLength(0);
     expect(soloReads.mock.calls.filter((call) => call[1].some((kind) => kind.startsWith('job.test-checklist')))).toHaveLength(0);
     expect(JSON.stringify(soloSnapshot)).not.toContain('testChecklist');
+  });
+
+  it('reads board checklists for open game jobs only, and a malformed record costs its own row, never the board', () => {
+    const { ledger } = openLedger();
+    const logs: string[] = [];
+    for (const id of ['job-open', 'job-done', 'job-bad']) {
+      ledger.addJob({ id, repo: 'game-fixture', title: id, baseBranch: 'main', briefing: 'Fix' });
+      ledger.appendCustomEvent({ kind: JOB_TEST_CHECKLIST_EVENT, jobId: id, payload: id === 'job-bad' ? { version: 99 } : frozenPayload() });
+    }
+    ledger.setJobStatus('job-done', 'working');
+    ledger.setJobStatus('job-done', 'done');
+    const engine = new BoardEngine({
+      ledger, bus: new EventBus(), isGameRepo: (repo) => repo === 'game-fixture',
+      log: (level, msg, fields) => logs.push(`${level} ${msg} ${JSON.stringify(fields ?? {})}`),
+    });
+    const latestReads = vi.spyOn(ledger, 'latestJobEvent');
+    const batchedReads = vi.spyOn(ledger, 'latestJobEventsOfKind');
+    const evidenceReads = vi.spyOn(ledger, 'listJobEventsByKinds');
+    const rows = (): ReturnType<BoardEngine['snapshot']>['repos'][number]['jobs'] =>
+      engine.snapshot().repos.flatMap((repo) => repo.jobs);
+    const first = rows();
+    expect(first.find((job) => job.id === 'job-open')?.testChecklist?.counts.agentRequired).toBe(2);
+    // A finished job's checklist is history: no read, no view in every push.
+    expect('testChecklist' in first.find((job) => job.id === 'job-done')!).toBe(false);
+    // A malformed record drops only its own row's checklist.
+    expect('testChecklist' in first.find((job) => job.id === 'job-bad')!).toBe(false);
+    expect(latestReads.mock.calls.filter((call) => call[1] === JOB_TEST_CHECKLIST_EVENT)).toHaveLength(0);
+    const batched = batchedReads.mock.calls.filter((call) => call[0] === JOB_TEST_CHECKLIST_EVENT);
+    expect(batched).toHaveLength(1);
+    expect([...batched[0]![1]].sort()).toEqual(['job-bad', 'job-open']);
+    expect(evidenceReads.mock.calls.map((call) => call[0])).not.toContain('job-done');
+    expect(logs.filter((line) => line.includes('job-bad'))).toHaveLength(1);
+    expect(logs[0]).toMatch(/^warn /u);
+    // The same bad record is not logged again on the next push.
+    rows();
+    expect(logs.filter((line) => line.includes('job-bad'))).toHaveLength(1);
   });
 });
