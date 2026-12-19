@@ -57,18 +57,6 @@ function snapshot(jobs: readonly JobView[]): BoardSnapshot {
     repos: [{ name: 'demo', jobs }],
     agents: [],
     notifications: [],
-    decisions: {
-      enabled: false,
-      status: 'disabled',
-      reason: 'disabled',
-      model: '~typesafe/jev-latest',
-      endpoint: 'https://example.invalid',
-      credentialPresent: false,
-      credentialSource: 'none',
-      checkedAt: null,
-      incarnation: 'test',
-      generation: 0,
-    },
     unackedActionRequired: 0,
     unackedNeedsOwner: 0,
     wakes: { count: 0, lastAt: null },
@@ -100,6 +88,19 @@ describe('command bar (cockpit rework)', () => {
     expect([kpis.tagName, kpis.getAttribute('role'), kpis.getAttribute('aria-label')]).toEqual(['DIV', null, null]);
     const health = document.getElementById('command-health')!;
     expect([health.getAttribute('role'), health.getAttribute('aria-label')]).toEqual(['group', 'System health']);
+  });
+
+  it('index.html: no Jev chip in the health pill and no Jev card in Settings', async () => {
+    const { readFileSync } = await import('node:fs');
+    document.documentElement.innerHTML = readFileSync('index.html', 'utf-8');
+    const health = document.getElementById('command-health')!;
+    expect(health.querySelector('#board-decisions, .board-decisions')).toBeNull();
+    expect(health.textContent).not.toContain('Jev');
+    expect([...health.children].map((child) => child.id || child.className)).toEqual(['command-health__dot', 'command-health-summary', 'command-health-parts', 'board-wakes']);
+    const settings = document.getElementById('settings-view')!;
+    expect(settings.querySelector('.decision-status, [id^="decisions-"]')).toBeNull();
+    expect(settings.textContent).not.toMatch(/Jev|Decision routing/u);
+    expect([...settings.querySelectorAll('.settings__row > strong')].map((label) => label.textContent)).toEqual(['Theme', 'Chat socket', 'Pairing']);
   });
 
   it('starts idle with no round, before any board socket or snapshot', () => {

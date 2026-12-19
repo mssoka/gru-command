@@ -251,19 +251,6 @@ export interface NotificationView {
   readonly decidedOption?: string | null;
 }
 
-export interface DecisionStatusView {
-  readonly enabled: boolean;
-  readonly status: 'disabled' | 'checking' | 'ready' | 'degraded';
-  readonly reason: string | null;
-  readonly model: string;
-  readonly endpoint: string;
-  readonly credentialPresent: boolean;
-  readonly credentialSource: 'environment' | 'file' | 'none';
-  readonly checkedAt: string | null;
-  readonly incarnation: string;
-  readonly generation: number;
-}
-
 export function isNotificationView(value: unknown): value is NotificationView {
   return (
     isRecord(value) &&
@@ -933,7 +920,6 @@ export interface BoardSnapshot {
   readonly repos: readonly { readonly name: string; readonly jobs: readonly JobView[] }[];
   readonly agents: readonly AgentView[];
   readonly notifications: readonly NotificationView[];
-  readonly decisions: DecisionStatusView;
   /** NEEDS GRU: LIVE machine-attention rows awaiting a disposition
    * (terminal-bound rows are closed receipts and are not counted here). */
   readonly unackedActionRequired: number;
@@ -1259,23 +1245,6 @@ export function isValidLessonProposal(value: unknown): value is LessonProposalVi
 
 function isIndexEntry(value: unknown): boolean {
   return isRecord(value) && typeof value.summary === 'string' && isStringList(value.tags);
-}
-
-export function isValidDecisionStatus(value: unknown): value is DecisionStatusView {
-  return isRecord(value) &&
-    typeof value.enabled === 'boolean' &&
-    typeof value.status === 'string' &&
-    ['disabled', 'checking', 'ready', 'degraded'].includes(value.status) &&
-    (value.reason === null || typeof value.reason === 'string') &&
-    typeof value.model === 'string' &&
-    typeof value.endpoint === 'string' &&
-    typeof value.credentialPresent === 'boolean' &&
-    typeof value.credentialSource === 'string' &&
-    ['none', 'environment', 'file'].includes(value.credentialSource) &&
-    (value.checkedAt === null || typeof value.checkedAt === 'string') &&
-    typeof value.incarnation === 'string' && value.incarnation.length > 0 &&
-    Number.isSafeInteger(value.generation) &&
-    Number(value.generation) >= 0;
 }
 
 function isLensAttempt(value: unknown): boolean {
@@ -1997,7 +1966,6 @@ export function isValidSnapshot(value: unknown): value is BoardSnapshot {
     return false;
   }
   if (value.mailbox !== undefined && value.mailbox !== null && !isMailboxView(value.mailbox)) return false;
-  if (!isValidDecisionStatus(value.decisions)) return false;
   if (
     typeof value.unackedActionRequired !== 'number' ||
     !Number.isSafeInteger(value.unackedActionRequired) ||

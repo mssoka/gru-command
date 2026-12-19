@@ -1048,9 +1048,11 @@ test.describe('board (E6, mock feed)', () => {
     await expect(page.locator('.board-lens', { hasText: 'blind ×2' })).toBeVisible();
     await expect(page.locator('.board-lens--blocker')).toHaveCount(1);
 
-    // Jev decisions chip stays global (in the health pill); the needs-Gru
+    // Jev is removed: the health pill has no Jev chip. The needs-Gru
     // number renders once, on the Gru line — no separate tracker chip (#400).
-    await expect(page.locator('#command-health #board-decisions')).toContainText('Jev: READY');
+    await expect(page.locator('#command-health')).toBeVisible();
+    await expect(page.locator('#command-health')).not.toContainText('Jev');
+    await expect(page.locator('#board-decisions')).toHaveCount(0);
     await expect(page.locator('#board-unacked')).toHaveCount(0);
     await expect(page.locator('.board-owner__gru')).toBeVisible();
 
@@ -1180,12 +1182,11 @@ test.describe('board (E6, mock feed)', () => {
     await page.locator('#theme-toggle').click();
     await expect(page.locator('html')).toHaveClass(/dark/);
     // Same tracker surfaces stay rendered with the dark tokens applied.
-    await expect(page.locator('#board-decisions')).toBeVisible();
+    await expect(page.locator('#board-wakes')).toBeVisible();
     await expect(card.locator('.board-round__toggle')).toBeVisible();
     await expect(card.locator('.board-lane__age')).toBeVisible();
     await page.setViewportSize({ width: 390, height: 844 });
     await expect(page.locator('#command-health')).toBeVisible();
-    await expect(page.locator('#board-decisions')).toBeVisible();
     // The GRU wake pair is always visible now — an honest empty state.
     await expect(page.locator('#board-wakes')).toBeVisible();
     await expect(page.locator('#board-agents .board-agent').first()).toBeVisible();

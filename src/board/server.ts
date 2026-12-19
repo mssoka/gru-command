@@ -19,7 +19,6 @@ import { BOARD_WS_PATH, parseBoardClientFrame, type BoardServerFrame } from './f
 import type { BoardEngine } from './engine.js';
 import { AutoMergeUndoFailed, AutoMergeUndoRefusal, type AutoMergeUndoResult } from '../dispatch/auto-merge.js';
 import { GhApiError } from '../dispatch/github-poll.js';
-import type { DecisionRuntimeStatus } from '../decisions/status.js';
 import type { NotificationDispositionAction } from '../supervision/supervisor.js';
 import { recordChecklistOwnerDone, recordChecklistWaiver } from '../game/checklist-actions.js';
 import { isGameRepo } from '../game-dev.js';
@@ -75,8 +74,6 @@ export interface BoardServerOptions {
     detail: string,
     action?: NotificationDispositionAction,
   ) => { readonly ok: boolean; readonly rearmed?: boolean; readonly superseded?: boolean; readonly closed?: boolean; readonly reason?: string } | void;
-  readonly decisionsStatus?: () => DecisionRuntimeStatus;
-  readonly onDecisionsRecheck?: () => Promise<DecisionRuntimeStatus>;
   readonly log?: Log;
   /** First-frame-must-be-auth deadline (chat parity: 5 s). */
   readonly authDeadlineMs?: number;
@@ -326,15 +323,6 @@ export function createBoardServer(options: BoardServerOptions): BoardServer {
           });
           return;
         }
-        if (req.method === 'GET' && path === '/api/decisions/status') {
-          if (!authed(req, res)) return;
-          if (options.decisionsStatus === undefined) {
-            json(res, 404, { error: 'not_found' });
-            return;
-          }
-          json(res, 200, options.decisionsStatus());
-          return;
-        }
         if (req.method === 'GET' && path === '/api/decisions') {
           if (!authed(req, res)) return;
           // Decision memory listing (issue #218): `subject=` narrows to one
@@ -486,15 +474,6 @@ export function createBoardServer(options: BoardServerOptions): BoardServer {
           const body = await readBody(req);
           readEvidence(() => engine.mailbox.snapshot());
           json(res, 200, engine.mailbox.disposition(id, body));
-          return;
-        }
-        if (req.method === 'POST' && path === '/api/decisions/recheck') {
-          if (!authed(req, res)) return;
-          if (options.onDecisionsRecheck === undefined) {
-            json(res, 404, { error: 'not_found' });
-            return;
-          }
-          json(res, 200, await options.onDecisionsRecheck());
           return;
         }
         // Decision memory writes (issue #218): record a hold/disposition,

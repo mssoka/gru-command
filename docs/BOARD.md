@@ -111,8 +111,8 @@ and — as the last-attached handler — terminates unclaimed upgrade paths
   the **health pill** (on row 1 where it reads in full there, on one line
   or two, else on a row of its own, a shape it keeps while a count
   changes; deploy, Silas, verify, disk and cure,
-  the ones that need a look first, then the Jev decisions and Gru wake
-  chips), the owner-chime speaker, the notification bell, theme and
+  the ones that need a look first, then the Gru wake chip), the
+  owner-chime speaker, the notification bell, theme and
   settings — no lens toggle: chat is always docked on desktop and the FAB
   owns mobile chat. The board column opens with the **KPI cards**:
   HEISTS (with a stage bar toward done), MEGAMINIONS (every job a minion

@@ -383,7 +383,6 @@ describe('the remaining health cards render truthfully or n/a', () => {
     // The pair sits next to the verify queue, and only when the server sends it.
     const snapshot = {
       repos: [], agents: [], notifications: [],
-      decisions: { enabled: false, status: 'disabled', reason: null, model: 'm', endpoint: 'e', credentialPresent: false, credentialSource: 'none', checkedAt: null, incarnation: 'x', generation: 0 },
       unackedActionRequired: 0, unackedNeedsOwner: 0, wakes: { count: 0, lastAt: null },
     } as BoardSnapshot;
     expect(healthCards({ ...snapshot, disk: disk() }, NOW.getTime()).map((c) => c.id)).toEqual(['deploy', 'reviews', 'silas', 'alerts', 'verify', 'disk', 'cure']);
@@ -405,18 +404,6 @@ describe('the health row — fixed order over the snapshot', () => {
       repos: [],
       agents: [],
       notifications: [],
-      decisions: {
-        enabled: false,
-        status: 'disabled',
-        reason: null,
-        model: 'm',
-        endpoint: 'e',
-        credentialPresent: false,
-        credentialSource: 'none',
-        checkedAt: null,
-        incarnation: 'x',
-        generation: 0,
-      },
       unackedActionRequired: 0,
       unackedNeedsOwner: 0,
       wakes: { count: 0, lastAt: null },
@@ -431,18 +418,6 @@ describe('the health row — fixed order over the snapshot', () => {
       repos: [],
       agents: [],
       notifications: [],
-      decisions: {
-        enabled: false,
-        status: 'disabled',
-        reason: null,
-        model: 'm',
-        endpoint: 'e',
-        credentialPresent: false,
-        credentialSource: 'none',
-        checkedAt: null,
-        incarnation: 'x',
-        generation: 0,
-      },
       unackedActionRequired: 3,
       unackedNeedsOwner: 0,
       wakes: { count: 0, lastAt: null },

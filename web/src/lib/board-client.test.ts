@@ -35,18 +35,6 @@ function snapshotFor(jobId: string): BoardSnapshot {
     ],
     agents: [],
     notifications: [],
-    decisions: {
-      enabled: false,
-      status: 'disabled',
-      reason: 'disabled',
-      model: '~typesafe/jev-latest',
-      endpoint: 'https://openrouter.ai/api/alpha/decisions',
-      credentialPresent: false,
-      credentialSource: 'none',
-      checkedAt: null,
-      incarnation: 'test-incarnation',
-      generation: 0,
-    },
     unackedActionRequired: 0,
     unackedNeedsOwner: 0,
     wakes: { count: 0, lastAt: null },
@@ -296,22 +284,6 @@ describe('board client', () => {
     expect(bodies.map((body) => body.by)).toEqual(['owner', 'owner', 'owner', 'owner', 'web', 'web']);
   });
 
-  it('posts an authenticated decision recheck and rejects malformed status replies', async () => {
-    const ready = { ...snapshotFor('recheck').decisions, enabled: true, status: 'ready' as const, reason: null, credentialPresent: true, credentialSource: 'file' as const, generation: 4 };
-    const fetchImpl = vi.fn(async () => new Response(JSON.stringify(ready), { status: 200 })) as unknown as typeof fetch;
-    client = new BoardClient(
-      { token: TOKEN, host: `127.0.0.1:${server.port}`, fetchImpl },
-      { connection: () => {}, snapshot: () => {}, fatal: () => {} },
-    );
-    await expect(client.recheckDecisions()).resolves.toMatchObject({ status: 'ready', generation: 4 });
-    const [path, init] = vi.mocked(fetchImpl).mock.calls[0]!;
-    expect(path).toBe('/api/decisions/recheck');
-    expect(init).toMatchObject({ method: 'POST', headers: expect.objectContaining({ authorization: `Bearer ${TOKEN}` }) });
-
-    vi.mocked(fetchImpl).mockResolvedValueOnce(new Response('{"status":"ready"}', { status: 200 }));
-    await expect(client.recheckDecisions()).rejects.toThrow(/malformed status/);
-  });
-
   it('stop() halts reconnects', async () => {
     client = make({});
     client.connect();
@@ -434,18 +406,6 @@ describe('board client', () => {
       repos: [],
       agents: [],
       notifications: [],
-      decisions: {
-        enabled: false,
-        status: 'disabled',
-        reason: 'disabled',
-        model: '~typesafe/jev-latest',
-        endpoint: 'https://openrouter.ai/api/alpha/decisions',
-        credentialPresent: false,
-        credentialSource: 'none',
-        checkedAt: null,
-        incarnation: 'old-pairing',
-        generation: 0,
-      },
       unackedActionRequired: 0,
       unackedNeedsOwner: 0,
       wakes: { count: 0, lastAt: null },
@@ -455,23 +415,11 @@ describe('board client', () => {
     expect(events.fatal).not.toHaveBeenCalled();
     expect(events.snapshot).not.toHaveBeenCalled();
   });
-  /** A complete, valid board snapshot tagged by its decision incarnation. */
+  /** A complete, valid board snapshot tagged by its one repository's name. */
   const tagged = (tag: string): BoardSnapshot => ({
-    repos: [],
+    repos: [{ name: tag, jobs: [] }],
     agents: [],
     notifications: [],
-    decisions: {
-      enabled: false,
-      status: 'disabled',
-      reason: 'disabled',
-      model: '~typesafe/jev-latest',
-      endpoint: 'https://openrouter.ai/api/alpha/decisions',
-      credentialPresent: false,
-      credentialSource: 'none',
-      checkedAt: null,
-      incarnation: tag,
-      generation: 0,
-    },
     unackedActionRequired: 0,
     unackedNeedsOwner: 0,
     wakes: { count: 0, lastAt: null },
@@ -563,7 +511,7 @@ describe('board client', () => {
     const ok = (snapshot: BoardSnapshot) => new Response(JSON.stringify(snapshot), { status: 200 });
     const tracked = new BoardClient(
       { token: TOKEN, host: 'localhost', fetchImpl, webSocketCtor: FakeSocket as unknown as new (url: string) => WebSocket },
-      { connection: () => {}, snapshot: (snapshot) => delivered.push(snapshot.decisions.incarnation), fatal: () => {} },
+      { connection: () => {}, snapshot: (snapshot) => delivered.push(snapshot.repos[0]!.name), fatal: () => {} },
     );
     const first = tracked.refetchSnapshot();
     const second = tracked.refetchSnapshot();
@@ -602,7 +550,7 @@ describe('board client', () => {
     const tick = () => new Promise((resolve) => setTimeout(resolve, 0));
     const tracked = new BoardClient(
       { token: TOKEN, host: 'localhost', fetchImpl, webSocketCtor: FakeSocket as unknown as new (url: string) => WebSocket },
-      { connection: () => {}, snapshot: (snapshot) => delivered.push(snapshot.decisions.incarnation), fatal: () => {} },
+      { connection: () => {}, snapshot: (snapshot) => delivered.push(snapshot.repos[0]!.name), fatal: () => {} },
     );
     tracked.connect();
     answers[0]!(ok(tagged('boot')));
@@ -643,7 +591,7 @@ describe('board client', () => {
     const tick = () => new Promise((resolve) => setTimeout(resolve, 0));
     const client = new BoardClient(
       { token: TOKEN, host: 'localhost', fetchImpl, webSocketCtor: FakeSocket as unknown as new (url: string) => WebSocket },
-      { connection: () => {}, snapshot: (snapshot) => delivered.push(snapshot.decisions.incarnation), fatal: () => {} },
+      { connection: () => {}, snapshot: (snapshot) => delivered.push(snapshot.repos[0]!.name), fatal: () => {} },
     );
     client.connect();
     answers[0]!(ok(tagged('boot')));
@@ -688,7 +636,7 @@ describe('board client', () => {
     const tick = () => new Promise((resolve) => setTimeout(resolve, 0));
     const client = new BoardClient(
       { token: TOKEN, host: 'localhost', fetchImpl, webSocketCtor: FakeSocket as unknown as new (url: string) => WebSocket },
-      { connection: () => {}, snapshot: (snapshot) => delivered.push(snapshot.decisions.incarnation), fatal: () => {} },
+      { connection: () => {}, snapshot: (snapshot) => delivered.push(snapshot.repos[0]!.name), fatal: () => {} },
     );
     client.connect();
     answers[0]!(ok(tagged('boot')));
@@ -773,7 +721,7 @@ describe('board client', () => {
     const client = new BoardClient(
       { token: TOKEN, host: 'localhost', fetchImpl, webSocketCtor: FakeSocket as unknown as new (url: string) => WebSocket },
       // Like production's failPairing(): it reports, it does not stop the client.
-      { connection: () => {}, snapshot: (snapshot) => delivered.push(snapshot.decisions.incarnation), fatal: (message) => fatals.push(message) },
+      { connection: () => {}, snapshot: (snapshot) => delivered.push(snapshot.repos[0]!.name), fatal: (message) => fatals.push(message) },
     );
     const settle = () => vi.advanceTimersByTimeAsync(0);
     const open = async () => {
@@ -1003,6 +951,82 @@ describe('board client', () => {
       expect(delivered.at(-1)).toBe('woken');
       await vi.advanceTimersByTimeAsync(60_000);
       expect(requests).toHaveLength(9);
+      client.stop();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('a trailing read overtaken by a newer read still in flight never asks again over it — the chain waits for that read and resumes only if it does not deliver; also when the backoff ends while it is in flight', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      const { client, requests, delivered, settle, open } = scriptedClient();
+      const push = await open();
+      // A refresh loses to a push: a trailing read is owed and asked for.
+      void client.refetchSnapshot();
+      push('stale-1');
+      requests[1]!.answer(tagged('discarded-1'));
+      await settle();
+      expect(requests).toHaveLength(3);
+      // A decision conflict reads the board while that trailing read runs.
+      void client.refetchSnapshot();
+      expect(requests).toHaveLength(4);
+      // The overtaken trailing read answers first and is dropped. The newer
+      // read in flight is the owed answer: no third read races it.
+      requests[2]!.answer(tagged('overtaken-1'));
+      await settle();
+      expect(requests, 'no read over the one in flight').toHaveLength(4);
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(requests).toHaveLength(4);
+      requests[3]!.answer(tagged('current-1'));
+      await settle();
+      expect(delivered.at(-1)).toBe('current-1');
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(requests, 'met: the chain ended').toHaveLength(4);
+
+      // The newer read is discarded too (a push landed while it ran): the
+      // chain resumes once it settles, with exactly one read.
+      void client.refetchSnapshot();
+      push('stale-2');
+      requests[4]!.answer(tagged('discarded-2'));
+      await settle();
+      expect(requests).toHaveLength(6);
+      void client.refetchSnapshot();
+      push('stale-3');
+      requests[5]!.answer(tagged('overtaken-2'));
+      await settle();
+      expect(requests, 'waits for the read in flight').toHaveLength(7);
+      requests[6]!.answer(tagged('discarded-3'));
+      await settle();
+      expect(requests, 'then resumes once').toHaveLength(8);
+      requests[7]!.answer(tagged('authoritative-2'));
+      await settle();
+      expect(delivered.at(-1)).toBe('authoritative-2');
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(requests).toHaveLength(8);
+
+      // The burst spent, the chain waits out its 1 s backoff; a newer read
+      // asked for meanwhile is still in flight when the backoff ends.
+      void client.refetchSnapshot();
+      push('stale-4');
+      requests[8]!.answer(tagged('discarded-4'));
+      await settle();
+      push('stale-5');
+      requests[9]!.answer(tagged('discarded-5'));
+      await settle();
+      push('stale-6');
+      requests[10]!.answer(tagged('discarded-6'));
+      await settle();
+      expect(requests).toHaveLength(11);
+      void client.refetchSnapshot();
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(requests, 'the backoff ends under a read in flight').toHaveLength(12);
+      requests[11]!.answer(tagged('current-3'));
+      await settle();
+      expect(delivered.at(-1)).toBe('current-3');
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(requests).toHaveLength(12);
+      expect(vi.getTimerCount(), 'timers drained').toBe(0);
       client.stop();
     } finally {
       vi.useRealTimers();

@@ -5,7 +5,7 @@ import type { BoardSnapshot, JobView, MailboxView } from './board-protocol.js';
 
 const job = { id: 'blocked', repo: 'r', title: 'blocked child', status: 'blocked', updatedAt: '2026-10-11T00:00:00.000Z', prUrl: null, prState: null, baseBranch: null, note: null, rounds: [], lane: null, lastAgentActivity: null, parentJobId: null } as JobView;
 function snapshot(mailbox?: MailboxView): BoardSnapshot {
-  return { repos: [{ name: 'r', jobs: [job] }], agents: [], notifications: [], decisions: { enabled: false, status: 'disabled', reason: 'disabled', model: 'm', endpoint: 'https://example.com', credentialPresent: false, credentialSource: 'none', checkedAt: null, incarnation: 'test', generation: 0 }, unackedActionRequired: 2, unackedNeedsOwner: 0, wakes: { count: 0, lastAt: null }, ...(mailbox === undefined ? {} : { mailbox }) };
+  return { repos: [{ name: 'r', jobs: [job] }], agents: [], notifications: [], unackedActionRequired: 2, unackedNeedsOwner: 0, wakes: { count: 0, lastAt: null }, ...(mailbox === undefined ? {} : { mailbox }) };
 }
 const mailbox: MailboxView = { items: [{ id: 'job:blocked', subject: 'job:blocked', jobId: 'blocked', kind: 'job', title: 'blocked child', reasons: [{ label: 'blocked', signal: 'blocked', basis: 'reason-basis' }], basis: 'basis', state: 'waiting', owner: 'owner', disposition: null, receipt: null, notificationIds: [], producerOwned: false, references: [], restrictions: ['owner stop'], attentionKey: 'attention' }], counts: { threads: 1, incidents: 0, notifications: 0, needsGru: 0 } };
 describe('shared server FOR GRU membership', () => {

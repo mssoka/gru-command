@@ -259,18 +259,6 @@ function makeSnapshot(slots: Slots): BoardSnapshot {
     repos: [{ name: 'demo', jobs }],
     agents,
     notifications: acks,
-    decisions: {
-      enabled: true,
-      status: 'ready',
-      reason: null,
-      model: 'typesafe/jev',
-      endpoint: 'https://example.invalid',
-      credentialPresent: true,
-      credentialSource: 'file',
-      checkedAt: null,
-      incarnation: 'e2e',
-      generation: 1,
-    },
     unackedActionRequired: spec.unacked,
     unackedNeedsOwner: acks.length,
     wakes: {
@@ -473,7 +461,6 @@ async function geometry(page: Page, opts: { expectAgeSplit?: boolean } = {}): Pr
           // a slot that grows moves the chip's edge.
           wakeChip: positive(wakes, '#board-wakes'),
           age,
-          decisions: positive(document.getElementById('board-decisions')!, '#board-decisions'),
           // The RADAR and ROUND pills hold their slots (absent on a phone,
           // where they step aside).
           pills: ['command-radar', 'command-round'].map((id) => {
@@ -810,11 +797,11 @@ for (const [width, height] of VIEWPORTS) {
         // whole inside it (only the checks' text may ellipsize, by design).
         pill: (() => {
           const pill = document.getElementById('command-health')!.getBoundingClientRect();
-          const inside = ['#command-health-summary', '#board-decisions', '#board-wakes'].every((sel) => {
+          const inside = ['#command-health-summary', '#board-wakes'].every((sel) => {
             const box = document.querySelector(sel)!.getBoundingClientRect();
             return box.width > 0 && box.left >= pill.left - 0.5 && box.right <= pill.right + 0.5 && box.bottom <= pill.bottom + 0.5;
           });
-          const chipsWhole = ['#command-health-summary', '#board-decisions', '#board-wakes'].every((sel) => {
+          const chipsWhole = ['#command-health-summary', '#board-wakes'].every((sel) => {
             const el = document.querySelector<HTMLElement>(sel)!;
             return el.scrollWidth - el.clientWidth <= 1;
           });
@@ -1239,8 +1226,8 @@ test('on a phone the bar stays sticky: a row of brand and buttons, the PLAN and 
   expect(top).toMatchObject({ position: 'sticky', ticker: 0, buttonsOnRow1: true, tabsBetween: true, kpis: 'static' });
   // The re-measure runs on the bar's resize frame, so poll for it.
   await expect.poll(async () => { const now = await read(); return now.chromeH === `${now.barHeight}px`; }).toBe(true);
-  // Three checks need a look, each with its flag, plus the Jev and wake
-  // chips, and the tabs' own row (#693): the sticky bar still leaves most
+  // Three checks need a look, each with its flag, plus the wake chip, and
+  // the tabs' own row (#693): the sticky bar still leaves most
   // of the screen for the board.
   expect(top.barHeight).toBeLessThanOrEqual(740 * 0.33);
   // The card asides wrap under their label rather than vanish into "1…".
@@ -1615,8 +1602,8 @@ test('BUILD\'s bar is one row on a desktop wherever the health pill reads in ful
   });
   expect(Math.abs(edge)).toBeLessThanOrEqual(1);
   expect(await expectRows(page, '1440px before the first snapshot', [['brand', 'tabs', 'radar', 'round', 'buttons']])).toBeLessThanOrEqual(64);
-  // Three checks need a look, each with its flag, and the Jev and wake
-  // chips: the pill's one line is wider than any laptop's row 1.
+  // Three checks need a look, each with its flag, and the wake chip: the
+  // pill's one line is wider than any laptop's row 1.
   const send = await harness(page, makeSnapshot(familyA(9)));
   const sharedAt = await walkBuildBar(page, DESKTOP_WIDTHS);
   // On a wide screen the pill shares row 1 (on one line or two, as the
@@ -1680,8 +1667,9 @@ test('BUILD\'s bar at 1440px with the mock\'s board (two checks need a look) is 
   await expect(page.locator('#command-health-summary')).toHaveText('2 need a look');
   await expect(page.locator('#command-radar-label')).toHaveText('RADAR LIVE');
   await settleTransitions(page);
-  // RADAR and ROUND step aside for the pill: there is no room left for them.
-  await expectRows(page, '1440px', [['brand', 'tabs', 'health', 'buttons']]);
+  // ROUND steps aside for the pill; RADAR keeps its place in the room the
+  // removed Jev chip left.
+  await expectRows(page, '1440px', [['brand', 'tabs', 'radar', 'health', 'buttons']]);
   await expect(page.locator('#command-bar')).toHaveAttribute('data-health-lines', '2');
   expect(await pillCutOff(page)).toEqual([]);
   // Two lines in a pill no taller than the row: the bar is 4px taller than

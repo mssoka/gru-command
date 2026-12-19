@@ -6,7 +6,7 @@ import type { AddressInfo } from 'node:net';
 import { WebSocket, WebSocketServer, type RawData } from 'ws';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { EventBus } from '../src/events/bus.js';
-import { BoardEngine } from '../src/board/engine.js';
+import { BoardEngine, OLD_PAGE_DECISIONS_FIELD } from '../src/board/engine.js';
 import { createBoardServer } from '../src/board/server.js';
 import { LedgerApi } from '../src/ledger/api.js';
 import { LedgerDb } from '../src/ledger/db.js';
@@ -15,7 +15,6 @@ import { NotificationCenter } from '../src/notifications/center.js';
 import { TranscriptService } from '../src/transcripts/service.js';
 import { loadConfig } from '../src/config.js';
 import type { LogLevel } from '../src/logger.js';
-import { jevOffStatus } from '../src/decisions/status.js';
 import { DREAM_FAILED_KIND, dreamFailureIncidents } from '../src/lessons/dream.js';
 import { ROLE_DEFINITIONS } from '../src/roles.js';
 import { bindSupervisorNotificationDisposition } from '../src/supervision/notification-disposition.js';
@@ -108,7 +107,6 @@ async function boot(
     ...(repoOverview !== undefined ? { repoOverview } : {}),
   });
   const notifications = new NotificationCenter({ ledger: api, bus });
-  const jevStatus = jevOffStatus({ model: '~typesafe/jev-latest', endpoint: 'https://openrouter.ai/api/alpha/decisions' }, new Date().toISOString(), 'board-test');
   const board = createBoardServer({
     config: cfg,
     engine,
@@ -116,8 +114,6 @@ async function boot(
     transcripts: new TranscriptService(join(dir, 'sessions'), { ledger: api }),
     bus,
     notifications,
-    decisionsStatus: () => jevStatus,
-    onDecisionsRecheck: () => Promise.resolve(jevStatus),
     pushDebounceMs: 10,
     ...serverOverrides,
   });
@@ -335,7 +331,8 @@ describe('board server — HTTP API', () => {
     expect(ok.body).toHaveProperty('repos');
     expect(ok.body).toHaveProperty('agents');
     expect(ok.body).toHaveProperty('notifications');
-    expect(ok.body).toHaveProperty('decisions', expect.objectContaining({ status: 'disabled' }));
+    // Only for a board tab opened before the update (OLD_PAGE_DECISIONS_FIELD).
+    expect(ok.body).toHaveProperty('decisions', { ...OLD_PAGE_DECISIONS_FIELD });
     // Managed repository overview rides the same authenticated snapshot
     // additively; unwired producers render null (the web hides the section).
     expect(ok.body).toHaveProperty('repoOverview', null);
@@ -1104,19 +1101,14 @@ describe('board server — HTTP API', () => {
     }
   });
 
-  it('decision status and recheck are authenticated and return the durable disabled state', async () => {
-    expect((await getJson(harness.port, '/api/decisions/status', null)).status).toBe(401);
-    expect((await postJson(harness.port, '/api/decisions/recheck', null, {})).status).toBe(401);
-    expect((await postJson(harness.port, '/api/decisions/recheck', 'wrong-token', {})).status).toBe(401);
-    const status = await getJson(harness.port, '/api/decisions/status', 'board-test-token');
-    expect(status).toEqual({
-      status: 200,
-      body: expect.objectContaining({ enabled: false, status: 'disabled', credentialPresent: false }),
+  it('the removed Jev status and recheck routes answer 404, like any unknown route', async () => {
+    expect(await getJson(harness.port, '/api/decisions/status', 'board-test-token')).toEqual({
+      status: 404,
+      body: { error: 'not_found', path: '/api/decisions/status' },
     });
-    const recheck = await postJson(harness.port, '/api/decisions/recheck', 'board-test-token', {});
-    expect(recheck).toEqual({
-      status: 200,
-      body: expect.objectContaining({ enabled: false, status: 'disabled', reason: 'disabled' }),
+    expect(await postJson(harness.port, '/api/decisions/recheck', 'board-test-token', {})).toEqual({
+      status: 404,
+      body: { error: 'not_found', path: '/api/decisions/recheck' },
     });
   });
 
