@@ -407,7 +407,7 @@ describe('end-to-end dispatch (E8 story 4)', () => {
     expect(h.ledger.listEvents({ limit: 100 }).map((e) => e.kind)).toContain('job.delivered');
   });
 
-  it('a turn that ends while a child it commissioned still works is a wait, not the delivery: no delivery, no hand-off; a child that ended first changes nothing (#161 (6))', async () => {
+  it('a turn that ends while a child it commissioned is owed is a wait, not the delivery: one still working, or one that ended unread; a child it read changes nothing (#161 (6), later turns)', async () => {
     const parentOf = (h: DispatchHarness, jobId: string): string => h.ledger.listImplementerMinions(jobId)[0]!.id;
     const commission = (h: DispatchHarness, jobId: string, key: string): string => {
       const id = `child-${key}`;
@@ -421,15 +421,23 @@ describe('end-to-end dispatch (E8 story 4)', () => {
     expect(waiting.ledger.latestJobEvent('job-waits', 'job.delivered')).toBeNull();
     expect(waiting.ledger.listObligations({ jobId: 'job-waits', states: ['open', 'waiting', 'suspended'], limit: 10 })).toEqual([]);
 
-    const finished: DispatchHarness = harness({ minionSettle: async (text, cwd) => {
-      await defaultMinionSettle(text, cwd);
-      const child = commission(finished, 'job-finished', 'finished');
-      finished.ledger.recordChildResult(child, { state: 'done', summary: 'read it', ref: null });
-    } });
-    const done = await finished.dispatch.dispatch({ jobId: 'job-finished', repoPath: finished.repo.path, title: 'child ended first', briefing: 'ask a child and read it' });
-    expect(await done.settled).toEqual({ ok: true });
-    expect(finished.ledger.getJob('job-finished')?.status).toBe('delivered');
-    expect(finished.ledger.latestJobEvent('job-finished', 'job.delivered')).not.toBeNull();
+    // A child that ended during the turn is owed until the minion reads its
+    // result: unread, the turn waits for the wake that carries it. The
+    // waker's mark of its first start is written at boot, before any turn.
+    for (const read of [true, false]) {
+      const jobId = read ? 'job-read' : 'job-unread';
+      const h: DispatchHarness = harness({ minionSettle: async (text, cwd) => {
+        await defaultMinionSettle(text, cwd);
+        const child = commission(h, jobId, jobId);
+        h.ledger.recordChildResult(child, { state: 'done', summary: 'read it', ref: null });
+        if (read) h.ledger.recordChildResultsSeen(parentOf(h, jobId), [child], 'list');
+      } });
+      h.ledger.childWakeEpoch();
+      const done = await h.dispatch.dispatch({ jobId, repoPath: h.repo.path, title: 'child ended first', briefing: 'ask a child' });
+      expect(await done.settled).toEqual({ ok: true });
+      expect(h.ledger.getJob(jobId)?.status, jobId).toBe(read ? 'delivered' : 'working');
+      expect(h.ledger.latestJobEvent(jobId, 'job.delivered') !== null, jobId).toBe(read);
+    }
   });
 
   it('a turn that opened its PR is the delivery even while a child still works (#161 (6))', async () => {

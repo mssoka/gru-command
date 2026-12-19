@@ -1,5 +1,5 @@
 import type { BusEvent, EventBus } from '../events/bus.js';
-import type { ChildWorkerRecord, LedgerApi } from '../ledger/api.js';
+import { CHILD_WAKE_MAX_FAILED, type ChildWorkerRecord, type LedgerApi } from '../ledger/api.js';
 import { isJobTerminal } from '../ledger/states.js';
 import type { LogLevel } from '../logger.js';
 
@@ -32,8 +32,9 @@ import type { LogLevel } from '../logger.js';
 
 type Log = (level: LogLevel, msg: string, fields?: Record<string, unknown>) => void;
 
-/** Wakes that did not reach the parent before GC stops carrying a child. */
-export const CHILD_WAKE_MAX_FAILED = 3;
+/** Wakes that did not reach the parent before GC stops carrying a child
+ * (the ledger's rule, `childResultsOwed`, applies it). */
+export { CHILD_WAKE_MAX_FAILED };
 /** The longest report text one child contributes to a wake. */
 export const CHILD_WAKE_REPORT_MAX_CHARS = 4_000;
 const DEFAULT_BATCH_MS = 5_000;
@@ -86,11 +87,8 @@ export interface ChildWakeLedger {
   getChildWorker: LedgerApi['getChildWorker'];
   listChildWorkers: LedgerApi['listChildWorkers'];
   listImplementerMinions: LedgerApi['listImplementerMinions'];
-  childResultsSeen: LedgerApi['childResultsSeen'];
-  childResultWakes: LedgerApi['childResultWakes'];
-  childLifecycleSeqs: LedgerApi['childLifecycleSeqs'];
+  childResultsOwed: LedgerApi['childResultsOwed'];
   childWakeEpoch: LedgerApi['childWakeEpoch'];
-  latestJobEvent: LedgerApi['latestJobEvent'];
   beginChildResultWake: LedgerApi['beginChildResultWake'];
   getDirective: LedgerApi['getDirective'];
   listPendingDirectives: LedgerApi['listPendingDirectives'];
@@ -208,40 +206,12 @@ export function createChildResultWaker(options: ChildResultWakerOptions): ChildR
     return null;
   }
 
-  /** The ended children a wake should carry now, and those GC gave up on.
-   * A child queued before the job's latest delivery is past it: the turn
-   * that delivered did not wait for it, so its result is not carried (the
-   * parent can still list it). Nor is a child that ended before the
-   * waker's first start. */
+  /** The ended children a wake should carry now, and those GC gave up on:
+   * the ledger's one rule, which a turn's end reads too, so a turn waits
+   * for exactly what a wake carries. */
   function owed(parentAgentId: string, jobId: string): { readonly carry: readonly ChildWorkerRecord[]; readonly exhausted: readonly ChildWorkerRecord[] } {
-    const finished = ledger.listChildWorkers({ parentAgentId }).filter((child) => child.resultState !== null);
-    if (finished.length === 0) return { carry: [], exhausted: [] };
-    const delivered = ledger.latestJobEvent(jobId, 'job.delivered')?.seq ?? 0;
-    const seqs = ledger.childLifecycleSeqs(jobId);
-    const ended = finished.filter((child) => {
-      const seq = seqs.get(child.id);
-      if (seq?.queued == null || seq.ended === null) {
-        throw new Error(`child worker ${child.id} has no child.queued or child.result event — the ledger writes each with its change`);
-      }
-      return seq.queued > delivered && seq.ended > epoch;
-    });
-    if (ended.length === 0) return { carry: [], exhausted: [] };
-    const seen = ledger.childResultsSeen(parentAgentId);
-    const carried = new Set<string>();
-    const failed = new Map<string, number>();
-    for (const wake of ledger.childResultWakes(parentAgentId)) {
-      const state = ledger.getDirective(wake.requestId)?.state;
-      if (state === undefined) throw new Error(`child-result wake ${wake.requestId} has no directive request — the two are written together`);
-      for (const id of wake.childIds) {
-        if (state === 'failed' || state === 'retired') failed.set(id, (failed.get(id) ?? 0) + 1);
-        else carried.add(id);
-      }
-    }
-    const open = ended.filter((child) => !seen.has(child.id) && !carried.has(child.id));
-    return {
-      carry: open.filter((child) => (failed.get(child.id) ?? 0) < CHILD_WAKE_MAX_FAILED),
-      exhausted: open.filter((child) => (failed.get(child.id) ?? 0) >= CHILD_WAKE_MAX_FAILED),
-    };
+    const { carry, exhausted } = ledger.childResultsOwed(parentAgentId, jobId);
+    return { carry, exhausted };
   }
 
   /** Try one parent. True when GC sent a wake and its request ended

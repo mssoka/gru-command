@@ -539,8 +539,8 @@ describe('tracked child workers: admission (issue #161)', () => {
     expect(requestTool.description).toContain('Commit what the child must see first');
     expect(requestTool.description).toContain('repository-relative paths');
     expect(requestTool.description).toContain('never your own lane path');
-    expect(requestTool.description).toContain('If the turn that got your briefing ends before the child does, and you have not opened your pull request, GC wakes you');
-    expect(requestTool.description).toContain('Any later turn that ends counts as your delivery: GC does not wake you after it');
+    expect(requestTool.description).toContain('If a turn of yours ends while a child you started still works, or before you have read its result, and you have not opened your pull request, GC wakes you');
+    expect(requestTool.description).not.toContain('counts as your delivery');
     const ask = async (task: string, key: string) => JSON.parse((await requestTool.execute({
       purpose: 'list the files', authority: 'read-only', task, idempotency_key: key,
     })).text) as { error?: string; detail?: string; child_id?: string; idempotent?: boolean };

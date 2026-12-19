@@ -105,7 +105,7 @@ describe('child-worker tools at every call site (issue #161)', () => {
       // A told parent learns what its child sees: its own lane at the
       // parent's last commit, so uncommitted work is invisible to it.
       const told = s.prompts[0]!.replace(/\s+/gu, ' ');
-      for (const line of ['a checkout of your last commit', 'commit what the child must see first', 'repository-relative paths', 'never your own lane path', 'if this turn ends before the child does, and you have not opened your pull request, GC wakes you with its result', 'A later turn that ends counts as your delivery']) {
+      for (const line of ['a checkout of your last commit', 'commit what the child must see first', 'repository-relative paths', 'never your own lane path', 'if a turn of yours ends while a child you started still works, or before you have read its result, and you have not opened your pull request, GC wakes you with its result', '`list_child_workers` always shows it']) {
         expect(told.includes(line), `${item.label}: ${line}`).toBe(item.resolved === 'pi');
       }
     }

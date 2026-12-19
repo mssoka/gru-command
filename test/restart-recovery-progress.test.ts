@@ -7,7 +7,7 @@ import { once } from 'node:events';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { LedgerDb } from '../src/ledger/db.js';
-import { LedgerApi } from '../src/ledger/api.js';
+import { CHILD_WAITS_BEFORE_DELIVERY, LedgerApi } from '../src/ledger/api.js';
 import { EventBus } from '../src/events/bus.js';
 import { NotificationCenter } from '../src/notifications/center.js';
 import { SessionStore } from '../src/sessions/store.js';
@@ -33,7 +33,7 @@ import { rememberManagedLane } from '../src/worktrees/handoff.js';
 import { InMemoryWorktreePort } from './helpers/in-memory-worktrees.js';
 import { makeFixtureRepo } from './helpers/fixture-repo.js';
 import { RUNTIME_CASES, sessionToolsRegistry } from './helpers/session-tools-registry.js';
-import { ChildWorkerService } from '../src/dispatch/child-workers.js';
+import { ChildWorkerService, MAX_CHILDREN_PER_PARENT } from '../src/dispatch/child-workers.js';
 import { createChildResultWaker } from '../src/dispatch/child-wake.js';
 import { CHILD_WORKER_TOOL_NAMES } from '../src/runtime/types.js';
 import { resolveGitCommit } from '../src/dispatch/perkins-review/artifacts.js';
@@ -4692,6 +4692,168 @@ it('a child that ends after its parent\'s turn wakes the parent through the dire
     expect(f.ledger.getDirective(`child-results:${FIXTURE_MINION}:1`)?.state).toBe('settled');
     await waker.sweep();
     expect(f.native.prompts).toHaveLength(1);
+  } finally { waker.dispose(); }
+});
+
+/** A directive turn on the fixture's minion that admits child workers while
+ * it runs, then ends: the turn's own commission, as request_child_worker
+ * writes it. */
+async function directiveTurnCommissioning(f: Awaited<ReturnType<typeof fixture>>, requestId: string, childIds: readonly string[],
+  during?: () => void, deps: DirectiveProgressDeps = f.deps): Promise<void> {
+  f.native.autoFinish = false;
+  const turn = executeAcceptedDirective(deps, requestId);
+  await vi.waitFor(() => expect(deps.ledger.getDirective(requestId)?.state).toBe('admitted'));
+  for (const id of childIds) {
+    deps.ledger.admitChildWorker({ id, parentAgentId: FIXTURE_MINION, jobId: 'approved-job', purpose: 'read the lane', authority: 'read-only', task: 'Read src/.', idempotencyKey: `k-${id}` });
+  }
+  during?.();
+  f.native.autoFinish = true;
+  f.native.finish();
+  await turn;
+}
+
+/** End a child as its session does: its result, then its session closes. */
+function endChild(ledger: LedgerApi, id: string, summary = `${id} reads clean`): void {
+  ledger.recordChildResult(id, { state: 'done', summary, ref: null });
+  ledger.setAgentState(id, 'disposed');
+}
+
+it('a directive turn that ends while a child it commissioned still works is a wait: no delivery and no report; the child\'s end wakes the parent and that turn delivers (#161 later turns)', async () => {
+  const f = await fixture();
+  const waker = createChildResultWaker({ ledger: f.ledger, bus: f.bus, batchMs: 0, sweepMs: 0, rollUnderWay: () => false,
+    run: ({ requestId }) => executeAcceptedDirective(f.deps, requestId) });
+  try {
+    await directiveTurnCommissioning(f, f.intent.requestId, ['child-1']);
+    expect(f.ledger.getDirective(f.intent.requestId)).toMatchObject({ state: 'settled', deliverySeq: null });
+    expect(f.ledger.latestJobEvent('approved-job', 'job.delivered')).toBeNull();
+    expect(f.ledger.latestJobEvent('approved-job', 'silas.directive-settled')?.payload).toEqual({ request_id: f.intent.requestId, delivery_seq: null, awaits_children: ['child-1'] });
+    expect(f.ledger.getJob('approved-job')?.status).toBe('working');
+    f.ledger.recordChildResult('child-1', { state: 'done', summary: 'the lane reads clean', ref: null });
+    f.ledger.setAgentState('child-1', 'disposed');
+    await waker.idle();
+    expect(f.native.prompts).toHaveLength(2);
+    expect(f.native.prompts[1]).toContain('the lane reads clean');
+    const wake = f.ledger.getDirective(`child-results:${FIXTURE_MINION}:1`)!;
+    expect(wake.state).toBe('settled');
+    expect(f.ledger.latestJobEvent('approved-job', 'job.delivered')?.seq).toBe(wake.deliverySeq);
+  } finally { waker.dispose(); }
+});
+
+it('a wake turn that commissions a second wave waits too and is woken again with it; the turn after delivers once (#161 later turns)', async () => {
+  const f = await fixture();
+  const waves = [['child-2', 'child-3']];
+  const waker = createChildResultWaker({ ledger: f.ledger, bus: f.bus, batchMs: 0, sweepMs: 0, rollUnderWay: () => false,
+    run: async ({ requestId }) => {
+      const wave = waves.shift();
+      await (wave === undefined ? executeAcceptedDirective(f.deps, requestId) : directiveTurnCommissioning(f, requestId, wave));
+    } });
+  try {
+    await directiveTurnCommissioning(f, f.intent.requestId, ['child-1']);
+    endChild(f.ledger, 'child-1');
+    await waker.idle();
+    const first = f.ledger.getDirective(`child-results:${FIXTURE_MINION}:1`)!;
+    expect(first).toMatchObject({ state: 'settled', deliverySeq: null });
+    expect(f.ledger.latestJobEvent('approved-job', 'silas.directive-settled')?.payload).toEqual({ request_id: first.requestId, delivery_seq: null, awaits_children: ['child-2', 'child-3'] });
+    expect(f.ledger.latestJobEvent('approved-job', 'job.delivered')).toBeNull();
+    // One sibling ending wakes nobody: the other still works.
+    endChild(f.ledger, 'child-2');
+    await waker.idle();
+    expect(f.native.prompts).toHaveLength(2);
+    endChild(f.ledger, 'child-3');
+    await waker.idle();
+    expect(f.native.prompts).toHaveLength(3);
+    expect(f.native.prompts[2]).toContain('child-2 reads clean');
+    expect(f.native.prompts[2]).toContain('child-3 reads clean');
+    const second = f.ledger.getDirective(`child-results:${FIXTURE_MINION}:2`)!;
+    expect(second.state).toBe('settled');
+    expect(f.ledger.listJobEventsByKinds('approved-job', ['job.delivered']).map((event) => event.seq)).toEqual([second.deliverySeq]);
+    await waker.sweep();
+    expect(f.native.prompts).toHaveLength(3);
+  } finally { waker.dispose(); }
+});
+
+it('a turn that waits decides from the ledger alone: a restart before the wait committed reconciles to the same wait, and one after it finds the parent at the boot sweep (#161 later turns)', async () => {
+  const f = await fixture();
+  f.ledger.childWakeEpoch();
+  // Another producer holds the lane as the turn ends: the completion stays
+  // for reconciliation, as a crash before the settlement commits leaves it.
+  await directiveTurnCommissioning(f, f.intent.requestId, ['child-1'], () => f.supervised(['supervised producer: someone-else (open turn/control/tool)']));
+  expect(f.ledger.getDirective(f.intent.requestId)?.state).toBe('admitted');
+  f.supervised([]);
+  const reopen = () => { const db = new LedgerDb(f.dir); cleanups.push(() => db.close()); return new LedgerApi(db.handle, { bus: f.bus }); };
+  const before = reopen();
+  expect(settleNativeDirective({ ...f.deps, ledger: before }, f.identity)).toBe(true);
+  expect(before.getDirective(f.intent.requestId)).toMatchObject({ state: 'settled', deliverySeq: null });
+  expect(before.latestJobEvent('approved-job', 'silas.directive-settled')?.payload).toEqual({ request_id: f.intent.requestId, delivery_seq: null, awaits_children: ['child-1'] });
+  // A replay finds it settled and writes nothing.
+  const events = before.listJobEventsByKinds('approved-job', ['silas.directive-settled']).length;
+  expect(settleNativeDirective({ ...f.deps, ledger: before }, f.identity)).toBe(true);
+  expect(before.listJobEventsByKinds('approved-job', ['silas.directive-settled'])).toHaveLength(events);
+  // The child ends while GC is down; the next start's boot sweep wakes the parent.
+  endChild(before, 'child-1');
+  const after = reopen();
+  const waker = createChildResultWaker({ ledger: after, bus: f.bus, batchMs: 0, sweepMs: 0, rollUnderWay: () => false,
+    run: ({ requestId }) => executeAcceptedDirective({ ...f.deps, ledger: after }, requestId) });
+  try {
+    await waker.sweep();
+    expect(f.native.prompts).toHaveLength(2);
+    expect(f.native.prompts[1]).toContain('child-1 reads clean');
+    expect(after.getDirective(`child-results:${FIXTURE_MINION}:1`)?.state).toBe('settled');
+    expect(after.latestJobEvent('approved-job', 'job.delivered')).not.toBeNull();
+  } finally { waker.dispose(); }
+});
+
+it('a directive turn that opened its pull request is the delivery even while its child still works (#161 later turns)', async () => {
+  const f = await fixture();
+  f.ledger.childWakeEpoch();
+  await directiveTurnCommissioning(f, f.intent.requestId, [], () => {
+    f.ledger.admitChildWorker({ id: 'child-1', parentAgentId: FIXTURE_MINION, jobId: 'approved-job', purpose: 'read the lane', authority: 'read-only', task: 'Read src/.', idempotencyKey: 'k-child-1' });
+    endChild(f.ledger, 'child-1');
+    f.ledger.setJobPr('approved-job', 'https://example.test/pull/287');
+  });
+  const row = f.ledger.getDirective(f.intent.requestId)!;
+  expect(row.state).toBe('settled');
+  expect(row.deliverySeq).toBe(f.ledger.latestJobEvent('approved-job', 'job.delivered')?.seq);
+  expect(f.ledger.directiveTurnChildWait(f.intent.requestId)).toMatchObject({ wait: false });
+});
+
+it('waits in a row are bounded: after CHILD_WAITS_BEFORE_DELIVERY waits with no delivery the next turn end is the delivery, noted on the job; the per-parent cap equals it (#161 later turns)', async () => {
+  expect(CHILD_WAITS_BEFORE_DELIVERY).toBe(MAX_CHILDREN_PER_PARENT);
+  const f = await fixture();
+  let next = 2;
+  const waker = createChildResultWaker({ ledger: f.ledger, bus: f.bus, batchMs: 0, sweepMs: 0, rollUnderWay: () => false,
+    run: ({ requestId }) => directiveTurnCommissioning(f, requestId, [`child-${next++}`]) });
+  try {
+    // A minion that commissions a child in every turn: the ledger holds
+    // what a replaced minion would get, more children than one session's cap.
+    await directiveTurnCommissioning(f, f.intent.requestId, ['child-1']);
+    for (let wake = 1; wake <= CHILD_WAITS_BEFORE_DELIVERY; wake += 1) {
+      expect(f.ledger.latestJobEvent('approved-job', 'job.delivered'), `wait ${wake}`).toBeNull();
+      endChild(f.ledger, `child-${wake}`);
+      await waker.idle();
+      expect(f.native.prompts, `wake ${wake}`).toHaveLength(wake + 1);
+    }
+    // The turn past the limit delivers. As for any delivery, its settlement
+    // waits for the producers on the lane, the child it started included:
+    // the reconciliation after that child ends records it.
+    const lastId = `child-results:${FIXTURE_MINION}:${CHILD_WAITS_BEFORE_DELIVERY}`;
+    const note = `minion turn delivers although child workers are owed (child-${CHILD_WAITS_BEFORE_DELIVERY + 1}): ` +
+      `${CHILD_WAITS_BEFORE_DELIVERY} turns in a row waited for child workers with no delivery between them (the limit is ${CHILD_WAITS_BEFORE_DELIVERY})`;
+    expect(f.ledger.getDirective(lastId)?.failReason).toMatch(/non-terminal child worker\(s\): child-5/u);
+    expect(f.ledger.getJob('approved-job')?.note).toBe(note);
+    endChild(f.ledger, `child-${CHILD_WAITS_BEFORE_DELIVERY + 1}`);
+    expect(settleNativeDirective(f.deps, f.ledger.directiveTurnIdentity(lastId))).toBe(true);
+    const last = f.ledger.getDirective(lastId)!;
+    expect(last.state).toBe('settled');
+    expect(last.deliverySeq).toBe(f.ledger.latestJobEvent('approved-job', 'job.delivered')?.seq);
+    expect(f.ledger.listJobEventsByKinds('approved-job', ['silas.directive-settled'])
+      .filter((event) => (event.payload as { awaits_children?: unknown }).awaits_children !== undefined)).toHaveLength(CHILD_WAITS_BEFORE_DELIVERY);
+    expect(f.ledger.getJob('approved-job')?.note).toBe(note);
+    expect(f.ledger.listJobEventsByKinds('approved-job', ['job.note']).filter((event) => (event.payload as { note?: unknown }).note === note)).toHaveLength(1);
+    // The delivery is past that child: nothing wakes the minion for it.
+    await waker.idle();
+    await waker.sweep();
+    expect(f.native.prompts).toHaveLength(CHILD_WAITS_BEFORE_DELIVERY + 1);
   } finally { waker.dispose(); }
 });
 

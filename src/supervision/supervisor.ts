@@ -5335,7 +5335,10 @@ export class Supervisor {
   /** Synchronous cessation evidence for guarded control closure. A timer,
    * queued retry or undecided recovery is still producer ownership even
    * while its durable agent row says idle/error/disposed. */
-  pendingProducerBlockers(jobId: string, currentNative?: { readonly handle: AgentHandle; readonly producer: DirectiveProducer }): readonly string[] {
+  pendingProducerBlockers(jobId: string, currentNative?: { readonly handle: AgentHandle; readonly producer: DirectiveProducer },
+    /** #161 later turns: child workers a turn that ends as a wait for them
+     * leaves running; their own turns do not fence it. */
+    awaitedChildren?: ReadonlySet<string>): readonly string[] {
     const retained: string[] = [];
     for (const [handle, originalJobId] of this.retainedDirectiveProducers) {
       if (originalJobId !== jobId) continue;
@@ -5366,7 +5369,7 @@ export class Supervisor {
     // A stop an earlier process left is re-checked here too: binning the job
     // (the refused lane's exit) must not wait for the next restart (#680 M2).
     if (policyDebt.length > 0) void this.dischargePolicyStops(POLICY_DISCHARGE_RETRY_MS);
-    const supervised = this.ledger.listAgents().filter((row) => row.jobId === jobId).flatMap((row) => {
+    const supervised = this.ledger.listAgents().filter((row) => row.jobId === jobId && awaitedChildren?.has(row.id) !== true).flatMap((row) => {
       const agent = this.agents.get(row.id);
       if (agent === undefined) {
         return this.registry.getHandle(row.id) !== null
@@ -5394,7 +5397,7 @@ export class Supervisor {
       return pending || open ? [`supervised producer: ${row.id} (${pending ? 'pending recovery/retry' : 'open turn/control/tool'})`] : [];
     });
     const flights = [...this.restartingAgents].flatMap(([agent, flight]) =>
-      flight.authority?.jobId === jobId ? [`restart in flight: ${agent.agentId}`] : []);
+      flight.authority?.jobId === jobId && awaitedChildren?.has(agent.agentId) !== true ? [`restart in flight: ${agent.agentId}`] : []);
     return [...retained, ...rejected, ...unjournaled, ...policyDebt, ...supervised, ...flights];
   }
 

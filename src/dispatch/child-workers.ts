@@ -371,9 +371,9 @@ export class ChildWorkerService {
           'Give the task in words and repository-relative paths, never your own lane path (a task that names it ' +
           'is refused). Read-only authority cannot write; writer authority gets its own branch. Children cannot ' +
           'spawn children. Use the returned child_id with list_child_workers to discover the result. ' +
-          'If the turn that got your briefing ends before the child does, and you have not opened your pull request, ' +
-          'GC wakes you with the child\'s result, so there is no need to wait for it. Any later turn that ends counts as ' +
-          'your delivery: GC does not wake you after it, and list_child_workers still shows the result.',
+          'If a turn of yours ends while a child you started still works, or before you have read its result, and you ' +
+          'have not opened your pull request, GC wakes you with the child\'s result, so there is no need to wait for it. ' +
+          'list_child_workers always shows the result.',
         authorityManifest: authorityManifest('request-child-worker'),
         inputSchema: {
           type: 'object',
