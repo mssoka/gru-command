@@ -823,7 +823,11 @@ A `plan` event, a turn that ends, and a reconnect read the plan and the
 messages again (nothing is replayed): the messages after the newest id a
 read brought, never after one the page added from a write's answer, so a
 message recorded in between is still read. A read that fails is tried
-again after the reconnect waits. The real planner writes the Blueprint
+again after the reconnect waits. A plan read but not drawn is not a failed
+read: the notice says "The plan could not be shown." in the error's words,
+the console has its stack, the other parts are still drawn, and nothing is
+read again for it; the next read draws again and, when that works, takes
+the notice down. The real planner writes the Blueprint
 and her cards during her turn, so `plan` events arrive while she thinks;
 while the stream is up it, not a read, says what her turn is doing. A dropped stream
 reconnects after 1, 2, 5, 10, then every 15 seconds; a tab that wakes or

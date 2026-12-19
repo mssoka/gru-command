@@ -29,6 +29,7 @@ import { approvableNow } from '../lib/plan-waves.js';
 import { PANTRY_AGREED, exampleDocument } from '../../mock/plan-examples.js';
 import { PLANNER_NAME } from '../lib/plan-deck.js';
 import { BLUEPRINT_EMPTY_TEXT, BLUEPRINT_SHOWN_EVENT, type BlueprintView, type PlanBlueprintParts } from './plan-blueprint.js';
+import { PlanChapters } from './plan-chapters.js';
 import { mountPlanDeck, type PlanDeckOptions } from './plan-deck.js';
 import { ComposerBehaviorError, coarsePointerQuery, wireComposerBehavior } from './chat-composer-behavior.js';
 import {
@@ -1149,6 +1150,145 @@ describe('the conversation stays whole while the page and her turn race', () => 
   });
 });
 
+describe('a read that fails and a draw that fails are told apart', () => {
+  const WAITS = [1_000, 2_000, 5_000, 10_000, 15_000] as const;
+  const SHOWN = 'The plan could not be shown. This Blueprint has a part the page cannot draw. Reload the page, or tell Gru if it keeps happening.';
+  /** Every read the page starts: the plan, its messages, the plan list and the build. */
+  const reads = (h: ReturnType<typeof harness>): number[] => [h.client.view, h.client.messages, h.client.list, h.client.build].map((read) => read.mock.calls.length);
+  const flush = async (): Promise<void> => {
+    for (let i = 0; i < 6; i += 1) await vi.advanceTimersByTimeAsync(0);
+  };
+  /** A Blueprint stand-in that throws on every draw while `broken.now`. */
+  const breakable = () => {
+    const broken = { now: false };
+    const sections = (mount: HTMLElement) => ({
+      update: () => {
+        if (broken.now) throw new Error('This Blueprint has a part the page cannot draw');
+        mount.textContent = 'the sections';
+      },
+      dispose: () => undefined,
+    });
+    return { broken, parts: { sections } };
+  };
+
+  it('tries a failed read again after growing waits, 1 s, then 2 s, then 5 s, and a good read takes the notice down', async () => {
+    vi.useFakeTimers();
+    const h = harness({ reconnectDelaysMs: WAITS });
+    await h.view.start();
+    await flush();
+    h.client.messages.mockRejectedValue(new PlanClientError('plan_unreachable', 'GC did not answer: offline'));
+    h.stream().onEvent({ type: 'plan' });
+    await flush();
+    expect(h.text('.plan-room__notice')).toBe('The plan could not be read again. GC did not answer. Check the connection and try again. Trying again…');
+    const first = h.client.messages.mock.calls.length;
+    const tried = async (ms: number): Promise<number> => {
+      await vi.advanceTimersByTimeAsync(ms);
+      return h.client.messages.mock.calls.length - first;
+    };
+    expect([await tried(999), await tried(1)]).toEqual([0, 1]);
+    expect([await tried(1_999), await tried(1)]).toEqual([1, 2]);
+    expect([await tried(4_999), await tried(1)]).toEqual([2, 3]);
+    h.client.messages.mockResolvedValue({ messages: [], turn: { state: 'idle', partial: '' }, owed: 0, owedAnswers: 0 });
+    expect(await tried(10_000)).toBe(4);
+    expect(h.$('.plan-room__notice').hidden).toBe(true);
+    h.view.stop();
+  });
+
+  it('says a plan it read but could not draw could not be shown, never reads again for it, draws the rest, and draws again on the next read', async () => {
+    vi.useFakeTimers();
+    const logged = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const { broken, parts } = breakable();
+    const h = harness({ blueprintParts: parts, reconnectDelaysMs: WAITS });
+    await h.view.start();
+    await flush();
+    // The read brings a Blueprint this page cannot draw, and a new card.
+    broken.now = true;
+    const view = h.views.get(PLAN)!;
+    h.views.set(PLAN, { ...view, questions: [...view.questions, card('new-card', 6)] });
+    h.stream().onEvent({ type: 'plan' });
+    await flush();
+    const after = reads(h);
+    // Well past every wait: a draw is not a read, so nothing is read again.
+    await vi.advanceTimersByTimeAsync(120_000);
+    expect(reads(h)).toEqual(after);
+    expect(h.text('.plan-room__notice')).toBe(SHOWN);
+    expect(logged).toHaveBeenCalledWith('The Plan room could not draw the plan:', expect.objectContaining({ message: 'This Blueprint has a part the page cannot draw' }));
+    // The rest of the page is drawn from that read.
+    expect([...h.root.querySelectorAll<HTMLElement>('#plan-waiting .plan-q')].map((row) => row.dataset['key'])).toContain('new-card');
+    // The next ordinary read draws again; a draw that works takes the notice down.
+    broken.now = false;
+    h.stream().onEvent({ type: 'plan' });
+    await flush();
+    expect(reads(h)).toEqual(after.map((count) => count + 1));
+    expect(h.$('.plan-room__notice').hidden).toBe(true);
+    expect(h.text('#plan-doc-body')).toContain('the sections');
+    h.view.stop();
+  });
+
+  it('says a chapter it could not open as her first version is read could not be shown, and never reads again for it', async () => {
+    vi.useFakeTimers();
+    vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const show = vi.spyOn(PlanChapters.prototype, 'show').mockImplementation(() => { throw new Error('This chapter cannot be opened'); });
+    // A plan begun from nothing: no Blueprint yet, so no chapter opens.
+    const h = harness({ path: OTHER, reconnectDelaysMs: WAITS });
+    await h.view.start();
+    await flush();
+    expect(show).not.toHaveBeenCalled();
+    // Her first version is read: its chapter opens, and cannot.
+    const other = h.views.get(OTHER)!;
+    h.views.set(OTHER, { ...other, plan: { ...other.plan, blueprintRevision: 1 }, blueprint: { planId: OTHER, revision: 1, createdAt: 't', format: 1, body: '# Invoice export' } });
+    h.stream().onEvent({ type: 'plan' });
+    await flush();
+    expect(show).toHaveBeenCalledTimes(1);
+    const after = reads(h);
+    await vi.advanceTimersByTimeAsync(120_000);
+    expect(reads(h)).toEqual(after);
+    expect(h.text('.plan-room__notice')).toBe('The plan could not be shown. This chapter cannot be opened. Reload the page, or tell Gru if it keeps happening.');
+    // The next read draws again, and a draw that works takes the notice down.
+    show.mockRestore();
+    h.stream().onEvent({ type: 'plan' });
+    await flush();
+    expect(h.$('.plan-room__notice').hidden).toBe(true);
+    h.view.stop();
+  });
+
+  it('opens a plan whose chapter it cannot open: says it could not be shown and still listens for it', async () => {
+    vi.useFakeTimers();
+    vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    vi.spyOn(PlanChapters.prototype, 'show').mockImplementation(() => { throw new Error('This chapter cannot be opened'); });
+    const h = harness({ reconnectDelaysMs: WAITS });
+    await h.view.start();
+    await flush();
+    expect(h.text('.plan-room__notice')).toBe('The plan could not be shown. This chapter cannot be opened. Reload the page, or tell Gru if it keeps happening.');
+    expect(h.streams).toHaveLength(1);
+    const after = reads(h);
+    await vi.advanceTimersByTimeAsync(120_000);
+    expect(reads(h)).toEqual(after);
+    h.view.stop();
+  });
+
+  it('opens a plan it cannot draw: says it could not be shown, still listens for it, never reads again for it, and draws on the next read', async () => {
+    vi.useFakeTimers();
+    vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const { broken, parts } = breakable();
+    broken.now = true;
+    const h = harness({ blueprintParts: parts, reconnectDelaysMs: WAITS });
+    await h.view.start();
+    await flush();
+    expect(h.text('.plan-room__notice')).toBe(SHOWN);
+    expect(h.streams).toHaveLength(1);
+    const after = reads(h);
+    await vi.advanceTimersByTimeAsync(120_000);
+    expect(reads(h)).toEqual(after);
+    broken.now = false;
+    h.stream().onEvent({ type: 'plan' });
+    await flush();
+    expect(h.$('.plan-room__notice').hidden).toBe(true);
+    expect(h.text('#plan-doc-body')).toContain('the sections');
+    h.view.stop();
+  });
+});
+
 describe('the page follows the plan shown, and only it', () => {
   it('follows Back and Forward between plans', async () => {
     const h = harness();
@@ -1890,8 +2030,10 @@ describe('the deck on the Plan room page', () => {
   it('the deck\'s "See how … works" opens the diagram\'s large view straight away, once the deck is put away', async () => {
     const shown = vi.fn();
     const flow = (mount: HTMLElement) => ({ update: () => { mount.textContent = 'the flow'; }, show: () => shown(document.querySelector('#plan-deck-layer')?.hasAttribute('hidden')), dispose: () => undefined });
+    // The flow-only stand-in document is not one the real sections can draw.
+    const sections = (mount: HTMLElement) => ({ update: () => { mount.textContent = 'sections'; }, dispose: () => undefined });
     const deck = deckDouble();
-    const h = harness({ blueprintParts: { flow }, mountDeck: deck.mount });
+    const h = harness({ blueprintParts: { flow, sections }, mountDeck: deck.mount });
     await h.view.start();
     const view = h.views.get(PLAN)!;
     h.views.set(PLAN, { ...view, plan: { ...view.plan, blueprintRevision: 4 }, blueprint: {
@@ -2532,6 +2674,60 @@ describe('the build in the Plan room', () => {
     await h.settle();
     expect(h.client.build.mock.calls.length).toBe(reads + 1);
     expect([drawn.at(-1)!.build?.planId, drawn.at(-1)!.buildError]).toEqual([PLAN, null]);
+  });
+
+  const BUILD_NOT_SHOWN = 'The plan could not be shown. The build plan has a part the page cannot draw. Reload the page, or tell Gru if it keeps happening.';
+  /** Version 3 agreed and drawn, with a build plan stand-in that throws on
+   * every draw from then on (as her turn changes, the build plan is told). */
+  const buildBreaks = async () => {
+    let broken = false;
+    const sections = (mount: HTMLElement) => ({ update: () => { mount.textContent = 'the sections'; }, dispose: () => undefined });
+    const build = () => ({
+      update: () => { if (broken) throw new Error('The build plan has a part the page cannot draw'); },
+      dispose: () => undefined,
+    });
+    const h = harness({ blueprintParts: { sections, build } });
+    withAgreed(h);
+    h.client.build.mockResolvedValue(buildRead());
+    await h.view.start();
+    broken = true;
+    return h;
+  };
+
+  it('says a build plan it cannot draw as her turn changes could not be shown, keeps the stream, and clears her bubble when her reply is read', async () => {
+    const logged = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const h = await buildBreaks();
+    // Her turn starts: the build plan is told, and cannot be drawn. The
+    // stream's handler never throws (a throw there reads as a lost connection).
+    h.stream().onEvent({ type: 'turn', state: 'thinking', partial: '' });
+    expect(h.text('.plan-room__notice')).toBe(BUILD_NOT_SHOWN);
+    expect(logged).toHaveBeenCalledTimes(1);
+    expect([h.$('#plan-live').hidden, h.text('#plan-live')]).toEqual([false, `${PLANNER_NAME} is thinking…`]);
+    h.stream().onEvent({ type: 'delta', text: 'Here is my answer.' });
+    expect(h.text('#plan-live')).toBe('Here is my answer.still thinking…');
+    // Her turn ends and the read brings her reply: the bubble goes, though
+    // the build plan still cannot be drawn.
+    h.conversations.get(PLAN)!.push(msg(4, 'planner', 'Here is my answer.'));
+    h.stream().onEvent({ type: 'turn', state: 'idle', partial: '' });
+    await h.settle();
+    expect(h.$('#plan-live').hidden).toBe(true);
+    expect(h.said().at(-1)).toBe('Here is my answer.');
+    expect(h.streams).toHaveLength(1);
+    expect(h.stream().signal.aborted).toBe(false);
+    h.view.stop();
+  });
+
+  it('never says "Not sent" for a message that went when the build plan cannot be drawn as her turn starts', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const h = await buildBreaks();
+    const input = h.$<HTMLTextAreaElement>('#plan-input');
+    input.value = 'We keep buying doubles';
+    h.$<HTMLFormElement>('#plan-compose').requestSubmit();
+    await h.settle();
+    expect(h.client.say).toHaveBeenCalledWith(PLAN, 'We keep buying doubles');
+    expect([input.value, h.text('.plan-talk__status'), h.text('.plan-room__notice')]).toEqual(['', '', BUILD_NOT_SHOWN]);
+    expect([h.$('#plan-live').hidden, h.text('#plan-live')]).toEqual([false, `${PLANNER_NAME} is thinking…`]);
+    h.view.stop();
   });
 
   it('tells the build plan when Margo is working, so Approve waits for her', async () => {
