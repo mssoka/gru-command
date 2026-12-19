@@ -342,6 +342,7 @@ export class ChildWorkerService {
     return [
       {
         name: CHILD_WORKER_TOOLS.request,
+        boundAgentId: agentId,
         description:
           'Commission ONE independent GC-tracked child worker (a bounded minion) for this session\'s job. ' +
           'The child gets its own lane, session and durable result; read-only authority cannot write, ' +
@@ -392,6 +393,7 @@ export class ChildWorkerService {
       },
       {
         name: CHILD_WORKER_TOOLS.list,
+        boundAgentId: agentId,
         description:
           'List this session\'s GC-tracked child workers with their lifecycle state and durable result ' +
           '(result_state, result_summary, result_ref). This is how a parent discovers completion or failure.',
@@ -412,6 +414,7 @@ export class ChildWorkerService {
       },
       {
         name: CHILD_WORKER_TOOLS.cancel,
+        boundAgentId: agentId,
         description:
           'Cancel one of this session\'s child workers (by child_id). Terminal children are immutable. ' +
           'Cancellation is proof-aware: a session that cannot prove cessation stays non-terminal.',
@@ -1270,16 +1273,19 @@ export class ChildWorkerService {
   }
 
   /** A top-level minion's supervision restart is offered its child-worker
-   * tools again, bound to the same id, as its dispatch and re-briefs are
-   * (the registry still decides on the resumed runtime). A blind reviewer,
-   * or a minion with no job, is offered none, as at dispatch. */
+   * tools again, bound to its id, as its dispatch and re-briefs are. The
+   * restart's identity is left exactly as it was before #161's fix: no id is
+   * pinned here, so the registry wires the tools only when the restarted
+   * session holds this id (a resume of the recorded session, on pi) and
+   * otherwise leaves them out. A blind reviewer, or a minion with no job, is
+   * offered none, as at dispatch. */
   private parentRestartPolicy(agentId: string): ChildRestartPolicy | undefined {
     const agent = this.opts.ledger.getAgent(agentId);
     if (agent === null || agent.role !== 'minion' || agent.parentage === 'child' || agent.parentAgentId !== null || agent.jobId === null) {
       return undefined;
     }
     if (isAdmittedBlind(this.opts.ledger, agent.jobId)) return undefined;
-    return { options: { agentId, nativeTools: this.parentTools(agentId) } };
+    return { options: { nativeTools: this.parentTools(agentId) } };
   }
 
   private track(promise: Promise<unknown>): void {

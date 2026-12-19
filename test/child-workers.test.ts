@@ -864,8 +864,11 @@ describe('tracked child workers: lifecycle, results and recovery', () => {
     const policy = h.service.restartPolicy('parent-1', 'minion');
     expect(policy !== undefined && 'options' in policy).toBe(true);
     const options = (policy as { options: import('../src/runtime/types.js').SpawnOptions }).options;
-    expect(options.agentId).toBe('parent-1');
+    // No id is pinned: the restart keeps the identity it always had, and the
+    // registry wires the tools only into a session holding parent-1.
+    expect(options.agentId).toBeUndefined();
     expect(options.nativeTools?.map((tool) => tool.name)).toEqual(CHILD_WORKER_TOOL_NAMES);
+    expect(options.nativeTools?.map((tool) => tool.boundAgentId)).toEqual(['parent-1', 'parent-1', 'parent-1']);
     // Bound to the restarted parent: a request lands as ITS child.
     const request = options.nativeTools!.find((tool) => tool.name === 'request_child_worker')!;
     const asked = JSON.parse((await request.execute({ purpose: 'a second look', authority: 'read-only', task: 'read the diff', idempotency_key: 'k-restart' })).text) as { child_id: string };

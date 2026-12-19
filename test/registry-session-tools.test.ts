@@ -9,7 +9,7 @@ import { LedgerDb } from '../src/ledger/db.js';
 import { ChildWorkerService } from '../src/dispatch/child-workers.js';
 import { SILAS_MODEL_ACTION_TOOL, spawnSilasWithActionTool } from '../src/dispatch/silas-model-action.js';
 import { RuntimeRegistry, SessionToolError, decideSessionTools } from '../src/runtime/registry.js';
-import { CHILD_WORKER_TOOL_NAMES, CHILD_WORKER_TOOLS, type AgentHandle, type AgentRuntime, type ManagedWorkflowSession, type SpawnOptions } from '../src/runtime/types.js';
+import { CHILD_WORKER_TOOL_NAMES, CHILD_WORKER_TOOLS, type AgentHandle, type AgentRuntime, type ManagedWorkflowSession, type NativeAgentTool, type SpawnOptions } from '../src/runtime/types.js';
 import { JOB_TASK_PROFILE_EVENT, persistedTaskProfile, taskProfileEventPayload, type ResolvedTaskProfile } from '../src/game-dev.js';
 import { SessionStore } from '../src/sessions/store.js';
 import { InMemoryWorktreePort } from './helpers/in-memory-worktrees.js';
@@ -216,7 +216,27 @@ describe('registry session tools (issue #161)', () => {
     await expect(f.registry.spawn('minion', { cwd: lane.path, agentId: 'minion-1', nativeTools: [...f.parentToolsFor('minion-1'), stray] }))
       .rejects.toThrow(SessionToolError);
     expect(f.registry.seen).toEqual([]);
-    expect(() => decideSessionTools({ role: 'minion', runtimeId: 'claude-code', tools: [stray], enabled: true })).toThrow(/refused: stray_tool/u);
+    expect(() => decideSessionTools({ role: 'minion', runtimeId: 'claude-code', tools: [stray], enabled: true, sessionAgentId: 'minion-1' })).toThrow(/refused: stray_tool/u);
+  });
+
+  it('wires the tools only into a session that holds the id they are bound to, and refuses a tool bound to no id', async () => {
+    const f = await fixture({ roleRuntime: 'pi' });
+    const lane = await f.job('job-1');
+    // Bound to minion-1, offered to a session that will hold minion-2.
+    const handle = await f.registry.spawn('minion', { cwd: lane.path, agentId: 'minion-2', nativeTools: f.parentToolsFor('minion-1') });
+    try {
+      expect(names(f.registry.seen[0]!.options)).toBeNull();
+      expect(f.logs.find((entry) => entry.fields?.['reason'] === 'not-bound-to-session')).toMatchObject({
+        msg: 'session tools left out: the session will not hold the id the child-worker tools are bound to; the session spawns without them',
+      });
+    } finally {
+      await f.registry.disposeHandle(handle);
+    }
+    const { boundAgentId: _bound, ...unbound } = f.parentToolsFor('minion-1')[0]!;
+    expect(() => decideSessionTools({ role: 'minion', runtimeId: 'pi', tools: [unbound as NativeAgentTool], enabled: true, sessionAgentId: 'minion-1' }))
+      .toThrow(/unbound: request_child_worker/u);
+    expect(decideSessionTools({ role: 'minion', runtimeId: 'pi', tools: f.parentToolsFor('minion-1'), enabled: true, sessionAgentId: undefined }))
+      .toEqual({ tools: [], leftOut: 'not-bound-to-session' });
   });
 
   it('a pi parent\'s request_child_worker call runs in the service and its child reports back through the real registry', async () => {

@@ -871,6 +871,8 @@ Dev task profile, in either direction), in `decideSessionTools`
 - a claude-code session spawns without them, never throws, and the
   service logs `session tools left out: claude-code cannot host
   child-worker tools` once per job;
+- they are wired only into a session that holds the agent id they are
+  bound to;
 - a minion offered anything else is refused by name (`SessionToolError`)
   before any session starts.
 
@@ -963,7 +965,10 @@ error (`TaskProfileError`) as its result.
   and put two writers in one lane; the parent requests a new child
   instead (the breaker/stop machinery still applies in full). A
   supervision restart of a top-level parent is offered its child-worker
-  tools again, bound to the same agent id.
+  tools again, bound to its agent id, and pins no id: the restart keeps
+  the identity it always had. A pi parent that resumes its recorded
+  session holds that id and gets them; a restart that would start under
+  another identity gets none.
 - **Limit: no wake on a child result.** A child's result is recorded on
   its row, but GC does not start a new parent turn when a child ends after
   the parent's turn has ended; the parent sees the result only when it

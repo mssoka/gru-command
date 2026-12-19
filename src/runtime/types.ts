@@ -113,6 +113,10 @@ export interface NativeAgentTool {
   /** Stable, non-secret identity for authority-bearing values captured by execute().
    * Required by restartable native turns; omitted declarations cannot prove the same closure authority. */
   readonly authorityManifest?: string;
+  /** Issue #161: the agent id whose authority this tool's closure carries (a
+   * child-worker tool's parent). The registry wires such a tool only into a
+   * session that holds this id, never into one that would act as another. */
+  readonly boundAgentId?: string;
   execute(input: unknown, signal?: AbortSignal): Promise<NativeAgentToolResult>;
 }
 

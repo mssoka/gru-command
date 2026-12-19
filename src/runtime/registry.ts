@@ -217,7 +217,10 @@ export type SessionToolsLeftOut =
    * `silas_action` (#243 H6) among them, on every runtime. */
   | 'not-wired-for-role'
   /** The resolved runtime cannot host them (claude-code, issue #161). */
-  | 'runtime-cannot-host';
+  | 'runtime-cannot-host'
+  /** The session will not hold the id the tools are bound to: a restart
+   * with no session file to resume starts under a new identity. */
+  | 'not-bound-to-session';
 
 /**
  * Issue #161: the ONE place a spawn's top-level session tools
@@ -225,15 +228,18 @@ export type SessionToolsLeftOut =
  * actually resolved to — a task profile may move a minion off its role's
  * runtime, either way. Only a minion's GC-mediated child-worker tools are
  * wired, and only where the runtime runs them in the service process (pi);
- * a claude-code minion spawns without them. Another role's tools are never
- * wired, and a minion offered anything but the child-worker tools is
- * refused by name.
+ * a claude-code minion spawns without them. They are wired only into a
+ * session that holds the id they are bound to. Another role's tools are
+ * never wired, and a minion offered anything but the child-worker tools, or
+ * a child-worker tool bound to no id, is refused by name.
  */
 export function decideSessionTools(input: {
   readonly role: Role;
   readonly runtimeId: RuntimeId;
   readonly tools: readonly NativeAgentTool[] | undefined;
   readonly enabled: boolean;
+  /** The id the session will hold, when the spawn names one. */
+  readonly sessionAgentId: string | undefined;
 }): { readonly tools: readonly NativeAgentTool[]; readonly leftOut: SessionToolsLeftOut | null } {
   const offered = input.tools ?? [];
   if (offered.length === 0) return { tools: [], leftOut: null };
@@ -242,8 +248,11 @@ export function decideSessionTools(input: {
   if (unknown.length > 0) {
     throw new SessionToolError(`a minion session is offered only the child-worker tools (${CHILD_WORKER_TOOL_NAMES.join(', ')}); refused: ${unknown.join(', ')}`);
   }
+  const unbound = offered.filter((tool) => tool.boundAgentId === undefined || tool.boundAgentId === '').map((tool) => tool.name);
+  if (unbound.length > 0) throw new SessionToolError(`child-worker tools must be bound to their parent's agent id; unbound: ${unbound.join(', ')}`);
   if (!input.enabled) return { tools: [], leftOut: 'switched-off' };
   if (!HOSTS_SESSION_TOOLS[input.runtimeId]) return { tools: [], leftOut: 'runtime-cannot-host' };
+  if (offered.some((tool) => tool.boundAgentId !== input.sessionAgentId)) return { tools: [], leftOut: 'not-bound-to-session' };
   return { tools: offered, leftOut: null };
 }
 
@@ -884,7 +893,8 @@ export class RuntimeRegistry {
     }
     const why = reason === 'switched-off' ? 'child-worker tools are switched off'
       : reason === 'not-wired-for-role' ? `no session tools are wired for role ${input.role} yet`
-        : `${input.runtimeId} cannot host child-worker tools`;
+        : reason === 'not-bound-to-session' ? 'the session will not hold the id the child-worker tools are bound to'
+          : `${input.runtimeId} cannot host child-worker tools`;
     this.log('info', `session tools left out: ${why}; the session spawns without them`, {
       role: input.role, runtime: input.runtimeId, profile: input.profile, job: input.jobId, tools: input.tools, reason,
     });
@@ -1001,7 +1011,8 @@ export class RuntimeRegistry {
     const jobToken = (options.reviewLead ?? options.isolatedReview) !== undefined || laneProvenance === undefined ? undefined
       : options.jobToken ?? this.opts.jobTokenFor?.(laneProvenance) ?? undefined;
     // #161: offered session tools are decided here, on the RESOLVED runtime.
-    const sessionTools = decideSessionTools({ role, runtimeId, tools: options.nativeTools, enabled: this.opts.childWorkerTools ?? true });
+    const sessionTools = decideSessionTools({ role, runtimeId, tools: options.nativeTools, enabled: this.opts.childWorkerTools ?? true,
+      sessionAgentId: workflowSession?.agentId ?? options.agentId });
     if (sessionTools.leftOut !== null) {
       this.noteSessionToolsLeftOut(sessionTools.leftOut, {
         role, runtimeId, profile: profileName ?? null, tools: (options.nativeTools ?? []).map((tool) => tool.name),
