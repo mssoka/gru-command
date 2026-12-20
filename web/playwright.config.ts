@@ -132,6 +132,14 @@ export default defineConfig({
       use: { baseURL: `http://localhost:${PREVIEW_PORT}` },
     },
     {
+      // FOR YOU "Add context or ask" (owner 2026-12-20): the mock's own
+      // decision card, the chat socket resolving it from its id, a /__pulse
+      // push over a draft.
+      name: 'for-you-ask',
+      testMatch: 'for-you-ask.spec.ts',
+      use: { baseURL: `http://localhost:${PREVIEW_PORT}` },
+    },
+    {
       // Book of Lessons proposal on a phone (owner decision 2026-10-07):
       // the card and its review sheet's real layout at 360/375/390 px. Synthetic
       // WebSocket-seeded snapshot + review fetch; no decision is clicked.
