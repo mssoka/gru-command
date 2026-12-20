@@ -2,11 +2,13 @@ import type { IncomingMessage, ServerResponse } from 'node:http';
 import { hashToken, tokenConfigured, tokenMatches } from '../auth.js';
 import type { GruCommandConfig } from '../config.js';
 import { isGameRepo } from '../game-dev.js';
+import { IntakeError } from '../intake/types.js';
 import type { LedgerApi } from '../ledger/api.js';
 import { PlanError } from '../ledger/plans.js';
 import type { LogLevel } from '../logger.js';
 import { isJobTokenShaped, type JobTokenAuthority } from '../job-token.js';
 import { BuildHandoffError, type BuildHandoff } from './build-handoff.js';
+import type { BuildLimit } from './build-status-types.js';
 import type { BuildStatusReader } from './build-status-reader.js';
 import { PlanConflictError, type PlanConflictOutcome, type PlanConflictReporter } from './plan-conflict.js';
 import { PlanBoardError } from './board.js';
@@ -321,6 +323,19 @@ export function createPlanServer(options: PlanServerOptions): PlanServer {
     if (planner.turnOf(planId).state === 'thinking') return;
     throw new PlanError('not_your_turn',
       'this route is the planner\'s, and it takes a write only during the turn of the plan it names; no turn of this plan is running');
+  }
+
+  /** The newest version's build limits for a planner write's reply
+   * (`buildLimits`), or nothing: none without a hand-off, and none when
+   * working them out fails, which is logged. */
+  function buildLimitsOf(planId: string): { readonly buildLimits?: readonly BuildLimit[] } {
+    if (options.build === undefined) return {};
+    try {
+      return { buildLimits: options.build.limits(planId) };
+    } catch (error) {
+      log('error', 'plan build limits could not be worked out', { plan_id: planId, error: String(error) });
+      return {};
+    }
   }
 
   /** Filming is the owner's press, and Margo holds the page's token too:
@@ -674,7 +689,10 @@ export function createPlanServer(options: PlanServerOptions): PlanServer {
       duringItsTurn(planId);
       const blueprint = ledger.recordPlanBlueprint(planId, body, undefined, { gameDev: gameOf(ledger.getPlanView(planId).plan) });
       // What GC can't hand to the minions as written, so she fixes it now.
-      json(res, 200, { blueprint, ...(options.build === undefined ? {} : { buildLimits: options.build.limits(planId) }) });
+      // The version is recorded already: a failure to work the limits out
+      // is logged and the reply goes without them, as her turn does
+      // (planner.ts `buildLimitsOf`), so she never sends it again.
+      json(res, 200, { blueprint, ...buildLimitsOf(planId) });
       return;
     }
     if (segments.length === 2 && segments[1] === 'questions') {
@@ -734,6 +752,14 @@ export function createPlanServer(options: PlanServerOptions): PlanServer {
         if (error instanceof BuildHandoffError) {
           log('info', 'plan api request refused', { method: req.method, path, status: error.status, error: error.code });
           if (!res.headersSent) json(res, error.status, { error: error.code, detail: message, ...error.details });
+          return;
+        }
+        // Intake's refusal keeps its own status and code; its words name
+        // plan text, so they go to the caller only. One of intake's own
+        // failures (5xx) is GC's, below.
+        if (error instanceof IntakeError && error.status < 500) {
+          log('info', 'plan api request refused', { method: req.method, path, status: error.status, error: error.code });
+          if (!res.headersSent) json(res, error.status, { error: error.code, detail: message });
           return;
         }
         if (error instanceof PlanError || error instanceof BodyError) {

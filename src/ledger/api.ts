@@ -360,7 +360,7 @@ import {
   planRepoFailedOf,
 } from './plans.js';
 import { planBuildCapture, planHeistPartHashes, planIntakeId, planVersionIdentities, setUpHeistKey, type PlanBuildSource, type PlanSetUp, type PlanSetUpBefore } from '../plans/build-slice.js';
-import { conflictPartHeists } from '../plans/build-plan.js';
+import { conflictPartHeists, dashedHeistSteps } from '../plans/build-plan.js';
 import {
   BOARD_HISTORY_MAX,
   boardCardSnapshot,
@@ -16324,8 +16324,13 @@ export class LedgerApi {
     if (raisers.length === 0) return null;
     const amendments = this.listPlanBuildAmendments(planId);
     const state = this.planBuildState(planId);
-    const identities = planVersionIdentities(this.planBuildSource(planId, plan.blueprintRevision));
+    const source = this.planBuildSource(planId, plan.blueprintRevision);
+    const identities = planVersionIdentities(source);
+    // A heist a dashed step holds waits on the owner's answer: its change
+    // is not ready to approve.
+    const dashed = dashedHeistSteps(source.document);
     for (const raiser of raisers) {
+      if (dashed.has(raiser.heistKey)) continue;
       if (amendments.some((item) => item.revision === plan.blueprintRevision && (item.key === raiser.heistKey || item.conflictKey === raiser.conflictKey))) continue;
       const hand = state?.handOvers.filter((item) => item.key === raiser.heistKey).at(-1);
       const identity = identities.get(raiser.heistKey);

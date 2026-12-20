@@ -455,7 +455,10 @@ describe('build plan: what holds it back', () => {
     ]);
     // Answered after the version, which drew its step dashed: it holds the
     // same heists until she redraws it, as a first answer, not a change.
+    // An answer that reads as one the version knew holds them too while its
+    // step is still dashed: a dashed step is never handed over (#787).
     expect(buildHolds(drafting, cards({ 'data-storage': 'answered', 'sign-in': 'answered' }, ['sign-in']))).toEqual([
+      { key: 'data-storage', reason: 'newer', steps: [{ id: 'save', title: 'It goes on the shared list' }], wholePlan: false, heists: ['shared-list'] },
       { key: 'sign-in', reason: 'newer', steps: [{ id: 'add', title: 'You add oat milk' }], wholePlan: false, heists: ['barcode-scanning', 'quick-add'] },
     ]);
     // A question no step rests on may change anything: it holds every heist.
@@ -502,7 +505,11 @@ describe('build plan: what holds it back, at its edges', () => {
     const doc = drafting();
     const requirements = [...doc.requirements, { id: 'R5', text: 'It prints the list.', dropped: true }];
     const steps = doc.flow!.steps.map((step) => (step.id === 'add' ? { ...step, requirements: ['R5'] } : step));
-    expect(buildHolds({ ...doc, requirements, flow: { ...doc.flow!, steps } }, cards({ 'data-storage': 'answered', 'sign-in': 'open' }))).toEqual([]);
+    // Sign-in's step names only R5, so it holds nothing; Where the list
+    // lives holds Shared list by its step still dashed (#787).
+    expect(buildHolds({ ...doc, requirements, flow: { ...doc.flow!, steps } }, cards({ 'data-storage': 'answered', 'sign-in': 'open' }))).toEqual([
+      { key: 'data-storage', reason: 'newer', steps: [{ id: 'save', title: 'It goes on the shared list' }], wholePlan: false, heists: ['shared-list'] },
+    ]);
   });
 });
 

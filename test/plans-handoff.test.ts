@@ -12,8 +12,9 @@ import { createJobTokenAuthority } from '../src/job-token.js';
 import { LedgerApi } from '../src/ledger/api.js';
 import { LedgerDb } from '../src/ledger/db.js';
 import { blueprintMarkdown, BLUEPRINT_SECTION_MAX_CHARS, parseBlueprintDocument, type BlueprintDocument } from '../src/plans/blueprint-doc.js';
-import { markdownLiteral } from '../src/plans/build-plan.js';
-import { buildPlanSha256 } from '../src/plans/build-handoff.js';
+import { dashedHeistSteps, markdownLiteral } from '../src/plans/build-plan.js';
+import { approvalLimits, buildPlanSha256 } from '../src/plans/build-handoff.js';
+import { heldHeists } from '../src/plans/build-rules.js';
 import { createBuildStatusReader } from '../src/plans/build-status-reader.js';
 import {
   BLUEPRINT_FILE_HEIST,
@@ -72,6 +73,32 @@ function written(h: Fixture, planId: string): unknown {
     feed: h.feed.length,
   };
 }
+/** A card asked after Pantry Pal was agreed, and the step it leaves dashed:
+ * "Their phone keeps the tick" (R4, built by Offline ticks) waits on it, so
+ * the version is a draft again (#787). */
+const COLOURS = { key: 'colours', kind: 'open', question: 'What colour is a ticked item?', context: 'One line is enough.' };
+function dashedOn(doc: Record<string, unknown>): Record<string, unknown> {
+  const flow = doc['flow'] as { readonly lanes: unknown; readonly steps: readonly Record<string, unknown>[] };
+  return { ...doc, shape: 'drafting', flow: { ...flow, steps: flow.steps.map((step) => (step['id'] === 'hold' ? { ...step, unsure: COLOURS.key } : step)) } };
+}
+/** Margo takes an agreed Pantry Pal back to drafting, asks COLOURS, then
+ * dashes the step on it: three versions, the last a draft. */
+function askAfterAgreed(h: Fixture, planId: string): void {
+  writeVersion(h, planId, (doc) => ({ ...doc, shape: 'drafting' }));
+  h.ledger.askPlanQuestions(planId, [COLOURS]);
+}
+/** `doc` with step `id` dashed on card `card`, its shape as it was. */
+function dashStep(doc: Record<string, unknown>, id: string, card: string): Record<string, unknown> {
+  const flow = doc['flow'] as { readonly lanes: unknown; readonly steps: readonly Record<string, unknown>[] };
+  return { ...doc, flow: { ...flow, steps: flow.steps.map((step) => (step['id'] === id ? { ...step, unsure: card } : step)) } };
+}
+/** Margo's decision board on Pantry Pal, waiting while the plan stays agreed. */
+const BOARD = {
+  key: 'board-layout', kind: 'options', question: 'How should the pantry look?', context: 'The shared list is where you check what you have.',
+  recommendation: 'A list reads quickest in the shop.', recommendedOption: 'list',
+  options: ['list', 'grid'].map((id) => ({ id, label: id === 'list' ? 'A list' : 'A grid', consequence: `Choosing ${id} means this.`, tradeoffs: 'You give this up.' })),
+};
+const DASHED_WORDS = 'the step "Their phone keeps the tick" still waits on the owner\'s answer, so no heist that builds it can be handed over';
 function planEvents(h: Fixture): number {
   return h.ledger.listEvents({ limit: 1000 }).filter((event) => event.kind === 'plan.build-approved').length;
 }
@@ -974,7 +1001,7 @@ describe('the size of a plan heist\'s briefing', () => {
 });
 
 describe('a plan version as intake reads it', () => {
-  const source = (document: Record<string, unknown>, revision = 1, answered = true): PlanBuildSource => {
+  const source = (document: Record<string, unknown>, revision = 1, answered = true, waiting: readonly Record<string, unknown>[] = []): PlanBuildSource => {
     const ledgerRoot = mkdtempSync(join(tmpdir(), 'gc-handoff-source-'));
     const db = new LedgerDb(ledgerRoot);
     const ledger = new LedgerApi(db.handle);
@@ -985,6 +1012,7 @@ describe('a plan version as intake reads it', () => {
       { key: 'sign-in', kind: 'open', question: 'How should you sign in?', context: 'One line is enough.' },
     ]);
     for (const key of answered ? ['data-storage', 'sign-in'] : []) ledger.answerPlanQuestion(plan.id, key, { answer: { kind: 'text', text: `Answer to ${key}` }, cardRevision: 1 });
+    if (waiting.length > 0) ledger.askPlanQuestions(plan.id, waiting);
     for (let at = 1; at <= revision; at += 1) ledger.recordPlanBlueprint(plan.id, { document: at === revision ? document : { ...document, sections: { ...(document['sections'] as object), what: `Draft ${at}.` } } });
     return ledger.planBuildSource(plan.id, revision);
   };
@@ -1013,6 +1041,41 @@ describe('a plan version as intake reads it', () => {
     expect(thrown(() => planHeistBriefing({ proposal: { snapshots: capture.snapshots, workflow: {} as never }, heist, sourcePolicy: 'policy', approval: {} }))).toMatchObject({
       name: 'IntakeError', code: 'intake_invalid_plan', status: 409,
       message: 'the step "You add oat milk" still waits on the owner\'s answer, so no heist that builds it can be handed over',
+    });
+  });
+
+  it('makes no slice for a heist a draft\'s dashed step holds, keeps every other heist\'s identity byte for byte, and still refuses its hand-over (#787)', () => {
+    // Pantry Pal agreed, as GC gives its identities today: a hand-over
+    // recorded with one of these reads as handed over by it.
+    const pinned: Readonly<Record<string, string>> = {
+      'shared-list': 'cda8d691178dfe9275f5d770acd5e9cf1d2ddfe1982400789ca881b39534fed8',
+      'barcode-scanning': '85f939a3e340e9b7c5441e303431d72bcff655e64d44be99d2b1547303951ccd',
+      'quick-add': 'db88764d69f79a80db0f730b8156c565a195f0e1f033edafa59aac926ac1cf4c',
+      'live-updates': '32c01c1877a554f296a333d903a2c156a5c80ed7e74a138b255276e17c4a7e1f',
+      'offline-ticks': '6a8a77d5e06fcbc9cb85751efe1021182206c155747d34b0cd7eb112c0b08607',
+      [BLUEPRINT_FILE_HEIST]: '7072d96ac05587c48dbd09a9f85de18e7a3bab153de26d0623a23b31e157660c',
+    };
+    const agreed: PlanBuildSource = { ...source(pantryPalAgreedDocument()), planId: 'plan-787' };
+    expect(Object.fromEntries(planVersionIdentities(agreed))).toEqual(pinned);
+    expect(dashedHeistSteps(agreed.document).size).toBe(0);
+
+    // A draft dashes the step Offline ticks builds: it has no identity, so
+    // it never reads as handed over as it is; every other heist keeps its own.
+    const draft: PlanBuildSource = { ...source(dashedOn(pantryPalAgreedDocument()), 1, true, [COLOURS]), planId: 'plan-787' };
+    expect([...dashedHeistSteps(draft.document)]).toEqual([['offline-ticks', [{ id: 'hold', title: 'Their phone keeps the tick', unsure: 'colours' }]]]);
+    const identities = planVersionIdentities(draft);
+    expect(identities.has('offline-ticks')).toBe(false);
+    const kept = (entries: Iterable<readonly [string, string]>): Record<string, string> =>
+      Object.fromEntries([...entries].filter(([key]) => key !== 'offline-ticks' && key !== BLUEPRINT_FILE_HEIST));
+    expect(kept(identities)).toEqual(kept(Object.entries(pinned)));
+    // Its limits measure the rest and say nothing of it (in a repository
+    // the plan has: no set-up heist to ask for).
+    expect(approvalLimits({ ...draft, setUp: false }, { workflow: {} as never, repoPath: null })).toEqual([]);
+    // The hand-over still refuses it: its briefing is never made.
+    const capture = planBuildCapture(draft);
+    const heist = planBuildIntakePlan(draft, capture).heists.find((entry) => entry.id === 'offline-ticks')!;
+    expect(thrown(() => planHeistBriefing({ proposal: { snapshots: capture.snapshots, workflow: {} as never }, heist, sourcePolicy: 'policy', approval: {} }))).toMatchObject({
+      name: 'IntakeError', code: 'intake_invalid_plan', status: 409, message: DASHED_WORDS,
     });
   });
 
@@ -1709,5 +1772,139 @@ describe('changes after building started (#693 step 6)', () => {
     await h.pipeline.whenIdle();
     const own = h.ledger.listPipelineEntries().filter((entry) => (JSON.parse(entry.briefing) as { heist: Heist }).heist.id === 'offline-ticks');
     expect(own.map((entry) => entry.state).sort()).toEqual(['admitted', 'cancelled']);
+  });
+});
+
+describe('a dashed step holds the heists that build it, on any card (#787)', () => {
+  it('records the draft, shows its build plan with the heist held by the card, and hands nothing over', async () => {
+    const h = await fixture();
+    const planId = h.agreedPlan();
+    askAfterAgreed(h, planId);
+    // Margo writes it during her turn: the reply says it is recorded.
+    h.turn.thinking = planId;
+    const saved = await h.call('POST', `/api/plans/${planId}/blueprint`, { document: dashedOn(pantryPalAgreedDocument()) });
+    h.turn.thinking = null;
+    expect(saved.status, JSON.stringify(saved.body)).toBe(200);
+    expect([(saved.body['blueprint'] as { revision: number }).revision, saved.body['buildLimits']]).toEqual([3, []]);
+    // The build plan shows, with the card that holds Offline ticks and why.
+    const view = await h.buildView(planId);
+    expect([view.revision, view.holds]).toEqual([3, [{ key: 'colours', reason: 'waiting', steps: [{ id: 'hold', title: 'Their phone keeps the tick' }], wholePlan: false, heists: ['offline-ticks'] }]]);
+    expect(view.heists.map((heist) => [heist.key, heist.handover])).toEqual(ALL.map((key) => [key, 'new']));
+    expect(view.limits).toEqual([]);
+    // The rules the page and the approval share read it as held on the owner's answer.
+    expect([...heldHeists(view.holds, view.limits)]).toEqual([['offline-ticks', 'answer']]);
+    // A draft is never approved, so nothing is handed over.
+    expect(await h.approve(planId, ['offline-ticks'])).toMatchObject({ status: 409, body: { error: 'build_not_ready' } });
+    expect(h.ledger.listPipelineEntries()).toEqual([]);
+    // The status reads: nothing handed over, nothing GC can't tell.
+    const reader = createBuildStatusReader({ ledger: h.ledger, repoPath: h.repos.pathOf, workflow: () => h.intake.workflow() });
+    const status = reader.status(h.ledger.getPlanView(planId).plan)!;
+    expect(status.summary).toMatchObject({ total: 5, merged: 0, held: 0, started: false, unreadable: false, approvable: false });
+    expect(status.heists.map((heist) => [heist.key, heist.state, heist.changed])).toEqual(ALL.map((key) => [key, 'planned', null]));
+    reader.dispose();
+    expect(h.logs.filter((line) => line.level === 'error')).toEqual([]);
+  });
+
+  it('reads a heist handed over before as changed once a newer draft dashes a step it builds, never as handed over as it is, and the rest as they were', async () => {
+    const h = await fixture();
+    const planId = h.agreedPlan();
+    expect((await h.approve(planId, ALL, { blueprintFile: false })).status).toBe(200);
+    askAfterAgreed(h, planId);
+    writeVersion(h, planId, dashedOn);
+    const view = await h.buildView(planId);
+    expect(view.heists.map((heist) => [heist.key, heist.handover])).toEqual(ALL.map((key) => [key, key === 'offline-ticks' ? 'changed' : 'handed-over']));
+    expect(view.heists.find((heist) => heist.key === 'offline-ticks')?.changes).toEqual([]);
+    expect(view.holds.map((hold) => [hold.key, hold.heists])).toEqual([['colours', ['offline-ticks']]]);
+    const reader = createBuildStatusReader({ ledger: h.ledger, repoPath: h.repos.pathOf, workflow: () => h.intake.workflow() });
+    const status = reader.status(h.ledger.getPlanView(planId).plan)!;
+    expect(status.summary.unreadable).toBe(false);
+    expect(status.heists.map((heist) => [heist.key, heist.changed])).toEqual(ALL.map((key) => [key, key === 'offline-ticks'
+      ? 'Approved as version 1 read it; version 3 changes it: “Their phone keeps the tick” waits on your answer'
+      : null]));
+    reader.dispose();
+  });
+
+  /** A heist's minion at work, as the pipeline admits it. */
+  const startJob = (h: Fixture, key: string): { readonly id: string } => {
+    const entry = entriesByHeist(h).get(key)!;
+    expect(h.ledger.claimPipelineEntry({ id: entry.id, holder: 'test' })).not.toBeNull();
+    h.ledger.addJob({ id: entry.id, repo: REPO, title: key, briefing: entry.briefing });
+    h.ledger.markPipelineAdmitted({ id: entry.id, jobId: entry.id });
+    h.ledger.setJobStatus(entry.id, 'working');
+    return { id: entry.id };
+  };
+  const SAVE = { id: 'save', title: 'It goes on the shared list' };
+  const HOLD = { id: 'hold', title: 'Their phone keeps the tick' };
+
+  it('holds the heist of a step an agreed version dashes on an open board, names the board and the step, lets the rest through, and holds it still once the board is answered', async () => {
+    const h = await fixture();
+    const planId = h.agreedPlan();
+    h.ledger.askPlanQuestions(planId, [{ ...BOARD, board: { releases: ['quick-add'] } }]);
+    writeVersion(h, planId, (doc) => dashStep(doc, SAVE.id, BOARD.key));
+    const view = await h.buildView(planId);
+    expect([view.revision, view.holds]).toEqual([2, [{ key: BOARD.key, reason: 'waiting', steps: [SAVE], wholePlan: false, heists: ['quick-add', 'shared-list'], board: true }]]);
+    // The rules offer no tick for it.
+    expect([...heldHeists(view.holds, view.limits)]).toEqual([['quick-add', 'answer'], ['shared-list', 'answer']]);
+    expect(await h.approve(planId, ['shared-list'], { blueprintFile: false })).toMatchObject({ status: 409, body: {
+      error: 'build_held',
+      detail: '“How should the pantry look?” waits for your choice. Choose an option on the board to release Quick add and Shared list. Margo isn\'t sure yet how “It goes on the shared list” works, so she draws it again once you do.',
+      holds: [{ key: BOARD.key, heists: ['shared-list'] }],
+    } });
+    expect(h.ledger.listPipelineEntries()).toEqual([]);
+    const rest = await h.approve(planId, ['barcode-scanning'], { blueprintFile: false });
+    expect(rest.status, JSON.stringify(rest.body)).toBe(200);
+    expect([...entriesByHeist(h).keys()]).toEqual(['barcode-scanning']);
+    // Answered, the board releases Quick add; the step stays dashed until
+    // Margo draws it, so Shared list waits for her.
+    expect((await h.call('POST', `/api/plans/${planId}/questions/${BOARD.key}/answer`, { answer: { kind: 'option', optionId: 'grid' }, note: null, cardRevision: 1 })).status).toBe(200);
+    const answered = await h.buildView(planId);
+    expect(answered.holds).toEqual([{ key: BOARD.key, reason: 'newer', steps: [SAVE], wholePlan: false, heists: ['shared-list'] }]);
+    expect(await h.approve(planId, ['shared-list'], { blueprintFile: false })).toMatchObject({ status: 409, body: {
+      error: 'build_held',
+      detail: 'Your answer to “How should the pantry look?” is newer than this version. “It goes on the shared list” was drawn without it, so it holds Shared list until Margo redraws it.',
+    } });
+    expect([...entriesByHeist(h).keys()]).toEqual(['barcode-scanning']);
+  });
+
+  it('holds the heist of a step an agreed version dashes on an open conflict card, beside the heists of its part, and lets the rest through', async () => {
+    const h = await fixture();
+    const planId = h.agreedPlan();
+    expect((await h.approve(planId, ['barcode-scanning'], { blueprintFile: false })).status).toBe(200);
+    const scan = startJob(h, 'barcode-scanning');
+    const outcome = h.ledger.reportPlanConflict({ jobId: scan.id, by: 'minion', body: {
+      part: 'requirement-R3', says: 'Adding something takes one scan or a few typed letters.',
+      instead: 'The barcode library in package.json reads only QR codes, so a scan can\'t add oat milk.', proof: 'package.json:14 "qr-only-reader": "^2.0.0"',
+    } });
+    writeVersion(h, planId, (doc) => dashStep(doc, HOLD.id, outcome.key));
+    const view = await h.buildView(planId);
+    // Its part is R3's, not the whole plan's: the dashed step adds only Offline ticks.
+    expect([view.revision, view.holds]).toEqual([2, [{ key: outcome.key, reason: 'waiting', steps: [HOLD], wholePlan: false, heists: ['barcode-scanning', 'quick-add', 'offline-ticks'], conflict: true }]]);
+    expect([...heldHeists(view.holds, view.limits).keys()]).toEqual(['barcode-scanning', 'quick-add', 'offline-ticks']);
+    const refused = await h.approve(planId, ['shared-list', 'live-updates', 'offline-ticks'], { blueprintFile: false });
+    expect(refused).toMatchObject({ status: 409, body: { error: 'build_held', holds: [{ key: outcome.key, heists: ['offline-ticks'] }] } });
+    expect(refused.body['detail']).toMatch(/^“.+” waits for your answer\. The plan and the code disagree about one part of it, so it holds Barcode scanning, Quick add and Offline ticks until you decide it on the Plan page\. Margo isn't sure yet how “Their phone keeps the tick” works, so she draws it again once you do\. Untick Offline ticks to approve the rest now\.$/u);
+    expect([...entriesByHeist(h).keys()]).toEqual(['barcode-scanning']);
+    const rest = await h.approve(planId, ['shared-list', 'live-updates'], { blueprintFile: false });
+    expect(rest.status, JSON.stringify(rest.body)).toBe(200);
+    expect([...entriesByHeist(h).keys()].sort()).toEqual(['barcode-scanning', 'live-updates', 'shared-list']);
+  });
+
+  it('refuses by name, before intake reads anything, a ticked heist with no identity that no card\'s hold names', async () => {
+    const h = await fixture();
+    const planId = h.agreedPlan();
+    h.ledger.askPlanQuestions(planId, [{ ...BOARD, board: { releases: ['quick-add'] } }]);
+    writeVersion(h, planId, (doc) => dashStep(doc, SAVE.id, BOARD.key));
+    // The hand-off reads the plan without the board, as if its hold were lost.
+    const read = h.ledger.getPlanView.bind(h.ledger);
+    vi.spyOn(h.ledger, 'getPlanView').mockImplementation((id) => {
+      const view = read(id);
+      return { ...view, questions: view.questions.filter((question) => question.key !== BOARD.key) };
+    });
+    const view = await h.buildView(planId);
+    expect([view.holds, view.heists.find((heist) => heist.key === 'shared-list')?.handover]).toEqual([[], 'new']);
+    expect(await h.approve(planId, ['shared-list'], { blueprintFile: false })).toEqual({ status: 409, body: {
+      error: 'build_held', detail: 'Shared list builds “It goes on the shared list”, which Margo isn\'t sure of yet. Untick it, or ask Margo to draw that step first.', heists: ['shared-list'],
+    } });
+    expect([h.ledger.listPipelineEntries(), h.ledger.listPlanBuildApprovals(planId)]).toEqual([[], []]);
   });
 });
