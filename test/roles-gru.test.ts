@@ -14,6 +14,7 @@ import { ROLE_DEFINITIONS } from '../src/roles.js';
 import { OWNER_MESSAGE_LABEL, OWNER_MESSAGE_MID_TURN_LABEL } from '../src/chat/server.js';
 import { HEIST_STATES, type HeistStatus } from '../src/plans/build-status-types.js';
 import { EXPLAINER_FIELDS, parseExplainerBody } from '../src/explainers/explainer-doc.js';
+import { stepText } from '../web/src/lib/plan-flow-layout.js';
 import {
   FLOW_MAX_LANES,
   FLOW_MAX_STEPS,
@@ -536,6 +537,8 @@ describe('gru role definition', () => {
       'with `"app": true` on the one lane that is the app or system the drawing is about (GC for GC\'s own workings, the product for the owner\'s product), never GC by default',
       'say in a sentence what you did not check',
       'File names, functions and routes never go in a title, a sub or a lane name: they belong in `sources`',
+      'Keep a step\'s title to a few words and a decision\'s to a question of two or three short words, because the drawing shows only that much and cuts the rest with "…" (the whole title shows when the owner opens the step)',
+      'a step shows two lines of about fifteen characters ("Gru opens a heist"), a step behind the scenes a little less, a decision two lines of about nine ("Tests pass?"), the start one line of about twenty, an end two lines of about thirteen, and a sub one line of about eighteen',
       'Lanes are who takes part in what is drawn',
       'For GC\'s own workings: the owner ("You"), Gru, the minions, Perkins, and GC as the app',
       'For the owner\'s product: its people (a customer, a shop owner) and the product as the app',
@@ -547,6 +550,19 @@ describe('gru role definition', () => {
       'so do not also list the steps as text',
       'If the drawing is wrong, say so plainly and draw a corrected one with a new `POST`: a posted drawing is never edited',
     ]) expect(section).toContain(clause);
+    // What it says shows whole is what the drawing's layout shows whole,
+    // and a decision of four words is already cut (lead, round 2).
+    const whole = (kind: 'start' | 'step' | 'decision' | 'end', title: string, behind = false): boolean => !stepText({ kind, behind, title }, null, false).cut;
+    expect(whole('step', 'Gru opens a heist')).toBe(true);
+    expect(whole('step', 'A minion builds it in a copy')).toBe(true);
+    expect(whole('step', 'A minion builds it in a copy of the repository')).toBe(false);
+    expect(whole('step', 'CI checks it on GitHub', true)).toBe(true);
+    expect(whole('decision', 'Tests pass?')).toBe(true);
+    expect(whole('decision', 'Is it approved?')).toBe(true);
+    expect(whole('decision', 'Does Perkins pass it?')).toBe(false);
+    expect(whole('start', 'You ask for a change')).toBe(true);
+    expect(whole('start', 'You ask Gru for a new feature')).toBe(false);
+    expect(whole('end', 'The change is in main')).toBe(true);
     // A drawing of the owner's product never makes GC its app (round 2).
     expect(section).not.toContain('(GC itself)');
     // The icons and kinds are the parser's, every one and in its order, so

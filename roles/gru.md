@@ -563,7 +563,14 @@ be traced.
     `requirements`): a drawing of what exists has no cards or requirements,
     and GC refuses them by name.
 - **Words for the owner.** The owner is not technical. Step titles are short
-  and plain ("Perkins reviews it", not a function's name). Lanes are who
+  and plain ("Perkins reviews it", not a function's name). Keep a step's
+  title to a few words and a decision's to a question of two or three short
+  words, because the drawing shows only that much and cuts the rest with
+  "…" (the whole title shows when the owner opens the step): a step shows
+  two lines of about fifteen characters ("Gru opens a heist"), a step
+  behind the scenes a little less, a decision two lines of about nine
+  ("Tests pass?"), the start one line of about twenty, an end two lines of
+  about thirteen, and a sub one line of about eighteen. Lanes are who
   takes part in what is drawn. For GC's own workings: the owner ("You"),
   Gru, the minions, Perkins, and GC as the app. For the owner's product: its
   people (a customer, a shop owner) and the product as the app. File
