@@ -417,7 +417,18 @@ export function serializeNotificationDecision(decision: NotificationDecision): s
  * in src/ledger/plans.ts), so the two boxes hold the same words. */
 export const DECISION_NOTE_MAX_CHARS = 1_000;
 
-export type DecisionNoteRefusalCode = 'note_not_text' | 'note_bad_characters' | 'note_too_long';
+export type DecisionNoteRefusalCode = 'note_not_text' | 'note_bad_characters' | 'note_too_long' | 'note_not_taken';
+
+/** A card GC's own code carries out the moment its option is recorded
+ * (`producerFollowsDecisionThrough`) takes no note: nobody would read it.
+ * Thrown by the center and again at the ledger's write boundary. */
+export function noteNotTaken(id: string): DecisionNoteError {
+  return new DecisionNoteError(
+    'note_not_taken',
+    `GC carries out the option you press on "${id}" as it is, so a note would reach nobody. ` +
+      'Press the option without a note, or ask Gru first to change what happens',
+  );
+}
 
 /** A decision note GC will not store. Nothing is recorded when it is thrown:
  * the board keeps the owner's words and says what to change. */

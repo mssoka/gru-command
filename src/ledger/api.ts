@@ -88,9 +88,11 @@ import {
   serializeNotificationDecision,
   type NotificationDecision,
   type NotificationDecisionOption,
+  noteNotTaken,
   parseDecisionNote,
 } from './notification-decision.js';
 import { assertOwnerCardLanguage, hasRefusedReasonChars, hasVisibleCharacters } from '../notifications/owner-language.js';
+import { producerFollowsDecisionThrough } from '../notifications/attention.js';
 import {
   canonicalIsoTimestamp,
   categoryKey,
@@ -8076,6 +8078,9 @@ export class LedgerApi {
           `notification "${id}" carries no typed decision — no option can be recorded`,
         );
       }
+      // A card GC's own code carries out takes no note (nobody would read
+      // it): refused here too, so no caller can store one.
+      if (decidedNote !== null && producerFollowsDecisionThrough(current.kind)) throw noteNotTaken(id);
       if (
         expectedDecision !== undefined &&
         serializeNotificationDecision(current.decision) !== serializeNotificationDecision(expectedDecision)
@@ -8103,12 +8108,21 @@ export class LedgerApi {
           // The idempotent replay fills the missing audit fields (the choice
           // is unchanged), so every decided reader sees one complete record.
           if (current.decidedAt !== null) return current;
+          // Such a row holds no note: the replay's note is stored with the
+          // repair; a note it somehow holds is never replaced.
+          if (current.decidedNote !== null && current.decidedNote !== decidedNote) {
+            throw new NotificationDecisionRefusal(
+              'decision_recorded',
+              `notification "${id}" already records this choice with another note; it is not replaced`,
+            );
+          }
+          const note = current.decidedNote ?? decidedNote;
           const at = nowIso();
-          this.db.prepare('UPDATE notifications SET decided_at = ?, decided_by = ? WHERE id = ?').run(at, by, id);
+          this.db.prepare('UPDATE notifications SET decided_at = ?, decided_by = ?, decided_note = ? WHERE id = ?').run(at, by, note, id);
           this.appendEvent({
             kind: 'notification.decision',
             agentId: current.agentId,
-            payload: { id, optionId, by },
+            payload: { id, optionId, by, ...(note === null ? {} : { note }) },
           });
           return this.getNotification(id);
         }

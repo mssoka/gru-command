@@ -694,6 +694,52 @@ describe('board server — HTTP API', () => {
     expect(DECISION_NOTE_MAX_CHARS).toBe(PLAN_NOTE_MAX_CHARS);
   });
 
+  it("refuses a note on a card GC's own code carries out, at the route and at the ledger, and says so on the board", async () => {
+    const { api, port, notifications } = harness;
+    const decision = ownerMergeDecision();
+    // GC's own code carries the option out the moment it is recorded: a
+    // note there would be read by nobody, so it is refused by name.
+    const disk = notifications.post({ kind: 'disk.reclaim-proposal', routing: 'needs-owner', severity: 'error', title: 'Free disk space?', detail: 'evidence', decision });
+    const refused = await postJson(port, `/api/notifications/${disk.id}/decision`, 'board-test-token', { optionId: 'approve', by: 'web', expectedDecision: decision, note: 'Only after Friday.' });
+    expect(refused).toMatchObject({ status: 400, body: { error: 'bad_note', code: 'note_not_taken' } });
+    expect((refused.body as { detail: string }).detail).toContain('ask Gru first');
+    expect(api.getNotification(disk.id)).toMatchObject({ decidedAt: null, decidedOption: null, decidedNote: null });
+    // The ledger's write boundary refuses it again, for any caller.
+    expect(() => api.recordNotificationDecision(disk.id, 'approve', 'web', undefined, 'Only after Friday.'))
+      .toThrow(expect.objectContaining({ name: 'DecisionNoteError', code: 'note_not_taken' }));
+    expect(api.getNotification(disk.id)).toMatchObject({ decidedAt: null, decidedNote: null });
+    // The board learns which cards these are from the server.
+    const gruCard = ((await postJson(port, '/api/notifications/needs-owner', 'board-test-token', { title: 'Gru carries this', detail: 'evidence', decision })).body as { id: string }).id;
+    const board = (await getJson(port, '/api/board', 'board-test-token')).body as { notifications: { id: string; carriedOutByGc?: boolean }[] };
+    expect(board.notifications.find((entry) => entry.id === disk.id)?.carriedOutByGc).toBe(true);
+    expect(board.notifications.find((entry) => entry.id === gruCard)?.carriedOutByGc).toBe(false);
+    // Without a note the option records as before.
+    expect(await postJson(port, `/api/notifications/${disk.id}/decision`, 'board-test-token', { optionId: 'approve', by: 'web', expectedDecision: decision }))
+      .toMatchObject({ status: 200, body: { decidedOption: 'approve', decidedNote: null } });
+  });
+
+  it('a replay on a pre-upgrade row that records the option without a time stores the note it carries, or refuses another one', async () => {
+    const { api, port } = harness;
+    const decision = ownerMergeDecision();
+    const db = (api as unknown as { db: { prepare(sql: string): { run(...args: unknown[]): unknown } } }).db;
+    const post = async (title: string): Promise<string> =>
+      ((await postJson(port, '/api/notifications/needs-owner', 'board-test-token', { title, detail: 'evidence', decision })).body as { id: string }).id;
+    const decide = (id: string, body: Record<string, unknown>) =>
+      postJson(port, `/api/notifications/${id}/decision`, 'board-test-token', { optionId: 'approve', by: 'web', expectedDecision: decision, ...body });
+    const partial = await post('Option only, no time');
+    db.prepare("UPDATE notifications SET decided_option = 'approve' WHERE id = ?").run(partial);
+    const replay = await decide(partial, { note: 'Only after Friday.' });
+    expect(replay).toMatchObject({ status: 200, body: { decidedOption: 'approve', decidedAt: expect.any(String), decidedNote: 'Only after Friday.' } });
+    expect(api.getNotification(partial)?.decidedNote).toBe('Only after Friday.');
+    const event = api.listEvents({ limit: 500 }).filter((entry) => entry.kind === 'notification.decision' && (entry.payload as { id?: string }).id === partial);
+    expect(event.map((entry) => entry.payload)).toMatchObject([{ optionId: 'approve', note: 'Only after Friday.' }]);
+    // A row that somehow holds a note already keeps it: another is refused.
+    const noted = await post('Option and note, no time');
+    db.prepare("UPDATE notifications SET decided_option = 'approve', decided_note = 'First words.' WHERE id = ?").run(noted);
+    expect(await decide(noted, { note: 'Other words.' })).toMatchObject({ status: 409, body: { code: 'decision_recorded' } });
+    expect(api.getNotification(noted)).toMatchObject({ decidedAt: null, decidedNote: 'First words.' });
+  });
+
   it('needs-owner carries an optional https decision link with a plain label, refuses unsafe ones and projects it in the board snapshot', async () => {
     const { api, port } = harness;
     const path = '/api/notifications/needs-owner';

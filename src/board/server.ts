@@ -871,13 +871,21 @@ export function createBoardServer(options: BoardServerOptions): BoardServer {
               json(res, 400, { error: 'bad_note', code: error.code, detail: error.message });
               return;
             }
-            const row = notifications.decide(
-              id,
-              optionId,
-              optStrField(body, 'by') ?? 'web',
-              expectedDecision,
-              note,
-            );
+            let row: NotificationRecord | null;
+            try {
+              row = notifications.decide(
+                id,
+                optionId,
+                optStrField(body, 'by') ?? 'web',
+                expectedDecision,
+                note,
+              );
+            } catch (error) {
+              // A card GC's own code carries out takes no note (note_not_taken).
+              if (!(error instanceof DecisionNoteError)) throw error;
+              json(res, 400, { error: 'bad_note', code: error.code, detail: error.message });
+              return;
+            }
             if (row === null) {
               json(res, 404, { error: 'not_found', detail: `notification "${id}" not found` });
               return;

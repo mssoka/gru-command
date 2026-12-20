@@ -41,6 +41,7 @@ import { LIVE_DIRECTIVE_STATES } from '../ledger/directives.js';
 import type { NotificationDecision } from '../ledger/notification-decision.js';
 import { isJobTerminal, type JobStatus } from '../ledger/states.js';
 import type { EventRecord } from '../ledger/api.js';
+import { producerFollowsDecisionThrough } from '../notifications/attention.js';
 import type { BlueprintShape } from '../plans/blueprint-doc.js';
 import type { BuildSummary } from '../plans/build-status-types.js';
 import type { BuildStatusPlan, PlanBuildsView } from '../plans/build-status-reader.js';
@@ -250,6 +251,10 @@ export interface NotificationView {
   readonly decidedOption: string | null;
   /** The owner's note with the recorded decision; null when none. */
   readonly decidedNote: string | null;
+  /** True when GC's own code carries out the option the owner presses
+   * (`producerFollowsDecisionThrough`): such a card takes no note, and the
+   * board offers only "Ask Gru" on it. */
+  readonly carriedOutByGc: boolean;
 }
 
 /** Silas ops health (board UX v4, issue #163): the newest wake (sweep or
@@ -1594,6 +1599,7 @@ export class BoardEngine {
         decidedBy: row.decidedBy,
         decidedOption: row.decidedOption,
         decidedNote: row.decidedNote,
+        carriedOutByGc: producerFollowsDecisionThrough(row.kind),
       }));
   }
 
