@@ -1844,4 +1844,24 @@ export const MIGRATIONS: readonly Migration[] = [
       ALTER TABLE notifications ADD COLUMN decided_note TEXT;
     `,
   },
+  {
+    // Gru's "How it works" drawings (2026-12-20, src/explainers/explainer-doc.ts):
+    // one row per drawing, never edited (a correction is a new row). sources
+    // and flow are JSON, parsed again on every read; asked is the owner's
+    // question, or NULL.
+    // LANDING COLLISION: renumber only this unshipped migration if main takes
+    // id 50 first.
+    id: 50,
+    name: 'explainers',
+    sql: `
+      CREATE TABLE explainers (
+        id         TEXT PRIMARY KEY,
+        title      TEXT NOT NULL,
+        asked      TEXT,
+        sources    TEXT NOT NULL,
+        flow       TEXT NOT NULL,
+        created_at TEXT NOT NULL
+      );
+    `,
+  },
 ];

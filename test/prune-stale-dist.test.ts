@@ -182,15 +182,16 @@ describe('prune-stale-dist', () => {
     // of its removal). Then the "no checks at the head" read for FOR YOU's
     // ready row (dist/dispatch/head-checks.js). Then what a chat message
     // about a FOR YOU row reads (dist/chat/about.js). Then Gru's "How it
-    // works" drawing, which that resolver reads (dist/explainers/explainer-doc.js).
+    // works" drawing, which that resolver reads (dist/explainers/explainer-doc.js),
+    // and its routes (dist/explainers/server.js).
     expect(PUBLIC_REVIEW_EXECUTABLE_PATHS.has('dist/dispatch/gitlab-delivered-pr.js')).toBe(true);
     // The primary-lane preservation predicate is live review-runtime code.
     expect(PUBLIC_REVIEW_EXECUTABLE_PATHS.has('dist/worktrees/release-protection.js')).toBe(true);
     expect(PUBLIC_REVIEW_EXECUTABLE_PATHS.has('dist/ledger/plans.js')).toBe(true);
     expect(PUBLIC_REVIEW_EXECUTABLE_PATHS.has('dist/plans/server.js')).toBe(true);
-    expect(PUBLIC_REVIEW_EXECUTABLE_PATHS.size).toBe(5368);
+    expect(PUBLIC_REVIEW_EXECUTABLE_PATHS.size).toBe(5369);
     expect(createHash('sha256').update(`${[...PUBLIC_REVIEW_EXECUTABLE_PATHS].sort().join('\n')}\n`).digest('hex'))
-      .toBe('5e6ac2c474b6c09a01d4d621214da7581ac9b9f74f3fff12a88b202665db69a1');
+      .toBe('dfb9c001e28d24a23576eefb3c6bab033271ae1624c9fe26e779d94a7f904b3d');
     const root = fixtureRoot();
     touch(root, 'src/worktrees/handoff.ts'); touch(root, 'dist/worktrees/handoff.js');
     touch(root, 'src/worktrees/release-protection.ts'); touch(root, 'dist/worktrees/release-protection.js');

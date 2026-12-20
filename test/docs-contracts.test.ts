@@ -27,6 +27,24 @@ describe('docs contracts', () => {
   });
 });
 
+describe('docs contracts: Gru\'s How it works drawings (2026-12-20)', () => {
+  it('EXPLAINERS.md lists every route and refusal code the routes send, and CHAT.md the card frame and the step question', () => {
+    const source = readFileSync(join(root, 'src', 'explainers', 'server.ts'), 'utf-8');
+    const routes = [...source.matchAll(/^ \* {3}(GET|POST) +(\/api\/explainers\S*)/gmu)].map((match) => `\`${match[1]} ${match[2]}\``);
+    const codes = [...new Set([...source.matchAll(/(?:error: |ExplainerRequestError\(\d+, )'([a-z_]+)'/gu)].map((match) => match[1]!))];
+    expect(routes).toEqual(['`POST /api/explainers`', '`GET /api/explainers/:id`']);
+    expect(codes).toEqual(expect.arrayContaining(['explainer_too_large', 'bad_explainer', 'explainer_not_posted', 'explainer_not_found', 'method_not_allowed', 'not_found']));
+    const explainers = doc('EXPLAINERS.md');
+    for (const route of routes) expect(explainers).toContain(`| ${route} |`);
+    for (const code of codes) expect(explainers, code).toContain(code);
+    const chat = doc('CHAT.md');
+    expect(chat).toContain('| `explainer` | `id`, `title`, `steps`, `seq`, `at?` |');
+    expect(chat).toContain('`{kind: explainer, id, step}`');
+    expect(chat).toContain('the same path as a notice raised outside a turn');
+    expect(chat).toContain('`title` = `<drawing title> · <step title>`');
+  });
+});
+
 describe('docs contracts: decisions', () => {
   it('records the #126 acceptance, #99 actorship and #100 idempotency contracts', () => {
     expect(doc('CHAT.md')).toContain('Untrusted metadata: acceptance record (#126)');

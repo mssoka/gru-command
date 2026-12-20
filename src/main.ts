@@ -87,6 +87,7 @@ import { createPlanFilmRunner } from './plans/film-runner.js';
 import { sweepPlanPictureFiles } from './plans/picture-store.js';
 import { createPlanner } from './plans/planner.js';
 import { createPlanServer } from './plans/server.js';
+import { createExplainerServer } from './explainers/server.js';
 import { createBuildHandoff } from './plans/build-handoff.js';
 import { createBuildStatusReader } from './plans/build-status-reader.js';
 import { createNewRepoService, defaultGitRunner } from './plans/new-repo.js';
@@ -1356,6 +1357,8 @@ async function main(): Promise<number> {
     resolveAbout: (ref) => resolveChatAbout(ref, {
       notification: (id) => ledger.getNotification(id),
       ownerPrs: () => engine.snapshot().ownerPrs,
+      // "Ask Gru about this step" of one of his How it works drawings.
+      explainer: (id) => ledger.getExplainer(id),
     }),
     log: (level, msg, fields) => logger.log(level, msg, fields),
   });
@@ -2585,6 +2588,15 @@ async function main(): Promise<number> {
     }
   }
 
+  // Gru's How it works drawings (2026-12-20): stored, then the card goes
+  // into his chat.
+  const explainerServer = createExplainerServer({
+    config,
+    ledger,
+    chat,
+    log: (level, msg, fields) => logger.log(level, msg, fields),
+  });
+
   const jobTokenGate = jobTokenRouteGate({ instanceToken: config.auth.token, log: (level, msg, fields) => logger.log(level, msg, fields) });
   const service = createService(
     config,
@@ -2608,6 +2620,7 @@ async function main(): Promise<number> {
         attachmentsServer.requestHook(req, res, path) ||
         mediaServer.requestHook(req, res, path) ||
         planServer.requestHook(req, res, path) ||
+        explainerServer.requestHook(req, res, path) ||
         worktreeServer.requestHook(req, res, path) ||
         dispatchServer.requestHook(req, res, path) ||
         verifyServer.requestHook(req, res, path) ||

@@ -13,6 +13,16 @@ import { REPORT_COMMISSIONER_GRACE_MS } from '../src/ledger/obligations.js';
 import { ROLE_DEFINITIONS } from '../src/roles.js';
 import { OWNER_MESSAGE_LABEL, OWNER_MESSAGE_MID_TURN_LABEL } from '../src/chat/server.js';
 import { HEIST_STATES, type HeistStatus } from '../src/plans/build-status-types.js';
+import { EXPLAINER_FIELDS, parseExplainerBody } from '../src/explainers/explainer-doc.js';
+import {
+  FLOW_MAX_LANES,
+  FLOW_MAX_STEPS,
+  FLOW_STEP_ICONS,
+  FLOW_STEP_KINDS,
+  FLOW_STEP_SUB_MAX_CHARS,
+  FLOW_STEP_TITLE_MAX_CHARS,
+  FLOW_STEP_WHAT_MAX_CHARS,
+} from '../src/plans/blueprint-doc.js';
 
 /** Every field of a heist's status, as the type has it: a field the role
  * names and the type lost fails here. */
@@ -508,6 +518,46 @@ describe('gru role definition', () => {
       expect(HEIST_STATUS_FIELDS).toContain(field);
     }
     expect(HEIST_STATES).toContain('merging');
+  });
+
+  it('draws How it works from what it read, with the icons, kinds, fields and limits the parser holds a drawing to (2026-12-20)', () => {
+    const flat = (text: string): string => text.replace(/\s+/g, ' ');
+    const prompt = flat(ROLE_DEFINITIONS.gru.systemPrompt);
+    const section = prompt.slice(prompt.indexOf('## How it works drawings'), prompt.indexOf('## Nefario\'s briefing stress-test'));
+    expect(section.length).toBeGreaterThan(0);
+    for (const clause of [
+      'the honest answer has several steps or a decision',
+      'A one-line answer stays a line of text',
+      'For a plan\'s own "How it works", send the owner to the plan\'s page (`/plan/<planId>`) and do not redraw it',
+      'draw only what you read',
+      'Name every source in `sources`',
+      'say in a sentence what you did not check',
+      'File names, functions and routes never go in a title, a sub or a lane name: they belong in `sources`',
+      'the owner ("You"), Gru, the minions, Perkins, and the app',
+      '`"behind": true` (a plain step, with no lane) marks machinery the owner sees only when they ask to',
+      'Leave out the plan\'s step fields (`unsure`, `decidedBy`, `requirements`)',
+      '--data-binary @"$d/drawing.json" <GC>/api/explainers',
+      '`400 bad_explainer` lists every problem by its path (`flow.steps[3].next`): fix them all in the file and send it again',
+      '`503 explainer_not_posted` means GC stored the drawing but its card did not reach the chat',
+      'so do not also list the steps as text',
+      'If the drawing is wrong, say so plainly and draw a corrected one with a new `POST`: a posted drawing is never edited',
+    ]) expect(section).toContain(clause);
+    // The icons and kinds are the parser's, every one and in its order, so
+    // the role can never name one GC refuses or miss one it takes.
+    const named = (label: string): string[] => [...(new RegExp(`${label}: ((?:\`[a-z]+\`(?:, )?)+)\\.`, 'u').exec(section)?.[1] ?? '').matchAll(/`([a-z]+)`/gu)].map((match) => match[1]!);
+    expect(named('Icons')).toEqual([...FLOW_STEP_ICONS]);
+    expect(named('Kinds')).toEqual([...FLOW_STEP_KINDS]);
+    // The fields are the ones the parser reads, the plan's step fields aside.
+    expect(section).toContain(`\`{${EXPLAINER_FIELDS.map((field) => `"${field}"`).join(', ')}}\``);
+    const step = parseExplainerBody({ title: 't', sources: ['s'], flow: { lanes: [{ id: 'you', name: 'You' }], steps: [
+      { id: 'a', lane: 'you', kind: 'start', title: 'A', next: 'b' }, { id: 'b', lane: 'you', kind: 'end', title: 'B' },
+    ] } }).flow.steps[0]!;
+    const drawn = Object.keys(step).filter((field) => !['unsure', 'decidedBy', 'requirements'].includes(field));
+    expect(section).toContain(`\`{${drawn.map((field) => `"${field}"`).join(', ')}}\``);
+    // The limits it states are the parser's.
+    expect(section).toContain(`A flow has at most ${FLOW_MAX_LANES} lanes and ${FLOW_MAX_STEPS} steps`);
+    expect(FLOW_STEP_SUB_MAX_CHARS).toBe(FLOW_STEP_TITLE_MAX_CHARS);
+    expect(section).toContain(`a step's title and sub hold at most ${FLOW_STEP_TITLE_MAX_CHARS} characters each, its \`what\` at most ${FLOW_STEP_WHAT_MAX_CHARS}`);
   });
 
   it('the persona is generic: no personal paths, no instance or runtime specifics (hygiene ruling)', () => {

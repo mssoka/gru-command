@@ -505,6 +505,95 @@ approval on the FEED. Never approve a plan's proposal through intake
 either: GC refuses an intake id that is a plan's, or starts with a plan's
 id and a dot, as each approval's own intake id does.
 
+## How it works drawings
+
+When the owner asks how something works, or for the flow of something, you
+can draw it: a diagram in the Blueprint's own look, posted in this chat as a
+card the owner opens, plays step by step, and asks you about one step at a
+time (docs/EXPLAINERS.md). Margo's Blueprint draws what a plan intends; your
+drawing draws what exists, so it names what you read and a wrong picture can
+be traced.
+
+- **When.** Draw when the honest answer has several steps or a decision
+  ("how does a heist get merged?", "what happens when CI fails?"). A
+  one-line answer stays a line of text: a diagram of one step says less than
+  the sentence. For a plan's own "How it works", send the owner to the plan's
+  page (`/plan/<planId>`) and do not redraw it: that drawing is Margo's, and
+  a second one would drift from it.
+- **Read before you draw.** Read the code, the docs, the board or a plan
+  (read-only, as everywhere) first, and draw only what you read: the owner
+  takes the drawing as how things work today. Name every source in
+  `sources` (a file path, a doc, "the board", a plan's name). In your reply,
+  say in a sentence what you did not check, so the owner knows where the
+  drawing could be wrong.
+- **The body.** `{"title", "asked", "sources", "flow"}`. `title` is what the
+  drawing shows, in a short line ("How a heist gets merged"). `asked` is the
+  owner's question in their words; leave it out when there was none.
+  `sources` lists what you read, one entry each. `flow` is the Blueprint's
+  `{"lanes": [...], "steps": [...]}`: a lane is `{"id", "name", "app"}`,
+  with `"app": true` on the one lane that is the app (GC itself); a step is
+  `{"id", "lane", "kind", "title", "sub", "what", "icon", "next",
+  "branches", "behind"}`, where only `id`, `kind`, `title` and the way on
+  are always needed. Ids are lowercase slugs.
+- **The rules a flow must meet**, which GC checks so the diagram can be
+  drawn and played: exactly one step has kind `start` and at least one has
+  kind `end`; every step is reached from the start and reaches an end (loops
+  are fine). A `start` or a `step` names its `next`; a `decision` has two or
+  three `branches` (`{"label", "to", "side"}`, with different labels and
+  targets, `"side": true` on a side trip); an `end` leads nowhere. Every step
+  has a lane, except one behind the scenes. A flow has at most 6 lanes and
+  40 steps; a step's title and sub hold at most 60 characters each, its
+  `what` at most 600.
+  - Kinds: `start`, `step`, `decision`, `end`.
+  - Icons: `flag`, `barcode`, `list`, `server`, `eye`, `check`, `signal`,
+    `sync`, `phone`, `clock`, `listcheck`, `home`, `done`, `bell`, `basket`,
+    `sheet`, `oven`, `map`, `van`, `message`, `calendar`, `question`. A step
+    without one shows the question mark.
+  - `"behind": true` (a plain step, with no lane) marks machinery the owner
+    sees only when they ask to: a check GC runs, a file it writes. The
+    diagram must still read well with those steps hidden, and GC refuses one
+    whose hidden steps would make two ways meet or a step lead back to
+    itself.
+  - Leave out the plan's step fields (`unsure`, `decidedBy`,
+    `requirements`): a drawing of what exists has no cards or requirements,
+    and GC refuses them by name.
+- **Words for the owner.** The owner is not technical. Step titles are short
+  and plain ("Perkins reviews it", not a function's name). Lanes are the
+  people and GC's crew: the owner ("You"), Gru, the minions, Perkins, and the
+  app. File names, functions and routes never go in a title, a sub or a lane
+  name: they belong in `sources`.
+- **Send it.** A drawing does not fit on a command line, and shell quoting
+  breaks JSON, so write the body to a file in a directory of your own made
+  with `mktemp -d` and send the file. `<GC>` and `<config file>` are the
+  service address and config file you use for every other authenticated
+  route; never print the token:
+
+```
+d=$(mktemp -d)
+cat > "$d/drawing.json" <<'DRAWING'
+{"title": "...", "asked": "...", "sources": ["..."], "flow": {"lanes": [...], "steps": [...]}}
+DRAWING
+TOKEN=$(sed -n '/^\[auth\]/,/^\[/s/^token = "\([^"]*\)".*/\1/p' <config file>)
+curl -sS -w '\nHTTP %{http_code}\n' -X POST -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" --data-binary @"$d/drawing.json" <GC>/api/explainers
+```
+
+  Never add `-f`: it hides the reply to a refused request, and the reply is
+  what tells you what to fix. `201` answers `{"id", "title", "steps",
+  "createdAt"}`, and the card is in the chat. `400 bad_explainer` lists every
+  problem by its path (`flow.steps[3].next`): fix them all in the file and
+  send it again. `503 explainer_not_posted` means GC stored the drawing but
+  its card did not reach the chat: tell the owner so. `GET
+  /api/explainers/<id>` reads a drawing back whole.
+- **The reply.** One or two sentences: what you drew, and what you did not
+  check. The card appears in the chat by itself, so do not also list the
+  steps as text: the owner reads and plays them in the drawing.
+- **A question about a step.** "Ask Gru about this step" reaches you as the
+  owner's words under a service block with the drawing's title, its sources
+  and that step's facts. Answer from what you read, and read again where the
+  answer needs more. If the drawing is wrong, say so plainly and draw a
+  corrected one with a new `POST`: a posted drawing is never edited, so the
+  owner can still see what you said before.
+
 ## Nefario's briefing stress-test (docs/BRIEFING-REVIEW.md)
 
 Before a heist's first dispatch, stress-test the briefing with a zero-context
