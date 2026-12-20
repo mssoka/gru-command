@@ -352,3 +352,75 @@ describe('the chapter a plan opens on (owner ruling 2026-12-19, option A of plan
     expect(openingChapter(false)).toBe('idea');
   });
 });
+
+describe('folded under the standing band (owner 2026-12-20)', () => {
+  /** The chapters with `onUnfold` counted, as the Plan room mounts them. */
+  function folding(): { chapters: PlanChapters; body: HTMLElement; changes: string[]; unfolds: () => number } {
+    const body = hostBody(EVERY_BLOCK);
+    const changes: string[] = [];
+    let unfolds = 0;
+    const chapters = new PlanChapters({
+      body, endRows: (into) => into.append(el('p', 'row', 'Nothing waits on you.')), version: () => 3,
+      onChange: (key, ending) => changes.push(ending ? 'end' : key), onUnfold: () => { unfolds += 1; },
+    });
+    const page = el('div', 'plan-doc');
+    page.append(chapters.road, chapters.card);
+    document.body.append(page);
+    chapters.sync();
+    return { chapters, body, changes, unfolds: () => unfolds };
+  }
+
+  it('hides the road, the chapter heading and the footer, and shows the build plan alone', () => {
+    const { chapters, changes } = folding();
+    chapters.show('decisions', { focus: 'none' });
+    chapters.fold(true);
+    expect([chapters.folded, chapters.current]).toEqual([true, 'build']);
+    expect([chapters.road.hidden, $('.plan-chapter__head').hidden, $('.plan-chapter__foot').hidden, $('#plan-chapter').dataset['folded']]).toEqual([true, true, true, 'true']);
+    expect($('#plan-chapter-panel').hidden).toBe(false);
+    expect(changes.at(-1)).toBe('build');
+    // Folding again changes nothing.
+    chapters.fold(true);
+    expect(changes.filter((change) => change === 'build')).toHaveLength(1);
+    chapters.fold(false);
+    expect([chapters.folded, chapters.road.hidden, $('.plan-chapter__foot').hidden, $('#plan-chapter').dataset['folded']]).toEqual([false, false, false, 'false']);
+    expect(chapters.current).toBe('build');
+  });
+
+  it('unfolds first for a stop shown or a link revealed, and says so', () => {
+    const { chapters, body, unfolds } = folding();
+    chapters.fold(true);
+    chapters.show('idea', { focus: 'none' });
+    expect([chapters.folded, chapters.current, chapters.road.hidden, unfolds()]).toEqual([false, 'idea', false, 1]);
+    chapters.fold(true);
+    chapters.reveal(body.querySelector<HTMLElement>('[data-block="assumed"] .plan-bp__spot')!);
+    expect([chapters.folded, chapters.current, unfolds()]).toEqual([false, 'decisions', 2]);
+    // Not folded: nothing to say.
+    chapters.unfold();
+    expect(unfolds()).toBe(2);
+  });
+
+  it('has no Finish and no end card at the last stop once the plan is approved; Back stays', () => {
+    const { chapters, changes } = folding();
+    chapters.setEndless(true);
+    chapters.show('build', { focus: 'none' });
+    expect([$('#plan-chapter-next').hidden, $('#plan-chapter-back').hidden, $('#plan-chapter-pos').textContent]).toEqual([true, false, '6 of 6']);
+    chapters.next();
+    expect([chapters.atEnd, $('#plan-chapter-end').hidden]).toEqual([false, true]);
+    expect(changes).not.toContain('end');
+    chapters.show('decisions', { focus: 'none' });
+    expect([$('#plan-chapter-next').hidden, $('#plan-chapter-next').textContent]).toEqual([false, 'Next: Build plan ›']);
+    chapters.setEndless(false);
+    chapters.show('build', { focus: 'none' });
+    expect([$('#plan-chapter-next').hidden, $('#plan-chapter-next').textContent]).toEqual([false, 'Finish ›']);
+  });
+
+  it('puts an end card that is up away when the plan is approved, the focus on the build plan\'s heading if the card had it', () => {
+    const { chapters } = folding();
+    chapters.show('build', { focus: 'none' });
+    chapters.next();
+    expect(document.activeElement).toBe($('#plan-chapter-end'));
+    chapters.setEndless(true);
+    expect([chapters.atEnd, $('#plan-chapter-end').hidden, $('#plan-chapter-panel').hidden, chapters.current]).toEqual([false, true, false, 'build']);
+    expect(document.activeElement).toBe($('.plan-waves__title'));
+  });
+});
