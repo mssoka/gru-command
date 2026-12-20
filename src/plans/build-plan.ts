@@ -416,3 +416,32 @@ export function buildHolds(doc: BlueprintDocument, cards: readonly BuildCardRef[
   }
   return holds;
 }
+
+/** A step that waits on the owner's answer: dashed on the card `unsure`
+ * names. */
+export type DashedStep = Pick<FlowStep, 'id' | 'title'> & { readonly unsure: string };
+
+/**
+ * The heists whose slice of the plan would hold a dashed step (`unsure`
+ * set), by key, each with those steps in the flow's order; a heist with
+ * none is left out. The slice's own rule picks the steps: a step is in a
+ * heist's slice when it names a requirement the heist covers.
+ *
+ * A draft has them while cards wait: the card each step waits on holds the
+ * heist (`buildHolds`), so the build view, the limits and the status read
+ * such a heist as held and make no slice for it. Only the hand-over refuses
+ * one (src/plans/build-slice.ts `sliceOf`): a dashed step never reaches a
+ * minion as if it were settled. An agreed version has none.
+ */
+export function dashedHeistSteps(doc: Pick<BlueprintDocument, 'flow' | 'build'>): ReadonlyMap<string, readonly DashedStep[]> {
+  // A step is dashed when `unsure` names a card.
+  const dashed = (doc.flow?.steps ?? []).flatMap((step) => (typeof step.unsure !== 'string' ? [] : [{ id: step.id, title: step.title, unsure: step.unsure, requirements: step.requirements }]));
+  const out = new Map<string, readonly DashedStep[]>();
+  if (dashed.length === 0) return out;
+  for (const heist of doc.build?.heists ?? []) {
+    const covers = new Set(heist.covers);
+    const steps = dashed.filter((step) => step.requirements.some((id) => covers.has(id))).map(({ id, title, unsure }) => ({ id, title, unsure }));
+    if (steps.length > 0) out.set(heist.key, steps);
+  }
+  return out;
+}

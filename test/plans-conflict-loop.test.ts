@@ -703,6 +703,29 @@ describe('plan conflicts: the answer turn and the amendment', () => {
     expect(runs).toEqual([]);
   });
 
+  it('FOR YOU names no change of a raising heist while a newer draft dashes a step it builds: it waits on the owner (#787)', async () => {
+    const h = await handoffFixture();
+    const planId = h.agreedPlan();
+    expect((await h.approve(planId, ALL)).status).toBe(200);
+    const quick = start(h, 'quick-add');
+    const outcome = h.ledger.reportPlanConflict({ jobId: quick.id, by: 'minion', body: REPORT });
+    const card = h.ledger.getPlanView(planId).questions.find((question) => question.key === outcome.key)!;
+    h.ledger.answerPlanQuestion(planId, outcome.key, { answer: { kind: 'change', text: 'Typing is enough.' }, cardRevision: card.cardRevision });
+    const decided = (doc: Record<string, unknown>, unsure?: string): Record<string, unknown> => {
+      const typed = doc as Doc;
+      typed.flow!.steps = typed.flow!.steps.map((step) => step.id === 'add'
+        ? { ...step, decidedBy: [...step.decidedBy, outcome.key], ...(unsure === undefined ? {} : { unsure }) } : step);
+      return typed;
+    };
+    writeVersion(h, planId, (doc) => decided(doc));
+    expect(h.ledger.planConflictChange(planId)).toMatchObject({ revision: 2, heistKey: 'quick-add' });
+    // Margo drafts again, asks a card, and dashes the step Quick add builds on it.
+    writeVersion(h, planId, (doc) => ({ ...decided(doc), shape: 'drafting' }));
+    h.ledger.askPlanQuestions(planId, [{ key: 'colours', kind: 'open', question: 'What colour is a scanned item?', context: 'One line is enough.' }]);
+    writeVersion(h, planId, (doc) => ({ ...decided(doc, 'colours'), shape: 'drafting' }));
+    expect(h.ledger.planConflictChange(planId)).toBeNull();
+  });
+
   it('FOR YOU stops naming the version once its raising heist is handed over, even while another change waits', async () => {
     const h = await handoffFixture();
     const planId = h.agreedPlan();

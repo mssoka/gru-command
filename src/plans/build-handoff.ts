@@ -16,7 +16,7 @@ import { takeOutHeistId, takenOutKey, type BuildApproved, type BuildDropped, typ
 import { NewRepoError, suggestRepoName, type NewRepoCheck, type NewRepoService, type NewRepoStep } from './new-repo.js';
 
 import { noteOnName, type PlanNote } from './notes.js';
-import { buildHolds, joinNames, type BuildHold } from './build-plan.js';
+import { buildHolds, dashedHeistSteps, joinNames, type BuildHold } from './build-plan.js';
 import {
   alreadyWords,
   approvalEffect,
@@ -418,9 +418,13 @@ export function approvalLimits(source: PlanBuildSource, measure: Measure, contex
   return setUp === null ? size : [setUp, ...size];
 }
 
-/** What is too large to hand over in a version, the answers counted. */
+/** What is too large to hand over in a version, the answers counted. A
+ * heist a dashed step holds (a draft's, while its card waits) is not
+ * measured: no slice is made for it, the card that holds it says why
+ * (`buildHolds`), and it is measured once its step is drawn. */
 function sizeLimitsOf(source: PlanBuildSource, measure: Measure, context: LimitContext = {}): readonly BuildLimit[] {
   const capture = planBuildCapture(source);
+  const dashed = dashedHeistSteps(source.document);
   const keys = (source.document.build?.heists ?? []).map((heist) => heist.key);
   const answers = 'The answers are too long for a minion to read whole: fold them into the Blueprint.';
   const plain = capture.snapshots.filter((snapshot) => !snapshot.id.startsWith('decision-'));
@@ -447,6 +451,7 @@ function sizeLimitsOf(source: PlanBuildSource, measure: Measure, context: LimitC
   const byAnswers: string[] = [];
   const fit: string[] = [];
   for (const heist of plan.heists) {
+    if (dashed.has(heist.id)) continue;
     const size = bytes(capture.snapshots, heist);
     if (size <= PLAN_BRIEFING_MAX_BYTES) {
       fit.push(heist.id);
@@ -698,10 +703,13 @@ export function createBuildHandoff(options: BuildHandoffOptions): BuildHandoff {
     const capture = planBuildCapture(source);
     const plan = planBuildIntakePlan(source, capture);
     const workflow = options.intake.workflow();
+    const dashed = dashedHeistSteps(source.document);
     const out = new Map<string, readonly BuildHeistChange[]>();
     for (const heist of build.heists) {
       const current = state.current.get(heist.key);
-      if (current === undefined || sameHeistIdentity(identities, heist.key, current.identity)) {
+      // A heist a dashed step holds has no slice to compare yet: the card
+      // that holds it says why, and its change is listed once it is drawn.
+      if (current === undefined || dashed.has(heist.key) || sameHeistIdentity(identities, heist.key, current.identity)) {
         out.set(heist.key, []);
         continue;
       }
