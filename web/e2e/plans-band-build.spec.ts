@@ -300,22 +300,27 @@ test('Archive on the plan page: its confirm says what archiving does now, the al
   await expect(card).toHaveCount(0);
   await expect(archive).toBeFocused();
 
-  // Every heist merged: one quiet line offers Archive beside the button.
+  // Every heist merged: the standing band says the plan is done and stays
+  // open to change; Archive beside it is the owner's own close for good (a
+  // done plan leaves PLANS by itself, lead 2026-12-20).
   await control(request, `/__plan-conflict-held?plan=${planId}&key=quick-add&clear=1`);
   for (const key of HEISTS) await control(request, `/__plan-build-state?key=${key}&state=merged`);
   const offer = room.locator('#plan-archive-offer');
-  await expect(offer).toHaveText('All 5 heists merged. Archive this plan to take it off PLANS.');
+  await expect(offer).toHaveText('All 5 heists are merged, so the plan is done. It stays open: Change the plan reopens it.');
+  await expect(room.locator('#plan-standing .plan-standing__title')).toHaveText('Built');
+  await expect(room.locator('#plan-standing-archive')).toHaveText('Archive: close it for good');
+  await expect(room.locator('#plan-standing-archive')).toHaveClass(/\bpp-btn--secondary\b/u);
   await expect(room.locator('#plan-stage [data-step="build"] .plan-stage__chip')).toHaveText('all 5 merged');
-  // An offer, in no alarm colour: muted ink on the pane.
-  const muted = await room.evaluate(() => {
+  // Good news, in no alarm colour: the page's ink, on the band's own calm fill.
+  const ink = await room.evaluate(() => {
     const probe = document.createElement('span');
-    probe.style.color = 'var(--muted)';
+    probe.style.color = 'var(--ink)';
     document.body.append(probe);
     const colour = getComputedStyle(probe).color;
     probe.remove();
     return colour;
   });
-  await expect(offer).toHaveCSS('color', muted);
+  await expect(offer).toHaveCSS('color', ink);
   await expect(offer).toHaveCSS('background-color', 'rgba(0, 0, 0, 0)');
   // It only offers: the plan is still open, and still on PLANS.
   await control(request, '/__pulse');
@@ -325,12 +330,13 @@ test('Archive on the plan page: its confirm says what archiving does now, the al
   await archive.click();
   await expect(card.locator('.gru-modal__point')).toHaveText(['1 card still waiting stays unanswered.']);
   await card.locator('.gru-modal__confirm').click();
-  // Archived, as the page shows an archived plan; the offer and the button go.
+  // Archived, as the page shows an archived plan; the band and the button go.
   await expect(room.locator('.plan-room__notice')).toHaveText('This plan is archived: it is kept as it was and takes no more changes.');
   await expect(room.locator('#plan-turn')).toHaveText('archived');
   await expect(room.locator('#plan-send')).toBeDisabled();
   await expect(room.locator('#plan-archive')).toBeHidden();
   await expect(offer).toBeHidden();
+  await expect(room.locator('#plan-standing')).toBeHidden();
   // What was built stays said: archived, the strip still reads all merged.
   await expect(room.locator('#plan-stage [data-step="build"] .plan-stage__chip')).toHaveText('all 5 merged');
   const listed = (await (await request.get(`${MOCK_BASE}/api/plans/${planId}`, { headers: AUTH })).json()) as { plan: { status: string } };
@@ -383,20 +389,20 @@ test('Archive on a phone in the dark theme: the all-merged line and the button f
   await approveAll(request, planId);
   for (const key of HEISTS) await control(request, `/__plan-build-state?key=${key}&state=merged`);
   const offer = room.locator('#plan-archive-offer');
-  await expect(offer).toHaveText('All 5 heists merged. Archive this plan to take it off PLANS.');
+  await expect(offer).toHaveText('All 5 heists are merged, so the plan is done. It stays open: Change the plan reopens it.');
   // The phone opened on Margo (the plan began with no Blueprint): Archive
-  // is in the Blueprint's header and the offer opens its Build plan
-  // chapter (owner ruling 2026-12-19, look C).
+  // is in the Blueprint's header, the done words on the standing band at
+  // its top, over the build plan (owner 2026-12-20).
   await room.locator('#plan-show-doc').click();
-  await room.locator('#plan-tab-build').click();
   await expect(offer).toBeVisible();
+  await whole(room, '#plan-standing', 390);
   const archive = room.locator('#plan-archive-open');
   await archive.scrollIntoViewIfNeeded();
   await whole(room, '#plan-archive', 390);
   await whole(room, '#plan-archive-offer', 390);
   // A thumb's target.
   expect((await archive.boundingBox())!.height).toBeGreaterThanOrEqual(44);
-  // Muted text on the dark pane reads at 4.5:1 or more.
+  // The done words on the dark band read at 4.5:1 or more.
   const contrast = await offer.evaluate((node) => {
     const rgb = (value: string): number[] => (value.match(/[\d.]+/gu) ?? []).slice(0, 3).map(Number);
     const lum = (value: string): number => {

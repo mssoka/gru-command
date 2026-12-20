@@ -813,7 +813,8 @@ whose card types the client uses too.
   tablist "Blueprint sections" of numbered stops (The idea, How it works,
   Requirements, How it's built, Decisions, Build plan), one chapter's card
   at a time (its `tabpanel`), Back / "N of 6" / Next under it, Finish and
-  an end card at the last. The header's first row holds Where this stands
+  an end card at the last until a build plan is approved (then the
+  standing band, below). The header's first row holds Where this stands
   and, when there are some, the conflict reports waiting for a place, the
   notes to send and a Challenge's findings to sort; the second
   the version picker, What changed?, the profile chip, **Archive plan**
@@ -892,11 +893,20 @@ whose card types the client uses too.
   heists still being built and those held on a plan conflict, counted from
   the plan and its build view. Archived, the page shows the plan archived
   and the button goes; a refusal says GC's words in the notice. Once every
-  heist of the build is merged, one muted line at the top of the Build
-  plan chapter (`#plan-archive-offer`) offers it: "All 5 heists merged.
-  Archive this plan to take it off PLANS.", and the end card says it again
-  with its own Archive plan. It only offers
-  ([PLAN-ROOM.md](./PLAN-ROOM.md#the-plan-room-page)).
+  heist of the build is merged, the standing band says the plan is done
+  (`#plan-archive-offer`): "All 5 heists are merged, so the plan is done.
+  It stays open: Change the plan reopens it.", with **Archive: close it
+  for good** (`#plan-standing-archive`) beside Change the plan. Nothing
+  archives by itself ([PLAN-ROOM.md](./PLAN-ROOM.md#the-standing-band)).
+- **The standing band** (`#plan-standing`, `web/src/ui/plan-standing.ts`,
+  the rule in `web/src/lib/plan-standing.ts`) — at the top of the
+  Blueprint pane once a build plan is approved: Plan approved (green) ·
+  Being built (yellow) · Built (green), one sentence, a coral count of
+  heists stopped or held, Go to Approve while more waits, Margo drafting a
+  change, and **Read / Fold the Blueprint** (`#plan-reader-toggle`) and
+  **Change the plan** (`#plan-change`). Folded, the walk shows the build
+  plan alone; once approved the walk has no Finish and no end card
+  ([PLAN-ROOM.md](./PLAN-ROOM.md#the-standing-band)).
 
 **The question deck** (`web/src/ui/plan-deck.ts`, state in
 `web/src/lib/plan-deck.ts`, styled by `web/src/styles/plan-deck.css`) is
