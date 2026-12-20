@@ -1,6 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import type { BoardSnapshot, NotificationView, OwnerPrView, PlanBoardView } from './board-protocol.js';
 import {
+  liveOwnerRows,
+  ownerRowsLapseAt,
+  prRowLapsed,
   PR_READY_WORDS,
   prReadyChecksEvidence,
   prReadyNote,
@@ -90,6 +93,23 @@ function plan(id: string, overrides: Partial<PlanBoardView> = {}): PlanBoardView
 }
 
 describe('owner-band row model', () => {
+  it('a no-checks ready row shows until its proof\'s validUntil and not one millisecond after; a row whose checks passed never lapses', () => {
+    const until = Date.parse('2026-09-28T00:30:00.000Z');
+    const base = { jobTitle: 'Heist', repo: 'demo', prUrl: 'https://github.com/example/demo/pull/7', sha: 'a'.repeat(40), checkedAt: '2026-09-28T00:20:00.000Z' };
+    const noChecks: OwnerPrView = { ...base, id: 'owner-pr:nc', jobId: 'nc', noChecks: { testRun: 'passed', validUntil: new Date(until).toISOString() } };
+    const green: OwnerPrView = { ...base, id: 'owner-pr:green', jobId: 'green' };
+    const ids = (now: number): string[] => ownerRows(snapshot({ ownerPrs: [noChecks, green] }), now).map((row) => row.actionId).sort();
+    expect(ids(until)).toEqual(['owner-pr:green', 'owner-pr:nc']);
+    expect(ids(until + 1)).toEqual(['owner-pr:green']);
+    expect([prRowLapsed(noChecks, until), prRowLapsed(noChecks, until + 1), prRowLapsed(green, until + 86_400_000)]).toEqual([false, true, false]);
+    // The rows PLAN keeps from the last snapshot drop it the same way, and
+    // the board knows the moment the rows change by the clock alone.
+    const kept = ownerRows(snapshot({ ownerPrs: [noChecks, green] }), until);
+    expect(liveOwnerRows(kept, until)).toBe(kept);
+    expect(liveOwnerRows(kept, until + 1).map((row) => row.actionId)).toEqual(['owner-pr:green']);
+    expect([ownerRowsLapseAt(kept), ownerRowsLapseAt(liveOwnerRows(kept, until + 1))]).toEqual([until + 1, null]);
+  });
+
   it('a ready row\'s words tell green checks, "no checks + GC\'s full test run passed" and "no checks + nothing run" apart', () => {
     const validUntil = '2026-01-01T00:10:00.000Z';
     expect([prReadyWords({}), prReadyNote({}), prReadyChecksEvidence({})]).toEqual([PR_READY_WORDS, null, 'CI green at that head']);

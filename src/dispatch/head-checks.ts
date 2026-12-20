@@ -40,13 +40,23 @@ import type { LogLevel } from '../logger.js';
  * repository whose checks had not registered yet. The verdict comes after
  * Perkins read that exact head (and, where a verify command exists, after
  * GC's own full run of it), so the head has been on GitHub for the whole
- * review. The read repeats every `rereadMs` while the head stays READY with
- * no check runs, so a check that appears later withdraws the row on the
- * next read, and the board drops a proof older than two re-read periods
- * (a poll that stopped cannot leave the row standing).
+ * review. The read repeats while the head stays READY with no check runs,
+ * backing off as the answer stays the same: 5 minutes after the first read,
+ * then 10, 20, 40 and every 60 minutes (never sooner than one poll tick).
+ * Each record carries the period that applies until its next read
+ * (`reread_ms`), and the board drops a proof older than two of those
+ * periods, so a poll that stopped reading cannot leave the row standing. A
+ * check RUN that registers later is seen by the poll's own read on its next
+ * tick and decides at once (today's rule); a commit status that appears
+ * later is seen on the next head-check read.
  *
  * A failed read records nothing: the lane stays due and is read again on
- * the next tick. Reads are capped per tick across all lanes.
+ * the next tick. Reads are capped per tick across all lanes
+ * ({@link HEAD_CHECKS_READS_PER_TICK}): a lane falls due one period after
+ * its last read and its row stands for two, so rows stay continuous while
+ * the reads due within one period fit in it — at a 60-second tick, 20 lanes
+ * per 5 minutes (lanes approved at about the same time) and 240 per hour
+ * (lanes that have waited longer).
  *
  * GC's own verification: the record says whether the head declares a full
  * verify command (`[verify] full` in its committed `.gru-command/worktree.toml`,
@@ -58,9 +68,15 @@ import type { LogLevel } from '../logger.js';
 /** The event kind: one per read whose answer changed, and one per re-read. */
 export const HEAD_CHECKS_EVENT = 'github.head-checks';
 
-/** How often a READY, check-less head is read again (at least one poll
- * interval: the poll cannot read faster than it ticks). */
+/** The first re-read period of a READY, check-less head (at least one poll
+ * interval: the poll cannot read faster than it ticks). Each `none` answer
+ * at the same head and round doubles it, up to
+ * {@link HEAD_CHECKS_MAX_REREAD_MS}. */
 export const HEAD_CHECKS_REREAD_MS = 5 * 60_000;
+
+/** The longest re-read period the back-off reaches (never below the first
+ * period). */
+export const HEAD_CHECKS_MAX_REREAD_MS = 60 * 60_000;
 
 /** Head-check reads one poll tick may make across all lanes (each read is
  * two GitHub requests): a repository with many waiting lanes cannot burst,
@@ -131,6 +147,23 @@ export function readHeadChecksRecord(event: Pick<EventRecord, 'ts' | 'seq' | 'pa
 /** The ledger reads that decide whether a head is READY for this purpose. */
 export type ApprovedRoundLedger = Pick<LedgerApi, 'getJob' | 'listRounds' | 'latestRoundEvent'>;
 
+/**
+ * Stage-5 convergence: a delta round that posted READY still owes the final
+ * whole-change pass, and is not owner-ready until a whole-scope round closes.
+ * The ONE reading of that, for the owner-ready gate
+ * (src/board/owner-actions.ts) and the head-check read alike: the
+ * pre-commit marker (`round.final-pass-required`, written before the verdict
+ * commit, so it survives a crash between the two rounds), or the review
+ * event's own `finalPassRequired: true` (the post-commit disclosure).
+ */
+export function roundOwesFinalPass(ledger: Pick<LedgerApi, 'latestRoundEvent'>, roundId: string): boolean {
+  if (ledger.latestRoundEvent(roundId, 'round.final-pass-required') !== null) return true;
+  const review = ledger.latestRoundEvent(roundId, 'round.perkins-review');
+  const payload = review === null || typeof review.payload !== 'object' || review.payload === null
+    ? null : review.payload as { readonly finalPassRequired?: unknown };
+  return payload?.finalPassRequired === true;
+}
+
 /** The job's newest round when it is an approved verdict at exactly `sha`
  * with its verdict recorded and no final pass owed; its id and the
  * verdict's seq (a proof must be recorded after it). */
@@ -138,7 +171,7 @@ export function approvedRoundAtHead(ledger: Pick<LedgerApi, 'listRounds' | 'late
   { readonly id: string; readonly verdictSeq: number } | null {
   const round = ledger.listRounds(jobId).at(-1);
   if (round === undefined || round.status !== 'verdict-posted' || round.verdict !== 'approved' || round.targetRef !== sha) return null;
-  if (ledger.latestRoundEvent(round.id, 'round.final-pass-required') !== null) return null;
+  if (roundOwesFinalPass(ledger, round.id)) return null;
   const verdict = ledger.latestRoundEvent(round.id, 'round.verdict');
   if (verdict === null) return null;
   return { id: round.id, verdictSeq: verdict.seq };
@@ -205,40 +238,40 @@ export function readNoChecksProof(ledger: NoChecksProofLedger, jobId: string, sh
   return { kind: 'proof', sha, at: record.at, validUntil: new Date(validUntil).toISOString(), testRun };
 }
 
-/** Whether the head declares GC's full verify command; null when it cannot
- * be told (the lane's repository is unknown or its manifest cannot be read):
- * then nothing is recorded. */
-export type FullVerifyDeclared = (input: { readonly jobId: string; readonly sha: string }) => boolean | null;
+/** Why it cannot be told whether a head declares GC's full verify command. */
+export interface FullVerifyUnknown {
+  readonly unknown: string;
+}
+
+/** Whether the head declares GC's full verify command, or why that cannot
+ * be told (the lane's repository is unknown or its manifest cannot be
+ * read): then nothing is recorded, and the watch asks again on the re-read
+ * schedule. */
+export type FullVerifyDeclared = (input: { readonly jobId: string; readonly sha: string }) => boolean | FullVerifyUnknown;
 
 /** The production reader: a job scope named `full`, or `[verify] full` in
  * the manifest committed at `sha`, read from the job lane's repository. */
-export function gitFullVerifyDeclared(
-  ledger: Pick<LedgerApi, 'listWorktrees' | 'getJobVerifyScope'>,
-  log: (level: LogLevel, msg: string, fields?: Record<string, unknown>) => void = () => {},
-): FullVerifyDeclared {
+export function gitFullVerifyDeclared(ledger: Pick<LedgerApi, 'listWorktrees' | 'getJobVerifyScope'>): FullVerifyDeclared {
   return ({ jobId, sha }) => {
     if (ledger.getJobVerifyScope(jobId, 'full') !== null) return true;
     const lane = ledger.listWorktrees({ jobId }).find((candidate) => candidate.kind === 'job');
-    if (lane === undefined) return null;
+    if (lane === undefined) return { unknown: 'the job has no lane, so its repository is unknown' };
     const git = (args: readonly string[]) => spawnSync('git', ['-C', lane.repoPath, ...args],
       { encoding: 'utf8', env: repositoryGitEnv(false), timeout: 10_000, maxBuffer: 4 * 1024 * 1024 });
     const path = `${MANIFEST_DIR}/${MANIFEST_FILE}`;
     const listed = git(['ls-tree', '--name-only', sha, '--', path]);
     if (listed.error !== undefined || listed.status !== 0) {
-      log('warn', 'head checks: cannot read the manifest at the pull request head', { job: jobId, sha, error: listed.error?.message ?? listed.stderr.trim().slice(0, 200) });
-      return null;
+      return { unknown: `cannot list the manifest at the head: ${listed.error?.message ?? listed.stderr.trim().slice(0, 200)}` };
     }
     if (listed.stdout.trim() === '') return false;
     const shown = git(['show', `${sha}:${path}`]);
     if (shown.error !== undefined || shown.status !== 0) {
-      log('warn', 'head checks: cannot read the manifest at the pull request head', { job: jobId, sha, error: shown.error?.message ?? shown.stderr.trim().slice(0, 200) });
-      return null;
+      return { unknown: `cannot read the manifest at the head: ${shown.error?.message ?? shown.stderr.trim().slice(0, 200)}` };
     }
     try {
       return Object.hasOwn(parseWorktreeManifest(shown.stdout, `${sha.slice(0, 12)}:${path}`).verify, 'full');
     } catch (error) {
-      log('warn', 'head checks: the manifest at the pull request head does not parse', { job: jobId, sha, error: String(error).slice(0, 300) });
-      return null;
+      return { unknown: `the manifest at the head does not parse: ${String(error).slice(0, 300)}` };
     }
   };
 }
@@ -254,8 +287,11 @@ export interface HeadChecksOptions {
   readonly ledger: HeadChecksLedger;
   readonly host: HeadChecksPort;
   readonly fullVerifyDeclared: FullVerifyDeclared;
-  /** Default {@link HEAD_CHECKS_REREAD_MS}. */
+  /** The first re-read period. Default {@link HEAD_CHECKS_REREAD_MS}. */
   readonly rereadMs?: number;
+  /** The back-off's ceiling (raised to `rereadMs` when below it). Default
+   * {@link HEAD_CHECKS_MAX_REREAD_MS}. */
+  readonly maxRereadMs?: number;
   /** Default {@link HEAD_CHECKS_READS_PER_TICK}. */
   readonly readsPerTick?: number;
   readonly now?: () => number;
@@ -288,14 +324,23 @@ export class HeadChecksWatch implements HeadChecksStep {
   private readonly host: HeadChecksPort;
   private readonly fullVerifyDeclared: FullVerifyDeclared;
   private readonly rereadMs: number;
+  private readonly maxRereadMs: number;
   private readonly readsPerTick: number;
   private readonly now: () => number;
   private readonly log: (level: LogLevel, msg: string, fields?: Record<string, unknown>) => void;
+  /** Heads whose manifest could not be read, by job: asked again on the
+   * re-read schedule, warned about once per head. In memory: a restart
+   * asks again at once. */
+  private readonly manifestUnknown = new Map<string, { readonly sha: string; readonly retryAt: number; readonly periodMs: number }>();
 
   constructor(opts: HeadChecksOptions) {
     const rereadMs = opts.rereadMs ?? HEAD_CHECKS_REREAD_MS;
     if (!Number.isSafeInteger(rereadMs) || rereadMs <= 0 || rereadMs > MAX_REREAD_MS) {
       throw new Error(`HeadChecksWatch: rereadMs must be whole milliseconds from 1 to ${String(MAX_REREAD_MS)}, got ${String(rereadMs)}`);
+    }
+    const maxRereadMs = opts.maxRereadMs ?? HEAD_CHECKS_MAX_REREAD_MS;
+    if (!Number.isSafeInteger(maxRereadMs) || maxRereadMs <= 0 || maxRereadMs > MAX_REREAD_MS) {
+      throw new Error(`HeadChecksWatch: maxRereadMs must be whole milliseconds from 1 to ${String(MAX_REREAD_MS)}, got ${String(maxRereadMs)}`);
     }
     const readsPerTick = opts.readsPerTick ?? HEAD_CHECKS_READS_PER_TICK;
     if (!Number.isSafeInteger(readsPerTick) || readsPerTick <= 0) {
@@ -305,6 +350,7 @@ export class HeadChecksWatch implements HeadChecksStep {
     this.host = opts.host;
     this.fullVerifyDeclared = opts.fullVerifyDeclared;
     this.rereadMs = rereadMs;
+    this.maxRereadMs = Math.max(rereadMs, maxRereadMs);
     this.readsPerTick = readsPerTick;
     this.now = opts.now ?? Date.now;
     this.log = opts.log ?? (() => {});
@@ -314,8 +360,9 @@ export class HeadChecksWatch implements HeadChecksStep {
     return { reads: 0 };
   }
 
-  /** The approved round this lane's head waits on, when a read is due. */
-  private due(input: HeadChecksConsideration): { readonly sha: string; readonly roundId: string } | null {
+  /** The approved round this lane's head waits on, and the period the read
+   * will record, when a read is due. */
+  private due(input: HeadChecksConsideration): { readonly sha: string; readonly roundId: string; readonly periodMs: number } | null {
     const { pull, state, lane } = input;
     if (pull === null || pull.merged || pull.state !== 'open' || pull.headSha === null) return null;
     const sha = pull.headSha;
@@ -329,10 +376,34 @@ export class HeadChecksWatch implements HeadChecksStep {
       // Counts only grow: a head that reported anything, or more than a
       // page, never reads as `none` again.
       if (last.outcome !== 'none') return null;
+      // Due when the period the last record carries has run out; the same
+      // answer again doubles it, up to the ceiling.
       const at = Date.parse(last.at);
-      if (Number.isFinite(at) && this.now() - at < this.rereadMs) return null;
+      if (Number.isFinite(at) && this.now() - at < last.rereadMs) return null;
+      return { sha, roundId: round.id, periodMs: Math.min(this.maxRereadMs, Math.max(this.rereadMs, 2 * last.rereadMs)) };
     }
-    return { sha, roundId: round.id };
+    return { sha, roundId: round.id, periodMs: this.rereadMs };
+  }
+
+  /** Whether the head declares GC's full verify command; null while that
+   * cannot be told (asked again on the re-read schedule, warned once). */
+  private declared(jobId: string, sha: string): boolean | null {
+    const pending = this.manifestUnknown.get(jobId);
+    const sameHead = pending !== undefined && pending.sha === sha;
+    if (sameHead && this.now() < pending.retryAt) return null;
+    const answer = this.fullVerifyDeclared({ jobId, sha });
+    if (typeof answer === 'boolean') {
+      this.manifestUnknown.delete(jobId);
+      return answer;
+    }
+    const periodMs = sameHead ? Math.min(this.maxRereadMs, 2 * pending.periodMs) : this.rereadMs;
+    if (!sameHead) {
+      this.log('warn', 'head checks: cannot tell whether the pull request head declares a full test run; no ready row on "no checks" until it can, asked again on the re-read schedule', {
+        job: jobId, sha, why: answer.unknown.slice(0, 300),
+      });
+    }
+    this.manifestUnknown.set(jobId, { sha, retryAt: this.now() + periodMs, periodMs });
+    return null;
   }
 
   async consider(tick: HeadChecksTick, input: HeadChecksConsideration): Promise<void> {
@@ -340,7 +411,7 @@ export class HeadChecksWatch implements HeadChecksStep {
     if (due === null) return;
     if (tick.reads >= this.readsPerTick) return; // read on a later tick
     const { lane } = input;
-    const fullVerify = this.fullVerifyDeclared({ jobId: lane.jobId, sha: due.sha });
+    const fullVerify = this.declared(lane.jobId, due.sha);
     if (fullVerify === null) return;
     tick.reads += 1;
     let checks: GhHeadChecks;
@@ -372,7 +443,7 @@ export class HeadChecksWatch implements HeadChecksStep {
         check_runs: checks.checkRunTotal,
         statuses: checks.statusTotal,
         full_verify: fullVerify ? 'declared' : 'none',
-        reread_ms: this.rereadMs,
+        reread_ms: due.periodMs,
       },
     });
   }

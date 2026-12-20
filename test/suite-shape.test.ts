@@ -275,7 +275,7 @@ const PINS: Record<string, number> = {
   'report-artifact-handback.test.ts': 9,
   'report-handback-mailbox.test.ts': 31,
   'report-commissioner-hold.test.ts': 13,
-  'head-checks.test.ts': 8,
+  'head-checks.test.ts': 11,
   'health.test.ts': 19,
   'incident.test.ts': 12,
   'identity.test.ts': 3,

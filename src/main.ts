@@ -2845,7 +2845,7 @@ async function main(): Promise<number> {
         headChecks: new HeadChecksWatch({
           ledger,
           host: githubApi,
-          fullVerifyDeclared: gitFullVerifyDeclared(ledger, (level, msg, fields) => logger.log(level, msg, fields)),
+          fullVerifyDeclared: gitFullVerifyDeclared(ledger),
           rereadMs: headChecksRereadMs(config.silas.pollIntervalMs),
           log: (level, msg, fields) => logger.log(level, msg, fields),
         }),

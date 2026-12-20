@@ -138,6 +138,37 @@ export function prReadyNote(pr: Pick<OwnerPrView, 'noChecks'>): string | null {
     : 'No checks run on this pull request, and this repository sets no test command for GC, so nothing was run. Perkins found no blockers.';
 }
 
+/** A ready row that rests on "no checks run" stands only until its proof's
+ * `validUntil` (two of the server's re-read periods). Past it the row is
+ * not shown, even when no newer snapshot arrives (the server's poll
+ * stopped reading: GitHub down, budget spent). A row whose checks passed
+ * never lapses here. */
+export function prRowLapsed(pr: Pick<OwnerPrView, 'noChecks'>, now: number): boolean {
+  const basis = pr.noChecks ?? null;
+  if (basis === null) return false;
+  return !(now <= Date.parse(basis.validUntil));
+}
+
+/** `rows` without the ready rows that lapsed by `now` ({@link prRowLapsed}). */
+export function liveOwnerRows<Row extends OwnerRow>(rows: readonly Row[], now: number): readonly Row[] {
+  const live = rows.filter((row: OwnerRow) => !(row.kind === 'pr' && prRowLapsed(row.pr, now)));
+  return live.length === rows.length ? rows : live;
+}
+
+/** When `rows` next change by the clock alone (the first millisecond a
+ * shown no-checks row has lapsed), or null when none can. */
+export function ownerRowsLapseAt(rows: readonly OwnerRow[]): number | null {
+  let at: number | null = null;
+  for (const row of rows) {
+    if (row.kind !== 'pr') continue;
+    const basis = row.pr.noChecks ?? null;
+    if (basis === null) continue;
+    const lapse = Date.parse(basis.validUntil) + 1;
+    if (Number.isFinite(lapse) && (at === null || lapse < at)) at = lapse;
+  }
+  return at;
+}
+
 /** The evidence line's words for the checks at the head. */
 export function prReadyChecksEvidence(pr: Pick<OwnerPrView, 'noChecks'>): string {
   const basis = pr.noChecks ?? null;
@@ -310,7 +341,7 @@ export function ownerPlanRows(plans: readonly PlanBoardView[] | null | undefined
 /** Pending owner obligations, newest first (id tiebreak). The snapshot's
  * notification list already carries EVERY unacked needs-owner row — the
  * 30-row feed window never truncates the owner queue. */
-export function ownerRows(snapshot: BoardSnapshot): readonly OwnerRow[] {
+export function ownerRows(snapshot: BoardSnapshot, now = Date.now()): readonly OwnerRow[] {
   const rows: OwnerRow[] = [];
   for (const notification of snapshot.notifications) {
     if (notification.routing !== 'needs-owner') continue;
@@ -348,6 +379,7 @@ export function ownerRows(snapshot: BoardSnapshot): readonly OwnerRow[] {
     });
   }
   for (const pr of snapshot.ownerPrs ?? []) {
+    if (prRowLapsed(pr, now)) continue;
     rows.push({ kind: 'pr', actionId: pr.id, ts: pr.checkedAt, pr });
   }
   rows.push(...ownerPlanRows(snapshot.plans));

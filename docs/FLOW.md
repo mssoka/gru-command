@@ -1329,8 +1329,12 @@ the judgment; the dispatch surface is the mechanical hand.
   reads the head's check runs and combined commit status with GitHub's
   totals and records a `github.head-checks` event (`none`, `some` or
   `unreadable`, bound to the head and the round) — after the approval,
-  whatever holds stand on the job, at most 4 reads a tick, again every 5
-  minutes while the head waits; a failed read records nothing. FOR YOU's
+  whatever holds stand on the job, at most 4 reads a tick, again while the
+  head waits at 5, 10, 20, 40 and then every 60 minutes as the answer stays
+  `none` (each record carries its period in `reread_ms`); a failed read
+  records nothing and is retried next tick, and a manifest that cannot be
+  read is asked again on the same schedule, warned about once per head.
+  FOR YOU's
   ready row reads it ([BOARD.md](./BOARD.md)); automatic merging keeps its
   own rule and never merges a head with no passed check.
   **Automatic merging (#702, wording #711).** After a lane's signals, the same pass

@@ -70,7 +70,7 @@ import {
 } from '../review-inputs/ci-evidence.js';
 import type { LedgerApi } from '../ledger/api.js';
 import type { TestChecklistView } from '../game/checklist-types.js';
-import { readNoChecksProof, type NoChecksProof, type NoChecksProofLedger } from '../dispatch/head-checks.js';
+import { readNoChecksProof, roundOwesFinalPass, type NoChecksProof, type NoChecksProofLedger } from '../dispatch/head-checks.js';
 
 /** How old a GitLab observation may be and still certify readiness: a record
  * older than this can no longer speak for a merge, close or re-run that
@@ -468,15 +468,9 @@ export function ownerReadyStanding(ledger: OwnerReadyLedger, job: OwnerReadyJob,
   // survives a crash between the two rounds).
   const newest = job.rounds.at(-1);
   if (newest !== undefined) {
-    // The pre-commit marker is the durable obligation (written before
-    // the verdict commit), so an approved delta round can never be
-    // owner-ready without it; the review-event field is a second,
-    // post-commit disclosure.
-    if (ledger.latestRoundEvent(newest.id, 'round.final-pass-required') !== null) return notReady('the approved round still owes its final whole-change pass');
-    const review = ledger.latestRoundEvent(newest.id, 'round.perkins-review');
-    const payload = review === null || typeof review.payload !== 'object' || review.payload === null
-      ? null : review.payload as { readonly finalPassRequired?: unknown };
-    if (payload?.finalPassRequired === true) return notReady('the approved round still owes its final whole-change pass');
+    // The pre-commit marker or the review event's own flag: the ONE
+    // reading the head-check read uses too (roundOwesFinalPass).
+    if (roundOwesFinalPass(ledger, newest.id)) return notReady('the approved round still owes its final whole-change pass');
   }
   // READY is bound to the REVIEWED requirements too (owner rules
   // 2026-10-08): an approved material correction pending delivery, or

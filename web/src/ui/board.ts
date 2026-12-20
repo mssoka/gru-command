@@ -104,6 +104,7 @@ import {
   ownerHiddenLabel,
   ownerNoticeGuidance,
   ownerRows,
+  ownerRowsLapseAt,
   ownerWindow,
   prReadyChecksEvidence,
   prReadyNote,
@@ -390,6 +391,9 @@ export class BoardView {
    * per render and refreshed by one shared ticker. */
   private readonly ageNodes = new Set<HTMLElement>();
   private ageTimer: ReturnType<typeof setInterval> | null = null;
+  /** When FOR YOU's rows next change by the clock alone (a no-checks ready
+   * row lapsing); the age ticker re-renders the last snapshot then. */
+  private ownerLapseAt: number | null = null;
   /** E7: notification receipts + acks ride the board client (optional —
    * the mock feed carries ack-ready rows without a client; rebound on
    * re-pair). */
@@ -1247,6 +1251,7 @@ export class BoardView {
   private renderOwnerActions(snapshot: BoardSnapshot): void {
     const mount = this.ownerMount;
     const rows = ownerRows(snapshot);
+    this.ownerLapseAt = ownerRowsLapseAt(rows);
     // Focus preservation: a snapshot push re-renders the band; a focused
     // control keeps its place (stable action ids make it the same
     // control, not a lookalike).
@@ -3138,6 +3143,11 @@ export class BoardView {
   private ensureAgeTicker(): void {
     if (this.ageTimer !== null) return;
     this.ageTimer = setInterval(() => {
+      // A no-checks ready row lapsed with no newer snapshot: the board
+      // says so on its own clock (owner-band.ts prRowLapsed).
+      if (this.ownerLapseAt !== null && Date.now() >= this.ownerLapseAt && this.snapshot !== null) {
+        this.renderSnapshot(this.snapshot);
+      }
       for (const node of this.ageNodes) {
         if (!node.isConnected) {
           this.ageNodes.delete(node);

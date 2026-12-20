@@ -6786,6 +6786,31 @@ describe('#712: Undo on a merge GC made, and why a ready pull request waits', ()
     expect(document.getElementById('board-owner')!.querySelector('.board-owner__auto-merge-note')).toBeNull();
   });
 
+  it('a no-checks ready row leaves an open board when its proof lapses, on the board\'s own clock, with no new snapshot', () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-01-01T00:05:00.000Z'));
+    try {
+      const view = new BoardView(() => {});
+      const held = snapshot({ ownerPrs: [{
+        id: 'owner-pr:job-ready', jobId: 'job-ready', jobTitle: 'Heist job-ready', repo: 'demo', prUrl: 'https://github.com/example/demo/pull/7',
+        sha: 'aaaa1111bbbb2222cccc3333dddd4444eeee5555', checkedAt: '2026-01-01T00:05:00.000Z',
+        noChecks: { testRun: 'passed', validUntil: '2026-01-01T00:05:10.000Z' },
+      }] });
+      view.render(held);
+      const band = (): HTMLElement => document.getElementById('board-owner')!;
+      expect(band().querySelectorAll('.board-owner__row--pr')).toHaveLength(1);
+      vi.advanceTimersByTime(10_000); // at validUntil: still shown
+      expect(band().querySelectorAll('.board-owner__row--pr')).toHaveLength(1);
+      vi.advanceTimersByTime(1_000);
+      expect(band().querySelectorAll('.board-owner__row--pr')).toHaveLength(0);
+      expect(band().querySelector('.board-band__count')?.textContent).toBe('0 pending');
+      expect(band().querySelector('.board-owner__clear')?.textContent).toContain('nothing needs you');
+      expect(view.current).toBe(held);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('a ready row with no checks says so and what was run instead, never "Checks are green" or "CI green"', () => {
     const view = new BoardView(() => {});
     const ready = {
@@ -6794,11 +6819,11 @@ describe('#712: Undo on a merge GC made, and why a ready pull request waits', ()
     };
     const ticks = (): string[] => [...document.getElementById('board-owner')!.querySelectorAll('.board-owner__tick')].map((tick) => tick.textContent ?? '');
     const text = (selector: string): string | null => document.getElementById('board-owner')!.querySelector(selector)?.textContent ?? null;
-    view.render(snapshot({ ownerPrs: [{ ...ready, noChecks: { testRun: 'passed', validUntil: '2026-01-01T00:15:00.000Z' } }] }));
+    view.render(snapshot({ ownerPrs: [{ ...ready, noChecks: { testRun: 'passed', validUntil: '2099-01-01T00:00:00.000Z' } }] }));
     expect(ticks()).toEqual(['Reviewed and approved', 'No checks run on this pull request', 'GC\u2019s full test run passed', 'Can be merged']);
     expect(text('.board-owner__basis')).toBe('No checks run on this pull request. GC\u2019s full test run passed and Perkins found no blockers.');
     expect(text('.board-owner__meta')).toContain('no checks at that head · GC test run passed');
-    view.render(snapshot({ ownerPrs: [{ ...ready, noChecks: { testRun: 'not-run', validUntil: '2026-01-01T00:15:00.000Z' } }] }));
+    view.render(snapshot({ ownerPrs: [{ ...ready, noChecks: { testRun: 'not-run', validUntil: '2099-01-01T00:00:00.000Z' } }] }));
     expect(ticks()).toEqual(['Reviewed and approved', 'No checks run on this pull request', 'No tests were run', 'Can be merged']);
     expect(text('.board-owner__basis')).toBe('No checks run on this pull request, and this repository sets no test command for GC, so nothing was run. Perkins found no blockers.');
     expect(text('.board-owner__row--pr')).not.toMatch(/Checks are green|CI green/u);

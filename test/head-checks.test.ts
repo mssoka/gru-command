@@ -17,7 +17,7 @@ import {
   type GitHubPollNotifications,
   type RepoRef,
 } from '../src/dispatch/github-poll.js';
-import { HEAD_CHECKS_EVENT, HeadChecksWatch, readNoChecksProof } from '../src/dispatch/head-checks.js';
+import { HEAD_CHECKS_EVENT, HeadChecksWatch, readNoChecksProof, type FullVerifyDeclared } from '../src/dispatch/head-checks.js';
 import type { AutoMergeStep } from '../src/dispatch/auto-merge.js';
 
 /**
@@ -86,7 +86,13 @@ interface Harness {
   readonly github: FakeGitHub;
   readonly clock: { now: number };
   readonly bus: EventBus;
-  poll(input?: { readonly readsPerTick?: number; readonly declared?: boolean | null; readonly autoMerge?: AutoMergeStep }): GitHubSignalPoll;
+  poll(input?: {
+    readonly readsPerTick?: number;
+    readonly declared?: boolean | null;
+    readonly fullVerifyDeclared?: FullVerifyDeclared;
+    readonly autoMerge?: AutoMergeStep;
+    readonly log?: (level: string, msg: string, fields?: Record<string, unknown>) => void;
+  }): GitHubSignalPoll;
   cleanup(): void;
 }
 
@@ -108,9 +114,11 @@ function harness(): Harness {
         headChecks: new HeadChecksWatch({
           ledger,
           host: github,
-          fullVerifyDeclared: () => input.declared === undefined ? true : input.declared,
+          fullVerifyDeclared: input.fullVerifyDeclared
+            ?? (() => input.declared === undefined ? true : input.declared === null ? { unknown: 'git: bad object' } : input.declared),
           rereadMs: REREAD,
           ...(input.readsPerTick === undefined ? {} : { readsPerTick: input.readsPerTick }),
+          ...(input.log === undefined ? {} : { log: input.log }),
           now: () => clock.now,
         }),
         ...(input.autoMerge === undefined ? {} : { autoMerge: input.autoMerge }),
@@ -141,13 +149,17 @@ function seedJob(h: Harness, jobId: string, number: number, head = HEAD): void {
   if (at === -1) h.github.pulls.push(pull); else h.github.pulls[at] = pull;
 }
 
-/** Perkins approves `head` (a whole-change READY). */
-function approve(h: Harness, jobId: string, head = HEAD): string {
+/** Perkins approves `head` (a whole-change READY, or a delta READY that
+ * still owes its final whole-change pass). */
+function approve(h: Harness, jobId: string, head = HEAD, finalPassRequired = false): string {
   const round = h.ledger.addRound({ jobId, targetRef: head });
   h.ledger.setRoundStatus(round.id, 'live');
   h.ledger.appendCustomEvent({
     kind: 'round.perkins-review', roundId: round.id, jobId,
-    payload: { canonicalVerdict: 'READY TO MERGE', blockers: 0, complete: true, headMoved: false, reviewScope: 'whole', targetSha: head },
+    payload: {
+      canonicalVerdict: 'READY TO MERGE', blockers: 0, complete: true, headMoved: false,
+      reviewScope: finalPassRequired ? 'delta' : 'whole', targetSha: head, ...(finalPassRequired ? { finalPassRequired: true } : {}),
+    },
   });
   h.ledger.setRoundVerdict(round.id, 'approved');
   return round.id;
@@ -397,6 +409,122 @@ describe('a pull request with no checks reaches FOR YOU on an observed fact', ()
       await h.poll().pollOnce(); // due at once: the record names the older round
       expect(headReads(h, 'job-r')).toBe(2);
       expect(ownerReadyRow(h.ledger, job(h, 'job-r'), Date.now())).not.toBeNull();
+    } finally {
+      h.cleanup();
+    }
+  });
+
+  it('re-reads back off while the answer stays "none": 5, 10, 20, 40, then 60 minutes; the row holds across each gap and lapses at two of the last period', async () => {
+    const h = harness();
+    try {
+      seedJob(h, 'job-b', 12);
+      approve(h, 'job-b');
+      verified(h, 'job-b', true);
+      const minutes = 60_000;
+      const periods: number[] = [];
+      let last: { readonly at: number; readonly period: number } | null = null;
+      for (let read = 0; read < 6; read += 1) {
+        if (last !== null) {
+          // Not due one millisecond early, and the row the last read gave still stands then.
+          h.clock.now = last.at + last.period - 1;
+          await h.poll().pollOnce();
+          expect(headReads(h, 'job-b'), `read ${String(read)} early`).toBe(read);
+          h.clock.now = last.at + last.period;
+          expect(ownerReadyRow(h.ledger, job(h, 'job-b'), h.clock.now)?.noChecks?.testRun).toBe('passed');
+        }
+        await h.poll().pollOnce();
+        expect(headReads(h, 'job-b')).toBe(read + 1);
+        const event = h.ledger.latestJobEvent('job-b', HEAD_CHECKS_EVENT)!;
+        const period = (event.payload as { reread_ms: number }).reread_ms;
+        periods.push(period / minutes);
+        last = { at: Date.parse(event.ts), period };
+      }
+      expect(periods).toEqual([5, 10, 20, 40, 60, 60]);
+      expect(h.github.headReads).toHaveLength(6);
+      // No read lands after the sixth (GitHub down, budget spent): the row
+      // stands two of its 60-minute periods, and not one millisecond more.
+      expect(ownerReadyRow(h.ledger, job(h, 'job-b'), last!.at + 2 * last!.period)).not.toBeNull();
+      expect(ownerReadyRow(h.ledger, job(h, 'job-b'), last!.at + 2 * last!.period + 1)).toBeNull();
+      expect(readNoChecksProof(h.ledger, 'job-b', HEAD, last!.at + 2 * last!.period + 1)).toEqual({
+        kind: 'none', why: 'GC\'s last read of GitHub\'s checks at this head is more than 120 minutes old',
+      });
+      // A changed answer is recorded at once, and is not read again.
+      h.clock.now = last!.at + last!.period;
+      h.github.heads.set(HEAD, { checkRuns: [], checkRunTotal: 0, statuses: [{ context: 'ci/external', state: 'pending' }], statusTotal: 1 });
+      await h.poll().pollOnce();
+      expect(h.ledger.latestJobEvent('job-b', HEAD_CHECKS_EVENT)?.payload).toMatchObject({ outcome: 'some', reread_ms: 60 * minutes });
+      expect(ownerReadyRow(h.ledger, job(h, 'job-b'), h.clock.now)).toBeNull();
+      // A new round at the head starts the schedule again.
+      h.github.heads.delete(HEAD);
+      approve(h, 'job-b');
+      await h.poll().pollOnce();
+      expect(h.ledger.latestJobEvent('job-b', HEAD_CHECKS_EVENT)?.payload).toMatchObject({ outcome: 'none', reread_ms: 5 * minutes });
+    } finally {
+      h.cleanup();
+    }
+  });
+
+  it('a READY round that still owes its final whole-change pass is not read: the read and the gate share one reading of it', async () => {
+    const h = harness();
+    try {
+      seedJob(h, 'job-delta', 13);
+      // The review event says the final pass is owed; no marker event was written.
+      const roundId = approve(h, 'job-delta', HEAD, true);
+      verified(h, 'job-delta', true);
+      expect(h.ledger.latestRoundEvent(roundId, 'round.final-pass-required')).toBeNull();
+      await h.poll().pollOnce();
+      expect(h.github.headReads).toEqual([]);
+      expect(headReads(h, 'job-delta')).toBe(0);
+      expect(ownerReadyFact(h.ledger, 'job-delta', Date.now())).toBe(
+        'FOR YOU shows no ready-to-merge row for it now: the approved round still owes its final whole-change pass');
+    } finally {
+      h.cleanup();
+    }
+  });
+
+  it('a manifest that cannot be read is asked again on the re-read schedule, not every tick, and warned about once per head', async () => {
+    const h = harness();
+    try {
+      seedJob(h, 'job-m', 14);
+      approve(h, 'job-m');
+      verified(h, 'job-m', true);
+      const asked: string[] = [];
+      let readable = false;
+      const warnings: string[] = [];
+      const poll = h.poll({
+        fullVerifyDeclared: ({ sha }) => {
+          asked.push(sha);
+          return readable ? true : { unknown: 'cannot list the manifest at the head: fatal: not a tree object' };
+        },
+        log: (level, msg) => { if (level === 'warn') warnings.push(msg); },
+      });
+      const start = h.clock.now;
+      await poll.pollOnce();
+      expect([asked.length, warnings.length, h.github.headReads.length]).toEqual([1, 1, 0]);
+      for (const at of [60_000, 2 * 60_000, REREAD - 1]) {
+        h.clock.now = start + at;
+        await poll.pollOnce();
+      }
+      expect([asked.length, warnings.length]).toEqual([1, 1]); // not asked every tick
+      h.clock.now = start + REREAD;
+      await poll.pollOnce();
+      expect([asked.length, warnings.length]).toEqual([2, 1]); // asked again; no second warning for this head
+      h.clock.now = start + REREAD + 2 * REREAD - 1;
+      await poll.pollOnce();
+      expect(asked).toHaveLength(2); // the period doubles, as the read's does
+      readable = true;
+      h.clock.now = start + REREAD + 2 * REREAD;
+      await poll.pollOnce();
+      expect(asked).toHaveLength(3);
+      expect(h.ledger.latestJobEvent('job-m', HEAD_CHECKS_EVENT)?.payload).toMatchObject({ outcome: 'none', full_verify: 'declared' });
+      // A new head that cannot be read is warned about once more.
+      readable = false;
+      const at = h.github.pulls.findIndex((candidate) => candidate.number === 14);
+      h.github.pulls[at] = { ...h.github.pulls[at]!, headSha: NEXT };
+      approve(h, 'job-m', NEXT);
+      await poll.pollOnce();
+      expect([asked.at(-1), warnings.length]).toEqual([NEXT, 2]);
+      expect(warnings[0]).toContain('cannot tell whether the pull request head declares a full test run');
     } finally {
       h.cleanup();
     }
