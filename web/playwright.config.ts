@@ -128,7 +128,7 @@ export default defineConfig({
       // break-room board mode, GIPHY routed in the browser (no live call);
       // and BUILD's one scrollbar with a busy crew rail (2026-12-20).
       name: 'break-room',
-      testMatch: ['break-room.spec.ts', 'rail-scroll.spec.ts'],
+      testMatch: ['break-room.spec.ts', 'rail-scroll.spec.ts', 'for-you-focus-scroll.spec.ts'],
       use: { baseURL: `http://localhost:${PREVIEW_PORT}` },
     },
     {
