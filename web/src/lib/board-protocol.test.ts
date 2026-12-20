@@ -1317,6 +1317,17 @@ describe('#712: merging code Perkins passed', () => {
       expect(isValidSnapshot({ ...snapshot(), ownerPrs: [{ ...ready, autoMergeNote }] } as unknown), JSON.stringify(autoMergeNote)).toBe(false);
     }
   });
+
+  it('a ready row may rest on "no checks run" with one of its two cases; an older server\'s row without it still reads', () => {
+    expect(isValidSnapshot({ ...snapshot(), ownerPrs: [ready] } as unknown)).toBe(true);
+    expect(isValidSnapshot({ ...snapshot(), ownerPrs: [{ ...ready, noChecks: null }] } as unknown)).toBe(true);
+    for (const testRun of ['passed', 'not-run']) {
+      expect(isValidSnapshot({ ...snapshot(), ownerPrs: [{ ...ready, noChecks: { testRun, validUntil: '2026-01-01T00:10:00.000Z' } }] } as unknown), testRun).toBe(true);
+    }
+    for (const noChecks of [{ testRun: 'skipped', validUntil: '2026-01-01T00:10:00.000Z' }, { testRun: 'passed' }, { testRun: 'passed', validUntil: 'soon' }, 'passed', 1]) {
+      expect(isValidSnapshot({ ...snapshot(), ownerPrs: [{ ...ready, noChecks }] } as unknown), JSON.stringify(noChecks)).toBe(false);
+    }
+  });
 });
 
 describe('game-dev fields on snapshots', () => {

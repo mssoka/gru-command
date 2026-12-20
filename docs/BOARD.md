@@ -199,7 +199,37 @@ and — as the last-attached handler — terminates unclaimed upgrade paths
   and the MR read, fail closed until the host answers for the new head),
   CI observed **green at that exact sha**, and the job's NEWEST review
   round `verdict-posted` / `approved` with its frozen `targetRef` equal
-  to that sha. The GitLab signal poll re-records an unchanged observation
+  to that sha. **A pull request that runs no checks** (a repository whose
+  pull requests run no GitHub checks at all) gets its row on an observed
+  fact instead of green CI: no check run was ever observed at that head,
+  and a `github.head-checks` read the GitHub poll takes **after** the
+  newest round's approval found zero check runs and zero commit statuses,
+  each against GitHub's own total. The poll takes that read only for a
+  head that is approved and shows no check run (a hold on the job does not
+  stop it), at most 4 reads a tick across all lanes, and again while the
+  head waits, backing off as the answer stays the same: 5 minutes after the
+  first read, then 10, 20, 40 and every 60 minutes (never sooner than one
+  poll interval). A read that fails records nothing and is taken again on
+  the next tick. Each read records the period until its next one, and the
+  row stands only while the newest read is at most two of those periods
+  old (10 minutes after the first read, 2 hours once reads are hourly), so
+  a poll that stopped withdraws the row; an open BUILD or PLAN tab drops it
+  on its own clock at that moment, with no new snapshot. A check run that
+  registers late is seen on the poll's next tick and decides at once; a
+  commit status that appears later is seen on the next head-check read.
+  Rows stay continuous while the reads that fall due within one period fit
+  in it: at a 60-second tick, 20 lanes per 5 minutes (lanes approved at
+  about the same time) and 240 per hour (lanes that have waited longer).
+  Where the head declares GC's full verify command
+  (`[verify] full` in its committed `.gru-command/worktree.toml`, or a job
+  scope named `full`), GC's newest full run at that exact head must have
+  passed; where it declares none, the row is still offered. The row says
+  which: "No checks run on this pull request. GC's full test run passed
+  and Perkins found no blockers." or "... this repository sets no test
+  command for GC, so nothing was run." A head with commit statuses but no
+  check runs, more checks than one read holds, or pending or failed checks
+  gets no row, as before; GitLab is unchanged (a merge request with no
+  pipeline gets no row: GC cannot prove "none" there). The GitLab signal poll re-records an unchanged observation
   once it is 24 hours old, so a merge request's evidence must be younger
   than 24 hours to count (the row shows the observation age); older
   evidence, a newer failed read, or a link on a host this service does not

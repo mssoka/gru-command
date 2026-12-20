@@ -224,6 +224,11 @@ export interface GruAwarenessOptions {
   readonly mailbox?: GruMailbox;
   readonly mailboxReconcileIntervalMs?: number;
   readonly ledger: GruAwarenessLedger;
+  /** What FOR YOU shows for a job's pull request now (ownerReadyFact,
+   * src/board/owner-actions.ts), added to a READY verdict's line so Gru
+   * reports the board instead of guessing. Absent: the line says nothing
+   * about the board. */
+  readonly readyRowFact?: (jobId: string) => string | null;
   /** Notification events drive the wake decision. */
   readonly bus?: Pick<EventBus, 'subscribe'>;
   /** Default 'action-required' (owner ruling 2026-09-23: machine
@@ -638,6 +643,7 @@ export class GruAwareness {
   readonly file: string;
   private readonly ledger: GruAwarenessLedger;
   private readonly mailbox: GruMailbox | null;
+  private readonly readyRowFact: ((jobId: string) => string | null) | null;
   private mailboxTimer: ReturnType<typeof setInterval> | null = null;
   private mailboxEventTimer: ReturnType<typeof setTimeout> | null = null;
   private readonly mailboxIntervalMs: number;
@@ -722,6 +728,7 @@ export class GruAwareness {
     this.ledger = opts.ledger;
     this.jobPlans = opts.jobPlans ?? null;
     this.mailbox = opts.mailbox ?? null;
+    this.readyRowFact = opts.readyRowFact ?? null;
     this.mailboxIntervalMs = opts.mailboxReconcileIntervalMs ?? 300_000;
     // Node clamps larger intervals to 1 ms, turning recovery into a storm.
     if (!Number.isSafeInteger(this.mailboxIntervalMs) || this.mailboxIntervalMs < 1 || this.mailboxIntervalMs > 2_147_483_647) throw new Error('mailbox reconcile interval must be an integer from 1 to 2147483647 ms (Node timer ceiling)');
@@ -1141,6 +1148,23 @@ export class GruAwareness {
     }
   }
 
+  /** A READY verdict's line with what FOR YOU shows for the job now (the
+   * gate's own answer, read as the block is composed): a READY verdict is
+   * not by itself a row on the board. A fact that cannot be read leaves the
+   * line as it was and is logged. */
+  private withReadyRowFact(event: EventRecord, line: string | null): string | null {
+    if (line === null || line === '' || this.readyRowFact === null || event.kind !== 'round.perkins-review') return line;
+    if (payloadOf(event).canonicalVerdict !== 'READY TO MERGE' || event.jobId === null || event.jobId === undefined) return line;
+    let fact: string | null;
+    try {
+      fact = this.readyRowFact(event.jobId);
+    } catch (error) {
+      this.log('error', 'awareness: the FOR YOU ready-row fact could not be read', { job: event.jobId, error: String(error) });
+      return line;
+    }
+    return fact === null ? line : `${line} — ${promptSafe(fact)}`;
+  }
+
   /** Stop the deferred-wake timer (service shutdown / test teardown). */
   dispose(): void {
     this.disposed = true;
@@ -1259,7 +1283,7 @@ export class GruAwareness {
       if (event.kind.startsWith('notification.')) continue;
       const rule = DIGEST_RULES[event.kind];
       if (rule === undefined) continue;
-      const line = rule(event);
+      const line = this.withReadyRowFact(event, rule(event));
       if (line === null || line === '') continue;
       if (digestLinesNewestFirst.length === this.limits.maxEvents) {
         overflow = true;

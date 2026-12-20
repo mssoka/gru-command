@@ -11,6 +11,7 @@ import {
   githubEvidence,
   isSafeHttpsUrl,
   ownerReadyPr,
+  ownerReadyStandingOf,
   readBranchEvidence,
   readOwnerEvidence,
   type OwnerEvidence,
@@ -97,6 +98,38 @@ describe('owner-action projection — fail-closed readiness gate', () => {
       checkedAt: CHECKED_AT,
       provider: 'github',
     });
+  });
+
+  it('a head with NO check run rests on the no-checks proof: a row with its basis when proven at this head, else no row; checks that exist still decide', () => {
+    const proof = (overrides: Partial<{ sha: string; testRun: 'passed' | 'not-run' }> = {}) => ({
+      kind: 'proof' as const, sha: SHA, at: '2026-09-28T10:05:00.000Z', validUntil: '2026-09-28T10:15:00.000Z', testRun: 'passed' as const, ...overrides,
+    });
+    const noRuns = evidence({ ci: null });
+    expect(ownerReadyPr(job(), noRuns, proof())).toEqual({
+      id: 'owner-pr:job-ready', jobId: 'job-ready', jobTitle: 'Ready heist', repo: 'demo', prUrl: PR_URL, sha: SHA,
+      // The newer of the two observations the row rests on.
+      checkedAt: '2026-09-28T10:05:00.000Z', provider: 'github',
+      noChecks: { testRun: 'passed', validUntil: '2026-09-28T10:15:00.000Z' },
+    });
+    expect(ownerReadyPr(job(), noRuns, proof({ testRun: 'not-run' }))?.noChecks?.testRun).toBe('not-run');
+    // Unread, unproven, for another head, or no proof given: no row (today's behavior).
+    expect(ownerReadyPr(job(), noRuns)).toBeNull();
+    expect(ownerReadyPr(job(), noRuns, { kind: 'none', why: 'not read since the approval' })).toBeNull();
+    expect(ownerReadyPr(job(), noRuns, proof({ sha: OTHER_SHA }))).toBeNull();
+    expect(ownerReadyPr(job(), noRuns, (sha) => proof({ sha }))).not.toBeNull();
+    // A check run at the head decides, proof or not: pending or failed is no row; green is today's row.
+    for (const status of ['pending', 'failed'] as const) {
+      expect(ownerReadyPr(job(), evidence({ ci: { ...greenCi(SHA), status } }), proof()), status).toBeNull();
+    }
+    expect(ownerReadyPr(job(), evidence({ ci: greenCi(OTHER_SHA) }), proof())).toBeNull();
+    expect(ownerReadyPr(job(), evidence(), proof())?.noChecks).toBeUndefined();
+    // The rest of the conjunction still holds: not clean, or no approval at this head, is no row.
+    expect(ownerReadyPr(job(), evidence({ ci: null, mergeableState: 'blocked' }), proof())).toBeNull();
+    expect(ownerReadyPr(job({ rounds: [{ status: 'verdict-posted', verdict: 'approved', targetRef: OTHER_SHA }] }), noRuns, proof())).toBeNull();
+    // GitLab is left as it was: a merge request with no pipeline gets no row.
+    const mr: OwnerEvidence = { ...noRuns, provider: 'gitlab', changeUrl: MR_URL, sourceKind: 'gitlab.mr-observed' };
+    expect(ownerReadyPr(job({ prUrl: MR_URL }), mr, proof())).toBeNull();
+    expect(ownerReadyStandingOf(job({ prUrl: MR_URL }), mr, proof()).why).toBe('no pipeline result is recorded at this head');
   });
 
   // Register each case explicitly: the full-suite shape guard must pin every

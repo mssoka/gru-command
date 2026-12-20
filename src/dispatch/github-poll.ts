@@ -10,6 +10,7 @@ import type {
 } from '../ledger/api.js';
 import { githubCommitStatusPath, isGitHubRemote } from './review-path.js';
 import type { AutoMergeStep } from './auto-merge.js';
+import type { HeadChecksStep } from './head-checks.js';
 import { isJobTerminal } from '../ledger/states.js';
 
 type Log = (level: LogLevel, msg: string, fields?: Record<string, unknown>) => void;
@@ -1228,6 +1229,11 @@ export interface GitHubPollOptions {
   /** Automatic merging of low-risk pull requests (#702), considered for
    * every observed lane after its signals; absent = never merges. */
   readonly autoMerge?: AutoMergeStep;
+  /** The "no checks run on this pull request" read (src/dispatch/head-checks.ts),
+   * considered for every observed lane after its branch state is recorded and
+   * before automatic merging, so a hold that stops GC's own merge never stops
+   * the read; absent = never read, and no head without checks reaches FOR YOU. */
+  readonly headChecks?: HeadChecksStep;
   readonly log?: Log;
 }
 
@@ -1358,6 +1364,7 @@ export class GitHubSignalPoll {
   private readonly maxCallsPerTick: number;
   private readonly maxPullsPerRepo: number;
   private readonly autoMerge: AutoMergeStep | null;
+  private readonly headChecks: HeadChecksStep | null;
   private readonly log: Log;
 
   constructor(opts: GitHubPollOptions) {
@@ -1368,6 +1375,7 @@ export class GitHubSignalPoll {
     this.maxCallsPerTick = opts.maxCallsPerTick ?? GITHUB_POLL_MAX_CALLS_PER_TICK;
     this.maxPullsPerRepo = opts.maxPullsPerRepo ?? GITHUB_POLL_MAX_PULLS_PER_REPO;
     this.autoMerge = opts.autoMerge ?? null;
+    this.headChecks = opts.headChecks ?? null;
     this.log = opts.log ?? (() => {});
   }
 
@@ -1394,6 +1402,7 @@ export class GitHubSignalPoll {
     let budgetExhausted = false;
     let rateLimited = false;
     const mergePass = this.autoMerge?.beginPass() ?? null;
+    const headTick = this.headChecks?.beginTick() ?? null;
     try {
       for (const group of groups.values()) {
         let pulls: readonly GhPull[];
@@ -1428,6 +1437,14 @@ export class GitHubSignalPoll {
                 kind: BRANCH_STATE_EVENT,
                 jobId: lane.jobId,
                 payload: branchStatePayload(lane, next),
+              });
+            }
+            if (this.headChecks !== null && headTick !== null) {
+              await this.headChecks.consider(headTick, {
+                lane,
+                pull: observation.pull,
+                state: next,
+                call: (label, work) => this.call(budget, label, work),
               });
             }
             if (this.autoMerge !== null && mergePass !== null) {

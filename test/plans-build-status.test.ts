@@ -12,6 +12,7 @@ import { AUTO_MERGE_LEFT_EVENT, AUTO_MERGE_MERGED_EVENT, AUTO_MERGE_REQUESTED_EV
 import { GITLAB_EVIDENCE_MAX_AGE_MS } from '../src/dispatch/gitlab-poll.js';
 import { GITLAB_MR_OBSERVED_EVENT } from '../src/review-inputs/ci-evidence.js';
 import type { GhMergePort, GhPull, RepoRef, TrackedLane } from '../src/dispatch/github-poll.js';
+import { HEAD_CHECKS_EVENT } from '../src/dispatch/head-checks.js';
 import { LANE_BASE_BRANCH_EVENT } from '../src/dispatch/worktree-port.js';
 import { GruAwareness } from '../src/chat/awareness.js';
 import { PipelineService } from '../src/dispatch/pipeline.js';
@@ -299,6 +300,46 @@ describe('how a plan\'s build stands, from the records a heist leaves as it goes
     expect(heist(merged, 'quick-add').words).toBe('Waiting on Barcode scanning');
     expect(merged.summary).toMatchObject({ merged: 1, ready: 0 });
     expect(merged.lines[0]).toBe('1 of 5 heists merged.');
+  });
+
+  it('a heist whose pull request runs no checks is ready to merge on the same gate as FOR YOU, and stops being so when a check appears', async () => {
+    const h = await fixture();
+    const planId = h.agreedPlan();
+    await h.approve(planId, ALL);
+    await h.settle(2);
+    const shared = h.jobOf('shared-list');
+    h.ledger.setJobStatus(shared, 'working');
+    const round = h.openPr(shared);
+    h.ledger.setRoundVerdict(round, 'approved');
+    const branchState = (ci: unknown): void => {
+      h.ledger.appendCustomEvent({
+        kind: 'github.branch-state', jobId: shared,
+        payload: {
+          repo: 'example/pantry', branch: `gru/${shared}`, sha: SHA, merged: false, pr_open: true, mergeable_state: 'clean',
+          pr_number: 7, pr_url: h.prUrl(shared), merge_commit_sha: null, ci,
+        },
+      });
+    };
+    branchState(null);
+    const board = new BoardEngine({ ledger: h.ledger, bus: h.bus });
+    // Approved, but no check result and no read of "none": not ready.
+    expect(heist(await h.read(planId), 'shared-list').state).toBe('with-perkins');
+    expect(board.snapshot().ownerPrs).toEqual([]);
+    // The poll's read after the approval: no check runs, no statuses, and
+    // the repository sets no test command.
+    h.ledger.appendCustomEvent({
+      kind: HEAD_CHECKS_EVENT, jobId: shared,
+      payload: {
+        repo: 'example/pantry', pr_number: 7, pr_url: h.prUrl(shared), sha: SHA, round_id: round, outcome: 'none',
+        check_runs: 0, statuses: 0, full_verify: 'none', reread_ms: 300_000,
+      },
+    });
+    expect(heist(await h.read(planId), 'shared-list')).toMatchObject({ state: 'ready-to-merge', words: 'Ready for you to merge', prUrl: h.prUrl(shared) });
+    expect(board.snapshot().ownerPrs?.map((row) => [row.jobId, row.noChecks?.testRun])).toEqual([[shared, 'not-run']]);
+    // A workflow registers late: its pending run decides, here and on FOR YOU.
+    branchState({ sha: SHA, status: 'pending', signature: '', failures: [], checks: [] });
+    expect(heist(await h.read(planId), 'shared-list').state).toBe('with-perkins');
+    expect(board.snapshot().ownerPrs).toEqual([]);
   });
 
   it('says a heist whose pull request changes only tests is being merged once GC merges it by itself, never that it waits for the owner, as FOR YOU does (#709)', async () => {
