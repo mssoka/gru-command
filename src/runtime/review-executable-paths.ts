@@ -2508,6 +2508,7 @@ export const PUBLIC_REVIEW_EXECUTABLE_PATHS: ReadonlySet<string> = new Set([
   "dist/dispatch/worktree-port.js",
   "dist/events/bus.js",
   "dist/explainers/explainer-doc.js",
+  "dist/explainers/server.js",
   "dist/game-dev.js",
   "dist/game/checklist-actions.js",
   "dist/game/checklist-render.js",

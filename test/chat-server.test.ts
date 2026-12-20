@@ -27,7 +27,8 @@ import {
 } from '../src/chat/server.js';
 import { SupervisedSlotStoppedError } from '../src/supervision/supervisor.js';
 import { AWARENESS_WAKE_INSTRUCTION, type AwarenessInjection, type GruAwarenessPort } from '../src/chat/awareness.js';
-import { ABOUT_BLOCK_HEADER, ABOUT_BLOCK_RULE, resolveChatAbout } from '../src/chat/about.js';
+import { ABOUT_BLOCK_HEADER, ABOUT_BLOCK_RULE, EXPLAINER_BLOCK_HEADER, EXPLAINER_BLOCK_RULE, resolveChatAbout } from '../src/chat/about.js';
+import { parseExplainerBody, type ExplainerDocument } from '../src/explainers/explainer-doc.js';
 import type { NotificationRecord } from '../src/ledger/api.js';
 import { GruSessionPointer, SESSION_STATE_NAME } from '../src/chat/session-state.js';
 import { CorruptSessionTreeError } from '../src/runtime/session-tree.js';
@@ -2477,6 +2478,119 @@ describe('resolveChatAbout — rows resolve from their id alone', () => {
     const long = resolveChatAbout({ kind: 'pr', id: pr.id }, { ...sources, ownerPrs: () => [{ ...pr, jobTitle: 't'.repeat(400) }] });
     expect(long.ok && long.about.title.length).toBe(300);
     expect(long.ok && long.about.title.endsWith('…')).toBe(true);
+  });
+});
+
+describe('chat server — Gru\'s How it works drawings', () => {
+  const drawing: ExplainerDocument = {
+    id: 'exp-0123456789ab',
+    createdAt: '2026-12-20T10:00:00.000Z',
+    ...parseExplainerBody({
+      title: 'How a heist gets merged',
+      asked: 'how does a change get merged?',
+      sources: ['docs/HEISTS.md', 'the board'],
+      flow: {
+        lanes: [{ id: 'you', name: 'You' }, { id: 'app', name: 'Gru Command', app: true }],
+        steps: [
+          { id: 'ask', lane: 'you', kind: 'start', title: 'You ask for a change', next: 'review' },
+          { id: 'review', lane: 'app', kind: 'decision', title: 'Perkins reviews it', branches: [{ label: 'Passes', to: 'merge' }, { label: 'Finds a bug', to: 'ask', side: true }] },
+          { id: 'merge', lane: 'you', kind: 'end', title: 'You merge it' },
+        ],
+      },
+    }),
+  };
+  const resolveAbout: ChatServerOptions['resolveAbout'] = (ref) => resolveChatAbout(ref, {
+    notification: () => null,
+    ownerPrs: () => [],
+    explainer: (id) => (id === drawing.id ? drawing : null),
+  });
+  const card = { id: drawing.id, title: drawing.title, steps: 3 } as const;
+
+  it('logs the card into the active chat like a notice raised outside a turn: no Gru started, replayed after a reconnect and a restart', async () => {
+    const first = await makeHarness();
+    const client = await authedClient(first.port);
+    expect(first.chat.surfaceExplainer(card)).toBe(true);
+    const live = await client.waitFor((frame) => frame.type === 'explainer', 'explainer card');
+    expect(live).toMatchObject({ type: 'explainer', id: drawing.id, title: 'How a heist gets merged', steps: 3, seq: first.frameLog.highWaterSeq });
+    // The web validator takes the logged card whole.
+    const logged = first.frameLog.history.at(-1)!;
+    expect(web.parseServerFrame(logged)).toEqual(logged);
+    expect(logged).toMatchObject({ at: expect.any(String) });
+    // A card is not a turn: Gru was not started for it.
+    expect(first.spawnCalls).toEqual([]);
+    expect(first.handle.calls).toEqual([]);
+    const fresh = await authedClient(first.port);
+    expect(await fresh.waitFor((frame) => frame.type === 'explainer', 'replayed card')).toMatchObject({ id: drawing.id, steps: 3 });
+    await fresh.close();
+    await client.close();
+    await first.close();
+    // Once disposed the chat takes no card (the route answers 503 by name).
+    expect(first.chat.surfaceExplainer(card)).toBe(false);
+    const second = await makeHarness({ reuseDir: first.dir });
+    try {
+      const after = await authedClient(second.port);
+      expect(await after.waitFor((frame) => frame.type === 'explainer', 'card after restart')).toMatchObject({ id: drawing.id, title: 'How a heist gets merged' });
+      await after.close();
+    } finally {
+      await second.close();
+    }
+  });
+
+  it('holds a card raised while New chat commits its floor, then logs it above that floor', async () => {
+    let release!: () => void;
+    const h = await makeHarness({
+      freshSpawnHold: new Promise<void>((resolve) => {
+        release = resolve;
+      }),
+    });
+    try {
+      const client = await authedClient(h.port, TOKEN, undefined, true);
+      client.control('new_chat', 'card-during-reset');
+      await client.waitFor((frame) => frame.type === 'context' && frame.state === 'resetting', 'resetting before the card');
+      expect(h.chat.surfaceExplainer(card)).toBe(true);
+      expect(h.frameLog.history.some((frame) => frame.type === 'explainer')).toBe(false);
+      release();
+      await client.waitFor((frame) => frame.type === 'control_result' && frame.request_id === 'card-during-reset', 'reset result');
+      await client.waitFor((frame) => frame.type === 'explainer', 'held card');
+      const state = new GruSessionPointer(h.chatDir).current()!;
+      expect(h.frameLog.history.find((frame) => frame.type === 'explainer')?.seq).toBeGreaterThan(state.replayFloorSeq);
+      await client.close();
+    } finally {
+      await h.close();
+    }
+  });
+
+  it('a question about a step: the chip names the drawing and the step, Gru reads the step first, and an unknown drawing or step is refused before anything starts', async () => {
+    const h = await makeHarness({ resolveAbout });
+    try {
+      const client = await authedClient(h.port);
+      client.sendRaw({ type: 'user', text: 'Why can it go back?', client_msg_id: 'gone-drawing', epoch: 0, about: { kind: 'explainer', id: 'exp-ffffffffffff', step: 'review' } });
+      client.sendRaw({ type: 'user', text: 'Why?', client_msg_id: 'gone-step', epoch: 0, about: { kind: 'explainer', id: drawing.id, step: 'nope' } });
+      await client.waitFor(() => client.frames.filter((frame) => frame.type === 'refused').length === 2, 'two refusals');
+      expect(client.frames.filter((frame) => frame.type === 'refused')).toEqual([
+        { type: 'refused', client_msg_id: 'gone-drawing', code: 'about_not_found', message: 'GC has no such drawing, so nothing was sent' },
+        { type: 'refused', client_msg_id: 'gone-step', code: 'about_not_found', message: 'This drawing has no such step, so nothing was sent' },
+      ]);
+      expect(h.frameLog.highWaterSeq).toBe(0);
+      expect(h.spawnCalls).toEqual([]);
+
+      client.sendRaw({ type: 'user', text: 'Why can it go back?', client_msg_id: 'ask-step', epoch: 0, about: { kind: 'explainer', id: drawing.id, step: 'review', title: 'forged' } });
+      await client.waitFor((frame) => frame.type === 'ack', 'ack');
+      await pollUntil(() => h.handle.calls.length === 1, 'prompt delivered');
+      const prompt = h.handle.calls[0]!.text;
+      expect(prompt.indexOf(EXPLAINER_BLOCK_HEADER)).toBe(0);
+      expect(prompt).toContain('step: ["review"] title="Perkins reviews it" (kind "decision")');
+      expect(prompt).toContain('where it leads: "Passes" → "You merge it"; "Finds a bug" (a side trip) → "You ask for a change"');
+      expect(prompt.indexOf(EXPLAINER_BLOCK_RULE)).toBeLessThan(prompt.indexOf(`${OWNER_MESSAGE_LABEL}\nWhy can it go back?`));
+      expect(prompt).not.toContain('forged');
+      expect(h.frameLog.history.find((frame) => frame.type === 'user')).toMatchObject({
+        client_msg_id: 'ask-step',
+        about: { kind: 'explainer', id: drawing.id, step: 'review', title: 'How a heist gets merged · Perkins reviews it' },
+      });
+      await client.close();
+    } finally {
+      await h.close();
+    }
   });
 });
 
