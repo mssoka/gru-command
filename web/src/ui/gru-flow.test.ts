@@ -1,6 +1,7 @@
 // @vitest-environment happy-dom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { FlowStep } from '../../../src/plans/blueprint-doc.js';
+import type { ExplainerDocument } from '../../../src/explainers/explainer-doc.js';
+import type { FlowLane, FlowStep } from '../../../src/plans/blueprint-doc.js';
 import { MOCK_EXPLAINER_ID, mockExplainer } from '../../mock/explainers.js';
 import { ChatRefusedError, ChatUnavailableError } from '../lib/chat-client.js';
 import { EMPTY_ASK_LINE, UNCONFIRMED_LINE } from '../lib/for-you-ask.js';
@@ -26,14 +27,14 @@ interface Harness {
 
 let answer: () => Promise<{ readonly at: string | null }>;
 
-function make(extra: Partial<GruFlowHooks> = {}): Harness {
+function make(extra: Partial<GruFlowHooks> = {}, drawing: ExplainerDocument = DRAWING): Harness {
   const mount = document.createElement('div');
   const opener = document.createElement('button');
   const home = document.createElement('button');
   document.body.append(mount, opener, home);
   const asks: Array<[string, FlowStep]> = [];
   const toChat = vi.fn();
-  const view = new GruFlow(mount, DRAWING, {
+  const view = new GruFlow(mount, drawing, {
     ask: (text, step) => {
       asks.push([text, step]);
       return answer();
@@ -71,7 +72,7 @@ describe("Gru's drawing in the large view", () => {
     h.view.open(h.opener);
     expect(layer().getAttribute('role')).toBe('dialog');
     expect(inLayer('.plan-flow__heading').textContent).toBe('How a heist gets merged');
-    expect(inLayer('.plan-flow__head-note').textContent).toBe('YouGruMinionsPerkinsGitHub');
+    expect(inLayer('.plan-flow__head-note').textContent).toBe('YouGruMinionsPerkinsGC');
     expect(layer().querySelectorAll('.plan-flow__step')).toHaveLength(7);
     expect(layer().querySelectorAll('.plan-flow__badge')).toHaveLength(0);
     expect(inLayer('.plan-flow__notes').hidden).toBe(true);
@@ -89,14 +90,29 @@ describe("Gru's drawing in the large view", () => {
     behind.click();
     expect(layer().querySelectorAll('.plan-flow__step')).toHaveLength(9);
     stepButton('tests').click();
-    expect(inLayer('.gru-flow__facts').textContent).toBe('Who does itGC, behind the scenesWhere it leadsNext: Does Perkins pass it?');
+    expect(inLayer('.gru-flow__facts').textContent).toBe('Who does itGC, behind the scenesWhere it leadsNext: Perkins passes it?');
+  });
+
+  it('a step behind the scenes is done by the app the drawing is about, named; with no app lane, by no one named', () => {
+    const lanes = (change: (lane: FlowLane) => FlowLane): ExplainerDocument => ({ ...DRAWING, flow: { ...DRAWING.flow, lanes: DRAWING.flow.lanes.map(change) } });
+    const who = (drawing: ExplainerDocument): string => {
+      document.body.replaceChildren();
+      const h = make({}, drawing);
+      h.view.open(h.opener);
+      inLayer<HTMLInputElement>('.plan-flow__switch input').click();
+      stepButton('ci').click();
+      return inLayer('.gru-flow__facts dd').textContent ?? '';
+    };
+    // The owner's own product: its name, never GC.
+    expect(who(lanes((lane) => (lane.app === true ? { ...lane, name: 'Shop app' } : lane)))).toBe('Shop app, behind the scenes');
+    expect(who(lanes((lane) => ({ ...lane, app: false })))).toBe('Behind the scenes');
   });
 
   it("a step's panel says what happens, who does it and where it leads", () => {
     const h = make();
     openAt(h, 'review');
     const panel = inLayer('.plan-flow__panel');
-    expect(inLayer('.plan-flow__p-title').textContent).toBe('Does Perkins pass it?');
+    expect(inLayer('.plan-flow__p-title').textContent).toBe('Perkins passes it?');
     expect(panel.textContent).toContain('Perkins reviews the change against the heist and the review policy.');
     expect(inLayer('.gru-flow__facts').textContent).toBe(
       'Who does itPerkinsWhere it leadsIt goes one of two ways:Passes → A pull request opensNeeds work → A minion builds it in a copy of the repository',
@@ -104,7 +120,7 @@ describe("Gru's drawing in the large view", () => {
     stepButton('heist').click();
     expect(inLayer('.gru-flow__facts').textContent).toBe('Who does itGruWhere it leadsNext: A minion builds it in a copy of the repository');
     stepButton('done').click();
-    expect(inLayer('.gru-flow__facts').textContent).toBe('Who does itGitHubWhere it leadsHere it ends.');
+    expect(inLayer('.gru-flow__facts').textContent).toBe('Who does itGCWhere it leadsHere it ends.');
   });
 
   it('Play opens it playing and stops at the decision with its ways to pick', async () => {
@@ -144,7 +160,7 @@ describe('Ask Gru about this step', () => {
     const h = make();
     openAt(h, 'review');
     expect(document.querySelector(`label[for="${box().id}"]`)?.textContent).toBe('Ask Gru about this step');
-    expect(askButton().getAttribute('aria-label')).toBe('Ask Gru about: Does Perkins pass it?');
+    expect(askButton().getAttribute('aria-label')).toBe('Ask Gru about: Perkins passes it?');
     expect(toChatButton().hidden).toBe(true);
   });
 

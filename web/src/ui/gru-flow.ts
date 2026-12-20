@@ -174,7 +174,7 @@ export class GruFlow extends FlowDiagram {
       dd.append(...detail);
       facts.append(el('dt', 'lbl', term), dd);
     };
-    row('Who does it', step.behind ? 'GC, behind the scenes' : lane);
+    row('Who does it', step.behind ? this.behindWho() : lane);
     if (step.kind === 'end') row('Where it leads', 'Here it ends.');
     else if (step.kind === 'decision') {
       const list = el('ul', 'gru-flow__ways');
@@ -187,6 +187,14 @@ export class GruFlow extends FlowDiagram {
     } else if (leads[0] !== undefined) row('Where it leads', `Next: ${leads[0].to}`);
     kids.push(facts);
     return kids;
+  }
+
+  /** Who does a step behind the scenes: the app the drawing is about (its
+   * own product's, not GC, when the owner asked about that), else nobody
+   * named. */
+  private behindWho(): string {
+    const app = this.drawing?.flow.lanes.find((lane) => lane.app === true);
+    return app === undefined ? 'Behind the scenes' : `${app.name}, behind the scenes`;
   }
 
   /** "Ask Gru about this step": the box, Ask Gru, and the line that says how it went. */

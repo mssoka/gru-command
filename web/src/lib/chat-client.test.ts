@@ -1195,7 +1195,7 @@ describe('FOR YOU "Ask Gru": a message about a row (ChatClient.ask)', () => {
   });
 
   it("a question about a step of Gru's drawing names the step on the wire; only that kind has a step, and it must", async () => {
-    const step = { kind: 'explainer', id: 'exp-a1b2c3d4e5f6', step: 'review', title: 'How a heist gets merged · Does Perkins pass it?' } as const;
+    const step = { kind: 'explainer', id: 'exp-a1b2c3d4e5f6', step: 'review', title: 'How a heist gets merged · Perkins passes it?' } as const;
     const storage = memStorage();
     storage.setItem('gru-outbox', JSON.stringify([
       { client_msg_id: 'stepped', text: 'Still there?', about: step, status: 'queued' },

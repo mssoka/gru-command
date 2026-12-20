@@ -177,7 +177,7 @@ describe("Gru's drawing card", () => {
     await settle();
     expect(asked).toEqual([[
       'What does Perkins look at first?',
-      { kind: 'explainer', id: MOCK_EXPLAINER_ID, step: 'review', title: 'How a heist gets merged · Does Perkins pass it?' },
+      { kind: 'explainer', id: MOCK_EXPLAINER_ID, step: 'review', title: 'How a heist gets merged · Perkins passes it?' },
     ]]);
     layer()!.querySelector<HTMLButtonElement>('.gru-flow__to-chat')!.click();
     expect(layer()).toBeNull();
