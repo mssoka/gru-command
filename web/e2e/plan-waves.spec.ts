@@ -130,6 +130,10 @@ test('FOR YOU says the build plan is ready; Approve says what GC does, ticks hol
   // approved and Approve the rest.
   await expect(approve.locator('.plan-waves__approved')).toHaveText('The build plan for Pantry Pal was approved. GC queued 3 heists: 2 can start now, 1 waits for others. A copy of the plan goes into the repository.');
   await expect(approve.locator('.plan-waves__lead')).toHaveText('Approve the rest of the build plan');
+  // The standing band: part of it approved, nothing said twice (lead 2026-12-20).
+  await expect(page.locator('#plan-standing-head')).toHaveText('Partly approved · version 4');
+  await expect(page.locator('#plan-standing-approve')).toHaveText('3 of 5 heists are with the minions; nothing has started yet. 2 wait for your approval.Go to Approve');
+  await expect(page.locator('#plan-standing-says')).toBeHidden();
   await expect(forYouAct(page, 'build')).toHaveAttribute('aria-expanded', 'true');
   await expect(page.locator('#plan-for-you .plan-fy__row[data-kind="answered"]')).toHaveCount(0);
   await expect(lentCard('shared-list').locator('.plan-waves__row')).toHaveText(QUEUED);

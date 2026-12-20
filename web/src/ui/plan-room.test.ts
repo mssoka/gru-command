@@ -3277,7 +3277,7 @@ describe('the build in the Plan room', () => {
     const row = h.$('.plan-doc__row--version');
     expect([row.contains(button), row.contains(h.$('#plan-challenge-go'))]).toEqual([true, true]);
     expect(button.compareDocumentPosition(h.$('#plan-challenge-go')) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-    expect(h.$('#plan-archive-offer').hidden).toBe(true);
+    expect(h.$('#plan-standing-done').hidden).toBe(true);
 
     button.click();
     const card = dialog()!;
@@ -3312,25 +3312,27 @@ describe('the build in the Plan room', () => {
     expect(document.activeElement).toBe(h.$('#plan-doc'));
   });
 
-  it('says on the standing band once every heist is merged that the plan is done and stays open, with Archive as the owner\'s own close for good; it archives nothing by itself and goes with the archive', async () => {
+  it('says on the standing band once every heist is merged that the plan is done and stays open, with no second Archive: the header\'s Archive plan is the one; it archives nothing by itself and goes with the archive', async () => {
     const h = harness();
     withAgreed(h);
     const allMerged = buildRead(Object.fromEntries(KEYS.map((key) => [key, 'merged' as const])));
     h.client.build.mockResolvedValue(buildRead({ 'shared-list': 'merged' }));
     await h.view.start();
-    expect([h.$('#plan-archive-offer').hidden, h.$('#plan-standing-archive').hidden]).toEqual([true, true]);
+    expect(h.$('#plan-standing-done').hidden).toBe(true);
     h.client.build.mockResolvedValue(allMerged);
     h.stream().onEvent({ type: 'plan' });
     await h.settle();
-    const offer = h.$('#plan-archive-offer');
+    const done = h.$('#plan-standing-done');
     // A done plan leaves PLANS by itself (lead 2026-12-20): the band says
     // it is done and open to change, never "take it off PLANS".
-    expect([offer.hidden, offer.textContent]).toEqual([false, 'All 5 heists are merged, so the plan is done. It stays open: Change the plan reopens it.']);
+    expect([done.hidden, done.textContent]).toEqual([false, 'All 5 heists are merged, so the plan is done. It stays open: Change the plan reopens it.']);
     expect([h.text('.plan-standing__title'), h.$('#plan-standing-says').hidden]).toEqual(['Built', true]);
-    expect(h.$('#plan-standing').contains(offer)).toBe(true);
+    expect(h.$('#plan-standing').contains(done)).toBe(true);
     expect(h.$('#plan-stage [data-step="build"] .plan-stage__chip').textContent).toBe('all 5 merged');
-    const archive = h.$<HTMLButtonElement>('#plan-standing-archive');
-    expect([archive.hidden, archive.textContent, archive.className]).toEqual([false, 'Archive: close it for good', 'pp-btn pp-btn--secondary plan-sm plan-standing__archive']);
+    // One Archive: the header's, where it always is; none on the band.
+    const archive = h.$<HTMLButtonElement>('#plan-archive-open');
+    expect([h.$('#plan-archive').hidden, archive.textContent]).toEqual([false, 'Archive plan']);
+    expect([...h.$('#plan-standing').querySelectorAll('button')].map((button) => button.textContent)).toEqual(['Go to Approve', 'Read the Blueprint', 'Change the plan']);
     // No end card to say it again: the last stop has no Finish.
     h.$<HTMLButtonElement>('#plan-reader-toggle').click();
     expect(h.$('#plan-chapter-next').hidden).toBe(true);
@@ -3435,7 +3437,7 @@ describe('the build in the Plan room', () => {
       expect([band.hidden, band.getAttribute('role'), band.getAttribute('aria-labelledby'), band.dataset['tone']]).toEqual([false, 'region', 'plan-standing-head', 'done']);
       expect(band.nextElementSibling).toBe(h.$('.plan-doc__head'));
       expect([h.text('#plan-standing-head'), h.text('#plan-standing-says')]).toEqual(['Plan approved · version 3', '5 heists are with the minions. Nothing has started yet.']);
-      expect([h.$('#plan-standing-stopped').hidden, h.$('#plan-standing-approve').hidden, h.$('#plan-standing-changing').hidden, h.$('#plan-standing-archive').hidden]).toEqual([true, true, true, true]);
+      expect([h.$('#plan-standing-stopped').hidden, h.$('#plan-standing-approve').hidden, h.$('#plan-standing-changing').hidden, h.$('#plan-standing-done').hidden]).toEqual([true, true, true, true]);
       // Folded: no road, no chapter heading, no Back / N of 6 / Next; the
       // build plan right under the band.
       expect([road(h), h.$('.plan-chapter__head').hidden, h.$('.plan-chapter__foot').hidden]).toEqual([true, true, true]);
@@ -3502,7 +3504,7 @@ describe('the build in the Plan room', () => {
       expect([road(linked), linked.$('#plan-standing').hidden]).toEqual([false, false]);
     });
 
-    it('keeps the Blueprint open while more heists wait for approval, says how many, and leads to Approve', async () => {
+    it('says Partly approved while more heists wait for approval and none has started, keeps the Blueprint open, and leads to Approve', async () => {
       const h = harness();
       withAgreed(h);
       const read = buildRead({}, PLAN, true);
@@ -3514,8 +3516,8 @@ describe('the build in the Plan room', () => {
         status: { ...read.status!, heists: read.status!.heists.map((heist) => (keep.includes(heist.key) ? heist : { ...heist, state: 'planned' as const, jobId: null })) },
       });
       await h.view.start();
-      expect([h.text('#plan-standing-head'), h.text('#plan-standing-says'), h.text('#plan-standing-approve')])
-        .toEqual(['Plan approved · version 3', '3 heists are with the minions. Nothing has started yet.', '3 of 5 heists are approved. 2 wait for your approval.Go to Approve']);
+      expect([h.text('#plan-standing-head'), h.$('#plan-standing-says').hidden, h.text('#plan-standing-approve')])
+        .toEqual(['Partly approved · version 3', true, '3 of 5 heists are with the minions; nothing has started yet. 2 wait for your approval.Go to Approve']);
       expect([road(h), toggle(h).textContent]).toEqual([false, 'Fold the Blueprint']);
       h.$<HTMLButtonElement>('#plan-standing-go-approve').click();
       expect((document.activeElement as HTMLElement).textContent).toBe('Approve');

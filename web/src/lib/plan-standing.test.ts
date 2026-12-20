@@ -3,7 +3,6 @@ import type { BuildSummary, HeistState } from '../../../src/plans/build-status-t
 import { PLANNER_NAME } from './plan-deck.js';
 import {
   allMergedOffer,
-  ARCHIVE_FOR_GOOD,
   buildingWords,
   foldsByItself,
   planStanding,
@@ -113,7 +112,7 @@ describe('the standing band\'s words', () => {
   it('says Plan approved, the version, and that nothing has started', () => {
     expect(words(approvedView)).toEqual({
       tone: 'done', headline: 'Plan approved', version: 'version 3', sentence: '5 heists are with the minions. Nothing has started yet.',
-      offersArchive: false, approve: null, changing: null, stopped: null,
+      done: false, approve: null, changing: null, stopped: null,
     });
     expect(words(approvedView, { handedOver: 1 }).sentence).toBe('1 heist is with the minions. Nothing has started yet.');
   });
@@ -122,26 +121,37 @@ describe('the standing band\'s words', () => {
     const building = { ...approvedView, standing: 'building' as const };
     expect(words(building, { build: summary({ merged: 2, failed: 1, held: 2 }), building: ['Shared list', 'Export'] })).toEqual({
       tone: 'work', headline: 'Being built', version: null, sentence: '2 of 5 merged. Minions are building Shared list and Export.',
-      offersArchive: false, approve: null, changing: null, stopped: '1 stopped, 2 held',
+      done: false, approve: null, changing: null, stopped: '1 stopped, 2 held',
     });
     expect(words(building, { build: summary({ merged: 1 }) }).sentence).toBe('1 of 5 merged.');
   });
 
-  it('says Built once every heist is merged: the plan is done and stays open to change, with Archive as the owner\'s close for good', () => {
+  it('says Built once every heist is merged: the plan is done and stays open to change (the header\'s Archive plan is the one Archive)', () => {
     const built = { ...approvedView, standing: 'built' as const };
     expect(words(built, { build: summary({ merged: 5 }) })).toMatchObject({
-      tone: 'done', headline: 'Built', version: null, sentence: 'All 5 heists are merged, so the plan is done. It stays open: Change the plan reopens it.', offersArchive: true,
+      tone: 'done', headline: 'Built', version: null, sentence: 'All 5 heists are merged, so the plan is done. It stays open: Change the plan reopens it.', done: true,
     });
     expect(words(built, { build: summary({ total: 1, merged: 1 }) }).sentence).toBe('Its one heist is merged, so the plan is done. It stays open: Change the plan reopens it.');
     // Never the words a done plan used to have: it leaves PLANS by itself.
     expect(words(built, { build: summary({ merged: 5 }) }).sentence).not.toContain('PLANS');
-    expect(ARCHIVE_FOR_GOOD).toBe('Archive: close it for good');
   });
 
-  it('says how many heists wait for approval, and the version when GC offers none of them', () => {
-    const more = { ...approvedView, moreToApprove: true };
-    expect(words(more, { handedOver: 3, toApprove: 2 }).approve).toBe('3 of 5 heists are approved. 2 wait for your approval.');
-    expect(words(more, { handedOver: 4, toApprove: 4 }).approve).toBe('1 of 5 heists is approved. 4 wait for your approval.');
+  it('says Partly approved while part of the build plan is approved and nothing has started: one pair of sentences beside Go to Approve, nothing said twice', () => {
+    const partly = { ...approvedView, moreToApprove: true };
+    expect(words(partly, { handedOver: 3, toApprove: 2 })).toEqual({
+      tone: 'done', headline: 'Partly approved', version: 'version 3', sentence: null, done: false,
+      approve: '3 of 5 heists are with the minions; nothing has started yet. 2 wait for your approval.', changing: null, stopped: null,
+    });
+    expect(words(partly, { handedOver: 1, toApprove: 4 }).approve).toBe('1 of 5 heists is with the minions; nothing has started yet. 4 wait for your approval.');
+    expect(words(partly, { handedOver: 4, toApprove: 1 }).approve).toBe('4 of 5 heists are with the minions; nothing has started yet. 1 waits for your approval.');
+    expect(words(partly, { handedOver: 5, toApprove: 0, blueprintRevision: 4 }).approve).toBe('5 of 5 heists are with the minions; nothing has started yet. Version 4 waits for your approval.');
+  });
+
+  it('keeps Being built with more to approve, and says how many heists wait for approval, or the version when GC offers none of them', () => {
+    const more = { ...approvedView, standing: 'building' as const, moreToApprove: true };
+    expect([words(more, { toApprove: 2 }).headline, words(more, { toApprove: 2 }).sentence]).toEqual(['Being built', '0 of 5 merged.']);
+    expect(words(more, { toApprove: 2 }).approve).toBe('3 of 5 heists are approved. 2 wait for your approval.');
+    expect(words(more, { toApprove: 4 }).approve).toBe('1 of 5 heists is approved. 4 wait for your approval.');
     expect(words(more, { toApprove: 1 }).approve).toBe('4 of 5 heists are approved. 1 waits for your approval.');
     expect(words(more, { toApprove: 0, blueprintRevision: 4 }).approve).toBe('Version 4 waits for your approval.');
   });
@@ -150,7 +160,7 @@ describe('the standing band\'s words', () => {
     const changing = { ...approvedView, standing: 'building' as const, changing: true };
     expect(words(changing, { blueprintRevision: 4 }).changing).toBe(`${PLANNER_NAME} is drafting version 4. The minions keep building what you approved.`);
     const built = words({ ...changing, standing: 'built' }, { build: summary({ merged: 5 }), blueprintRevision: 4 });
-    expect([built.headline, built.sentence, built.offersArchive, built.changing]).toEqual(['Built', 'All 5 heists are merged.', false, `${PLANNER_NAME} is drafting version 4. What you approved stays built.`]);
+    expect([built.headline, built.sentence, built.done, built.changing]).toEqual(['Built', 'All 5 heists are merged.', false, `${PLANNER_NAME} is drafting version 4. What you approved stays built.`]);
   });
 
   it('has no words for an open plan', () => {

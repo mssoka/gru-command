@@ -379,12 +379,11 @@ line after its first paragraph) shows whole, as before.
   focus back on it (the browser drops it while it is disabled).
 - **Once every heist is merged.** The standing band says **Built** and "All
   5 heists are merged, so the plan is done. It stays open: Change the
-  plan reopens it." ("Its one heist is merged, …" for one), with
-  **Archive: close it for good** beside Change the plan, a plain secondary
-  button with the same confirm as Archive plan. A done plan leaves PLANS
-  by itself (lead 2026-12-20); nothing archives a plan without the owner's
-  press, and it is no FOR YOU row (coral is for questions only the owner
-  can answer).
+  plan reopens it." ("Its one heist is merged, …" for one). The band
+  has no Archive of its own: **Archive plan** in the header stays the one
+  Archive (lead 2026-12-20). A done plan leaves PLANS by itself; nothing
+  archives a plan without the owner's press, and it is no FOR YOU row
+  (coral is for questions only the owner can answer).
 
 FOR YOU's **Answer the questions** (and the end card's **Answer the
 deck**) puts the question deck over the page on a solid backdrop; nothing outside it, the top bar included, takes the focus until
@@ -467,11 +466,15 @@ stands", so the strip, the band and FOR YOU never disagree:
 | open | no heist handed over (`summary.started` not true), GC can't read the build, or the plan is archived | none: the page as before, Finish and the end card |
 | approved | heists handed over, none begun (each waiting or queued) | green ✓ **Plan approved** · version N: "5 heists are with the minions. Nothing has started yet." |
 | building | a handed-over heist is working, with Perkins, ready to merge, merging, merged, stopped or held, and not every heist is merged | yellow pulsing dot **Being built**: "2 of 5 merged. Minions are building Shared list and Export." |
-| built | every heist of the newest version merged | green ✓ **Built**, the done words and **Archive: close it for good** |
+| built | every heist of the newest version merged | green ✓ **Built** and the done words (Archive stays the header's **Archive plan**) |
 
 Two flags add a line. **More to approve** (`summary.approvable` after a
-first approval): "3 of 5 heists are approved. 2 wait for your approval."
-with **Go to Approve**. **Changing** (the newest version is newer than the
+first approval) with **Go to Approve**: approved with more to approve is
+**Partly approved** · version N, its two counts one pair that says nothing
+twice ("3 of 5 heists are with the minions; nothing has started yet. 2
+wait for your approval."); Being built keeps its headline and adds "3 of
+5 heists are approved. 2 wait for your approval." ("Version 4 waits for
+your approval." when Approve offers none of them). **Changing** (the newest version is newer than the
 newest approval's and not agreed): "Margo is drafting version 4. The
 minions keep building what you approved." (on a built plan, "What you
 approved stays built.", and not the done words). A heist that stopped or

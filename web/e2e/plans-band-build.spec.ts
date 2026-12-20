@@ -283,7 +283,7 @@ test('Archive on the plan page: its confirm says what archiving does now, the al
   }));
   expect([Math.abs(archiveBox!.height - challengeBox!.height) <= 1, Math.abs(archiveBox!.y - challengeBox!.y) <= 1]).toEqual([true, true]);
   await expect(room.locator('#plan-stage [data-step="build"] .plan-stage__chip')).toHaveText('2 of 5 merged');
-  await expect(room.locator('#plan-archive-offer')).toBeHidden();
+  await expect(room.locator('#plan-standing-done')).toBeHidden();
 
   // The themed confirm, never the browser's own.
   room.on('dialog', (native) => { throw new Error(`a native ${native.type()} dialog opened: ${native.message()}`); });
@@ -301,15 +301,16 @@ test('Archive on the plan page: its confirm says what archiving does now, the al
   await expect(archive).toBeFocused();
 
   // Every heist merged: the standing band says the plan is done and stays
-  // open to change; Archive beside it is the owner's own close for good (a
-  // done plan leaves PLANS by itself, lead 2026-12-20).
+  // open to change; the header's Archive plan stays the one Archive, the
+  // owner's own close for good (a done plan leaves PLANS by itself, lead
+  // 2026-12-20).
   await control(request, `/__plan-conflict-held?plan=${planId}&key=quick-add&clear=1`);
   for (const key of HEISTS) await control(request, `/__plan-build-state?key=${key}&state=merged`);
-  const offer = room.locator('#plan-archive-offer');
+  const offer = room.locator('#plan-standing-done');
   await expect(offer).toHaveText('All 5 heists are merged, so the plan is done. It stays open: Change the plan reopens it.');
   await expect(room.locator('#plan-standing .plan-standing__title')).toHaveText('Built');
-  await expect(room.locator('#plan-standing-archive')).toHaveText('Archive: close it for good');
-  await expect(room.locator('#plan-standing-archive')).toHaveClass(/\bpp-btn--secondary\b/u);
+  await expect(room.locator('#plan-standing').getByRole('button', { name: /archive/iu })).toHaveCount(0);
+  await expect(archive).toBeVisible();
   await expect(room.locator('#plan-stage [data-step="build"] .plan-stage__chip')).toHaveText('all 5 merged');
   // Good news, in no alarm colour: the page's ink, on the band's own calm fill.
   const ink = await room.evaluate(() => {
@@ -388,7 +389,7 @@ test('Archive on a phone in the dark theme: the all-merged line and the button f
   await expect(room.locator('html')).toHaveClass(/\bdark\b/u);
   await approveAll(request, planId);
   for (const key of HEISTS) await control(request, `/__plan-build-state?key=${key}&state=merged`);
-  const offer = room.locator('#plan-archive-offer');
+  const offer = room.locator('#plan-standing-done');
   await expect(offer).toHaveText('All 5 heists are merged, so the plan is done. It stays open: Change the plan reopens it.');
   // The phone opened on Margo (the plan began with no Blueprint): Archive
   // is in the Blueprint's header, the done words on the standing band at
@@ -399,7 +400,7 @@ test('Archive on a phone in the dark theme: the all-merged line and the button f
   const archive = room.locator('#plan-archive-open');
   await archive.scrollIntoViewIfNeeded();
   await whole(room, '#plan-archive', 390);
-  await whole(room, '#plan-archive-offer', 390);
+  await whole(room, '#plan-standing-done', 390);
   // A thumb's target.
   expect((await archive.boundingBox())!.height).toBeGreaterThanOrEqual(44);
   // The done words on the dark band read at 4.5:1 or more.

@@ -894,14 +894,14 @@ whose card types the client uses too.
   the plan and its build view. Archived, the page shows the plan archived
   and the button goes; a refusal says GC's words in the notice. Once every
   heist of the build is merged, the standing band says the plan is done
-  (`#plan-archive-offer`): "All 5 heists are merged, so the plan is done.
-  It stays open: Change the plan reopens it.", with **Archive: close it
-  for good** (`#plan-standing-archive`) beside Change the plan. Nothing
-  archives by itself ([PLAN-ROOM.md](./PLAN-ROOM.md#the-standing-band)).
+  (`#plan-standing-done`): "All 5 heists are merged, so the plan is done.
+  It stays open: Change the plan reopens it." Archive plan stays the one
+  Archive; nothing archives by itself
+  ([PLAN-ROOM.md](./PLAN-ROOM.md#the-standing-band)).
 - **The standing band** (`#plan-standing`, `web/src/ui/plan-standing.ts`,
   the rule in `web/src/lib/plan-standing.ts`) — at the top of the
-  Blueprint pane once a build plan is approved: Plan approved (green) ·
-  Being built (yellow) · Built (green), one sentence, a coral count of
+  Blueprint pane once a build plan is approved: Plan approved or Partly
+  approved (green) · Being built (yellow) · Built (green), one sentence, a coral count of
   heists stopped or held, Go to Approve while more waits, Margo drafting a
   change, and **Read / Fold the Blueprint** (`#plan-reader-toggle`) and
   **Change the plan** (`#plan-change`). Folded, the walk shows the build

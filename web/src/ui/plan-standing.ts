@@ -1,11 +1,11 @@
 /**
  * The standing band (owner 2026-12-20, docs/PLAN-ROOM.md "The standing
  * band"): at the top of the Blueprint, once the owner approved a build plan,
- * where the plan stands in one place. Plan approved (green), Being built
- * (yellow, in motion) or Built (green), one plain sentence from the facts,
- * and the ways on: Read the Blueprint / Fold the Blueprint, Change the plan,
- * Go to Approve while more waits, and once every heist is merged Archive,
- * the owner's own "close it for good".
+ * where the plan stands in one place. Plan approved or Partly approved
+ * (green), Being built (yellow, in motion) or Built (green), one plain
+ * sentence from the facts, and the ways on: Read the Blueprint / Fold the
+ * Blueprint, Change the plan, and Go to Approve while more waits. Archive
+ * stays the header's one button (lead 2026-12-20).
  *
  * The page decides what it says (web/src/lib/plan-standing.ts); this draws
  * it, in place, so a button that had the focus keeps it through a read. A
@@ -13,7 +13,7 @@
  * toggle's `aria-expanded`.
  */
 
-import { ARCHIVE_FOR_GOOD, type StandingWords } from '../lib/plan-standing.js';
+import type { StandingWords } from '../lib/plan-standing.js';
 import { PLANNER_NAME } from '../lib/plan-deck.js';
 import { el } from './dom.js';
 
@@ -24,8 +24,6 @@ export interface StandingBandActions {
   readonly changePlan: () => void;
   /** The way to Approve, while more of the Blueprint waits for it. */
   readonly goApprove: () => void;
-  /** Archive's confirm, once the plan is done. */
-  readonly archive: () => void;
 }
 
 export interface StandingBandState {
@@ -34,8 +32,6 @@ export interface StandingBandState {
   readonly folded: boolean;
   /** Names the standing: a change of it is said once. */
   readonly said: string;
-  /** An archive this page sent has not answered yet. */
-  readonly archiving: boolean;
 }
 
 /** What "Change the plan" does, in the owner's words. */
@@ -43,15 +39,13 @@ export const CHANGE_THE_PLAN_WORDS = `Tell ${PLANNER_NAME} what to change. A cha
 
 export class PlanStandingBand {
   readonly root: HTMLElement;
-  /** Archive's button on the band, once the plan is done. */
-  readonly archiveButton: HTMLButtonElement;
   readonly toggleButton: HTMLButtonElement;
   private readonly mark: HTMLElement;
   private readonly title: HTMLElement;
   private readonly version: HTMLElement;
   private readonly stopped: HTMLElement;
   private readonly sentence: HTMLElement;
-  private readonly offer: HTMLElement;
+  private readonly doneWords: HTMLElement;
   private readonly approveLine: HTMLElement;
   private readonly approveWords: HTMLElement;
   private readonly changingLine: HTMLElement;
@@ -83,9 +77,9 @@ export class PlanStandingBand {
     this.sentence = el('p', 'plan-standing__says');
     this.sentence.id = 'plan-standing-says';
     // Once every heist is merged: the plan is done, and stays open.
-    this.offer = el('p', 'plan-standing__says plan-archive__offer');
-    this.offer.id = 'plan-archive-offer';
-    this.offer.hidden = true;
+    this.doneWords = el('p', 'plan-standing__says plan-standing__done');
+    this.doneWords.id = 'plan-standing-done';
+    this.doneWords.hidden = true;
 
     this.approveLine = el('p', 'plan-standing__line plan-standing__line--approve');
     this.approveLine.id = 'plan-standing-approve';
@@ -117,14 +111,9 @@ export class PlanStandingBand {
     change.id = 'plan-change';
     change.setAttribute('aria-describedby', 'plan-change-hint');
     change.addEventListener('click', () => actions.changePlan());
-    this.archiveButton = el('button', 'pp-btn pp-btn--secondary plan-sm plan-standing__archive', ARCHIVE_FOR_GOOD);
-    this.archiveButton.type = 'button';
-    this.archiveButton.id = 'plan-standing-archive';
-    this.archiveButton.hidden = true;
-    this.archiveButton.addEventListener('click', () => actions.archive());
     const hint = el('span', 'plan-standing__hint', CHANGE_THE_PLAN_WORDS);
     hint.id = 'plan-change-hint';
-    acts.append(this.toggleButton, change, this.archiveButton, hint);
+    acts.append(this.toggleButton, change, hint);
 
     // A change of standing, said once and politely; the band itself is not
     // a live region, so a read that changes a count says nothing.
@@ -132,7 +121,7 @@ export class PlanStandingBand {
     this.voice.setAttribute('role', 'status');
     this.voice.setAttribute('aria-live', 'polite');
 
-    this.root.append(top, this.sentence, this.offer, this.approveLine, this.changingLine, acts, this.voice);
+    this.root.append(top, this.sentence, this.doneWords, this.approveLine, this.changingLine, acts, this.voice);
   }
 
   /** Draw the band for `state` on the plan `planId`, or put it away (null:
@@ -160,24 +149,17 @@ export class PlanStandingBand {
     this.version.textContent = words.version === null ? '' : ` · ${words.version}`;
     this.stopped.hidden = words.stopped === null;
     this.stopped.textContent = words.stopped ?? '';
-    this.sentence.hidden = words.offersArchive;
-    this.sentence.textContent = words.offersArchive ? '' : words.sentence;
-    this.offer.hidden = !words.offersArchive;
-    this.offer.textContent = words.offersArchive ? words.sentence : '';
+    this.sentence.hidden = words.done || words.sentence === null;
+    this.sentence.textContent = words.done ? '' : words.sentence ?? '';
+    this.doneWords.hidden = !words.done;
+    this.doneWords.textContent = words.done ? words.sentence : '';
     this.approveLine.hidden = words.approve === null;
     this.approveWords.textContent = words.approve ?? '';
     this.changingLine.hidden = words.changing === null;
     this.changingLine.textContent = words.changing ?? '';
     this.toggleWords.textContent = state.folded ? 'Read the Blueprint' : 'Fold the Blueprint';
     this.toggleButton.setAttribute('aria-expanded', String(!state.folded));
-    this.archiveButton.hidden = !words.offersArchive;
-    this.archiveButton.disabled = state.archiving;
     if (arrived) this.voice.textContent = [`${words.headline}.`, words.sentence, words.approve, words.changing].filter((part) => part !== null).join(' ');
     else if (before?.planId !== planId) this.voice.textContent = '';
-  }
-
-  /** Archive waits for an answer (or got one). */
-  setArchiving(archiving: boolean): void {
-    this.archiveButton.disabled = archiving;
   }
 }

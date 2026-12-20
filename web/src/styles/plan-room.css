@@ -550,11 +550,10 @@
 .plan-stage__step:has(.plan-stage__chip[data-tone='quiet']) { background: var(--soft); color: var(--ink); }
 .plan-stage__step:has(.plan-stage__chip[data-tone='dash']) { border-style: dashed; background: transparent; color: var(--muted); }
 /* Archive at the right of the second header row, before Challenge it: a
-   quiet secondary button. Once every heist is merged one muted line offers
-   it at the top of the Build plan chapter (an offer, never coral). */
+   quiet secondary button, the one Archive (a done plan's too: the standing
+   band says it is done and offers no second one, lead 2026-12-20). */
 .plan-archive { display: inline-flex; align-items: center; }
-.plan-archive[hidden], .plan-archive__offer[hidden] { display: none; }
-.plan-archive__offer { margin: 0; font-size: 13px; font-weight: 700; line-height: 1.4; color: var(--muted); }
+.plan-archive[hidden] { display: none; }
 .plan-archive__btn { flex: none; }
 /* Quiet: the size of Challenge it beside it, never larger. */
 .plan-page .pp-btn.plan-archive__btn {
@@ -646,9 +645,6 @@
   line-height: 1.4;
   overflow-wrap: anywhere;
 }
-/* Once the plan is done: its words, in the band's own ink (an offer that
-   stays open, never an alarm). */
-.plan-standing .plan-archive__offer { color: var(--ink); background: transparent; }
 .plan-standing__says[hidden],
 .plan-standing__line[hidden] { display: none; }
 .plan-standing__line {
@@ -667,7 +663,6 @@
   margin-top: 2px;
   min-width: 0;
 }
-.plan-standing__archive[hidden] { display: none; }
 .plan-standing__chevron::before { content: ' ▾'; }
 .plan-standing__toggle[aria-expanded='true'] .plan-standing__chevron::before { content: ' ▴'; }
 .plan-standing__hint {

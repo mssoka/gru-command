@@ -107,16 +107,13 @@ export function buildingWords(titles: readonly string[]): string | null {
 /** "All 5 heists are merged, so the plan is done. It stays open: Change the
  * plan reopens it." once the plan's build has heists and every one is merged
  * (the Build plan step's "all 5 merged"); null otherwise. A done plan leaves
- * PLANS by itself (lead 2026-12-20); Archive, beside it, is the owner's own
- * "close it for good", never done by itself. */
+ * PLANS by itself (lead 2026-12-20); the header's Archive plan is the
+ * owner's own "close it for good", never done by itself. */
 export function allMergedOffer(build: BuildSummary | null): string | null {
   if (!allMerged(build)) return null;
   const merged = build!.total === 1 ? 'Its one heist is merged' : `All ${build!.total} heists are merged`;
   return `${merged}, so the plan is done. It stays open: Change the plan reopens it.`;
 }
-
-/** The words of the band's Archive, once the plan is done: what it does. */
-export const ARCHIVE_FOR_GOOD = 'Archive: close it for good';
 
 /** What the band says, from the facts the standing was read from. */
 export interface StandingWordsFacts {
@@ -136,13 +133,16 @@ export interface StandingWords {
   /** Green for good news and done, yellow in motion. */
   readonly tone: 'done' | 'work';
   readonly headline: string;
-  /** "version 4" beside Plan approved; null otherwise. */
+  /** "version 4" beside Plan approved or Partly approved; null otherwise. */
   readonly version: string | null;
-  /** The one plain sentence under the headline. */
-  readonly sentence: string;
-  /** Once every heist is merged: the sentence is Archive's offer. */
-  readonly offersArchive: boolean;
-  /** "3 of 5 heists are approved. 2 wait for your approval." */
+  /** The one plain sentence under the headline; null when the approve line
+   * says it all (Partly approved). */
+  readonly sentence: string | null;
+  /** Once every heist is merged: the sentence says the plan is done. */
+  readonly done: boolean;
+  /** Beside Go to Approve: "3 of 5 heists are approved. 2 wait for your
+   * approval." (Partly approved: "3 of 5 heists are with the minions;
+   * nothing has started yet. 2 wait for your approval."). */
   readonly approve: string | null;
   /** "Margo is drafting version 4. The minions keep building what you approved." */
   readonly changing: string | null;
@@ -158,26 +158,36 @@ export function standingWords(facts: StandingWordsFacts): StandingWords {
   if (view.standing === 'open') throw new Error('standingWords: an open plan has no standing band');
   // Done, unless Margo is drafting a change to it: then it is not done.
   const offer = view.standing === 'built' && !view.changing ? allMergedOffer(build) : null;
-  const sentence = view.standing === 'approved'
-    ? `${heists(facts.handedOver)} ${facts.handedOver === 1 ? 'is' : 'are'} with the minions. Nothing has started yet.`
-    : offer ?? (view.standing === 'built'
-      ? (build.total === 1 ? 'Its one heist is merged.' : `All ${build.total} heists are merged.`)
-      : [`${build.merged} of ${build.total} merged.`, buildingWords(facts.building)].filter((part) => part !== null).join(' '));
+  // Part of the build plan approved and nothing begun: one pair of
+  // sentences on the approve line, nothing said twice (lead 2026-12-20).
+  const partly = view.standing === 'approved' && view.moreToApprove;
+  const sentence = partly
+    ? null
+    : view.standing === 'approved'
+      ? `${heists(facts.handedOver)} ${facts.handedOver === 1 ? 'is' : 'are'} with the minions. Nothing has started yet.`
+      : offer ?? (view.standing === 'built'
+        ? (build.total === 1 ? 'Its one heist is merged.' : `All ${build.total} heists are merged.`)
+        : [`${build.merged} of ${build.total} merged.`, buildingWords(facts.building)].filter((part) => part !== null).join(' '));
   const left = Math.min(facts.toApprove, build.total);
+  const waits = left === 0
+    ? `Version ${facts.blueprintRevision} waits for your approval.`
+    : `${left} ${left === 1 ? 'waits' : 'wait'} for your approval.`;
   const approve = !view.moreToApprove
     ? null
-    : left === 0
-      ? `Version ${facts.blueprintRevision} waits for your approval.`
-      : `${build.total - left} of ${heists(build.total)} ${build.total - left === 1 ? 'is' : 'are'} approved. ${left} ${left === 1 ? 'waits' : 'wait'} for your approval.`;
+    : partly
+      ? `${facts.handedOver} of ${heists(build.total)} ${facts.handedOver === 1 ? 'is' : 'are'} with the minions; nothing has started yet. ${waits}`
+      : left === 0
+        ? waits
+        : `${build.total - left} of ${heists(build.total)} ${build.total - left === 1 ? 'is' : 'are'} approved. ${waits}`;
   const changing = !view.changing
     ? null
     : `${PLANNER_NAME} is drafting version ${facts.blueprintRevision}. ${view.standing === 'built' ? 'What you approved stays built.' : 'The minions keep building what you approved.'}`;
   return {
     tone: view.standing === 'building' ? 'work' : 'done',
-    headline: view.standing === 'approved' ? 'Plan approved' : view.standing === 'building' ? 'Being built' : 'Built',
+    headline: partly ? 'Partly approved' : view.standing === 'approved' ? 'Plan approved' : view.standing === 'building' ? 'Being built' : 'Built',
     version: view.standing === 'approved' && view.approvedVersion !== null ? `version ${view.approvedVersion}` : null,
     sentence,
-    offersArchive: offer !== null,
+    done: offer !== null,
     approve,
     changing,
     stopped: buildStoppedWords(build),

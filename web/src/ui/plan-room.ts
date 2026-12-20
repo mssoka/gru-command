@@ -944,7 +944,6 @@ export class PlanRoomView {
         this.showPane('doc');
         this.blueprint.showApprove();
       },
-      archive: () => void this.confirmArchive(),
     });
     // A phase-1 Blueprint is one text: what was decided is listed under it,
     // as a document lists it in its Decisions chapter.
@@ -2989,7 +2988,7 @@ export class PlanRoomView {
   private drawBand(): void {
     const drawn = this.bandDrawn;
     if (drawn === null) return;
-    this.standingBand.update(drawn.planId, { words: drawn.words, folded: this.chapters.folded, said: drawn.said, archiving: this.archiving });
+    this.standingBand.update(drawn.planId, { words: drawn.words, folded: this.chapters.folded, said: drawn.said });
   }
 
   /** Fold the walk away, back at the latest version with What changed? put
@@ -3057,14 +3056,13 @@ export class PlanRoomView {
     }
   }
 
-  /** Archive in the second header row on a plan not archived; the band's
-   * own Archive once the plan is done. */
+  /** Archive in the second header row on a plan not archived: the one
+   * Archive, a done plan's too (lead 2026-12-20). */
   private renderArchive(): void {
     const view = this.view;
     const open = view !== null && view.plan.status === 'planning';
     this.archiveRow.hidden = !open;
     this.archiveButton.disabled = this.archiving;
-    this.standingBand.setArchiving(this.archiving);
   }
 
   /** Archive's confirm, in GC's themed dialog: what archiving does to this
@@ -3074,10 +3072,6 @@ export class PlanRoomView {
     const view = this.view;
     if (view === null || view.plan.status !== 'planning' || this.archiving) return;
     const planId = view.plan.id;
-    // The band's Archive, or the header's button: a refusal puts the focus
-    // back on the one it came from.
-    const bandArchive = this.standingBand.archiveButton;
-    const fromBand = document.activeElement === bandArchive;
     const words = archiveWords(view.plan.name, archiveEffects(view, this.build?.planId === planId ? this.build : null, this.buildError));
     const accepted = await confirmModal({
       glyph: '🗄️', title: words.title, body: words.body, points: words.points, confirmLabel: 'Archive it', cancelLabel: 'Keep it open',
@@ -3103,14 +3097,13 @@ export class PlanRoomView {
       // The browser dropped the focus to the page while Archive was
       // disabled: it goes back to Archive, to try again or move on from.
       if (document.activeElement === null || document.activeElement === document.body) {
-        const again = fromBand && !bandArchive.hidden && this.standingBand.root.hidden === false ? bandArchive : this.archiveButton;
-        again.focus({ preventScroll: true });
+        this.archiveButton.focus({ preventScroll: true });
       }
       return;
     }
     // The button goes with the plan's open state: the focus moves to the
     // Blueprint pane it stood in, not to the page's start.
-    const hadFocus = document.activeElement === this.archiveButton || document.activeElement === bandArchive || document.activeElement === document.body;
+    const hadFocus = document.activeElement === this.archiveButton || document.activeElement === document.body;
     this.renderAll();
     if (hadFocus) this.docPane.focus({ preventScroll: true });
     void this.readPlans();
