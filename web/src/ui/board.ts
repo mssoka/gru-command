@@ -745,14 +745,14 @@ export class BoardView {
     for (const item of [...items.slice(lost.index), ...items.slice(0, lost.index).reverse(), surface]) {
       const control = firstControlIn(item);
       if (control !== null) {
-        control.focus();
+        control.focus({ preventScroll: true });
         return;
       }
     }
     const head = lost.surface === 'band' ? this.ownerMount.querySelector<HTMLElement>('#board-owner-head') : mustGet('notification-bell');
     if (head === null) return;
     if (lost.surface === 'band') head.tabIndex = -1;
-    head.focus();
+    head.focus({ preventScroll: true });
   }
 
   private summaryKeyOf(row: OwnerPlanRow): string {
@@ -1053,7 +1053,10 @@ export class BoardView {
     }
     // Focus preservation across live pushes: the control the operator was
     // on keeps its place (stable focus keys), so a snapshot update never
-    // steals focus or resets a disclosure mid-interaction.
+    // steals focus or resets a disclosure mid-interaction. Every restore in
+    // a render focuses with preventScroll: a plain focus() scrolls the
+    // control into view, so an owner who scrolled away from FOR YOU was
+    // pulled back to it on every push (#791).
     const focusKey = this.captureFocusKey();
     const ownerFocus = captureOwnerFocusKey(this.ownerMount);
     this.currentSections = null; // one fresh derivation per render
@@ -1188,7 +1191,7 @@ export class BoardView {
       ...this.boardNav.querySelectorAll<HTMLElement>('[data-focus-key]'),
     ]) {
       if (node.dataset.focusKey === key) {
-        node.focus();
+        node.focus({ preventScroll: true });
         return;
       }
     }
@@ -1201,7 +1204,7 @@ export class BoardView {
     if (key === `nav:${PLANS_NAV_ID}` || key.startsWith('plans:')) {
       const all = this.plansMount.querySelector<HTMLElement>('.board-plans__all') // a hidden band is empty
         ?? this.mount.querySelector<HTMLElement>(`#${PLANS_FOLDED_ID}`);
-      (key.startsWith('plans:') && all !== null ? all : this.boardNav.querySelector<HTMLElement>('.board-nav__link[data-nav="in-flight"]'))?.focus();
+      (key.startsWith('plans:') && all !== null ? all : this.boardNav.querySelector<HTMLElement>('.board-nav__link[data-nav="in-flight"]'))?.focus({ preventScroll: true });
       return;
     }
     // The exact control is gone. Focus must land somewhere intentional,
@@ -1219,7 +1222,7 @@ export class BoardView {
       // key; if it vanished mid-render, focus falls back to the COLD
       // shortcut, never <body>.
       const navId = sectionKey[1] === 'cold-binned' ? 'cold' : sectionKey[1];
-      this.boardNav.querySelector<HTMLElement>(`.board-nav__link[data-nav="${navId}"]`)?.focus();
+      this.boardNav.querySelector<HTMLElement>(`.board-nav__link[data-nav="${navId}"]`)?.focus({ preventScroll: true });
       return;
     }
     let jobId: string | null = null;
@@ -1234,18 +1237,18 @@ export class BoardView {
         `.board-band[data-section="${section}"] .board-band__more`,
       );
       if (toggle !== null && toggle.getAttribute('aria-expanded') === 'false') {
-        toggle.focus();
+        toggle.focus({ preventScroll: true });
         return;
       }
       const navLink = this.boardNav.querySelector<HTMLElement>(`.board-nav__link[data-nav="${section}"]`);
       if (navLink !== null) {
-        navLink.focus();
+        navLink.focus({ preventScroll: true });
         return;
       }
     }
     // Last resort: the row exists but its section could not be resolved
     // (defensive) — the collapsed disclosures, then anything stable.
-    this.mount.querySelector<HTMLElement>('.board-band__more')?.focus();
+    this.mount.querySelector<HTMLElement>('.board-band__more')?.focus({ preventScroll: true });
   }
 
   private measureNav(): void {
@@ -1380,7 +1383,7 @@ export class BoardView {
   private refocusAction(focusKey: string): void {
     for (const node of this.ownerMount.querySelectorAll<HTMLElement>('[data-action-id],[data-owner-focus-key]')) {
       if (node.dataset.actionId === focusKey || node.dataset.ownerFocusKey === focusKey) {
-        node.focus();
+        node.focus({ preventScroll: true });
         return;
       }
     }
@@ -1909,7 +1912,7 @@ export class BoardView {
     }
     const body = dialog.querySelector<HTMLElement>('.board-lessons-sheet__body');
     if (body !== null && scrollTop > 0) body.scrollTop = scrollTop;
-    if (focusKey !== null) dialog.querySelector<HTMLElement>(`[data-sheet-focus="${CSS.escape(focusKey)}"]`)?.focus();
+    if (focusKey !== null) dialog.querySelector<HTMLElement>(`[data-sheet-focus="${CSS.escape(focusKey)}"]`)?.focus({ preventScroll: true });
   }
 
   private lessonSheetContent(id: string, current: ProposalRowState): HTMLElement {
@@ -4558,7 +4561,7 @@ export class BoardView {
   private restoreListFocus(list: HTMLElement, key: string): void {
     for (const node of list.querySelectorAll<HTMLElement>('[data-focus-key],[data-owner-focus-key]')) {
       if (node.dataset.focusKey === key || node.dataset.ownerFocusKey === key) {
-        node.focus();
+        node.focus({ preventScroll: true });
         return;
       }
     }
@@ -5214,7 +5217,7 @@ export class BoardView {
     const target = [...root.querySelectorAll<HTMLElement>('[data-focus-target="card"]')].find(
       (node) => node.dataset.notificationId === notificationId,
     );
-    target?.focus();
+    target?.focus({ preventScroll: true });
   }
 
   /**
@@ -5636,7 +5639,7 @@ function restoreOwnerFocusKey(key: string | null, root: HTMLElement): void {
   if (target !== undefined) {
     // Already on the restored control: never re-run the fallback (which
     // would steal focus to the card the moment the control is focused).
-    if (document.activeElement !== target) target.focus();
+    if (document.activeElement !== target) target.focus({ preventScroll: true });
     return;
   }
   // The focused control may no longer render (an option just recorded, or
@@ -5647,7 +5650,7 @@ function restoreOwnerFocusKey(key: string | null, root: HTMLElement): void {
     const fallback = [...root.querySelectorAll<HTMLElement>('[data-focus-target="card"]')].find(
       (node) => node.dataset.notificationId === id,
     );
-    fallback?.focus();
+    fallback?.focus({ preventScroll: true });
   }
 }
 
