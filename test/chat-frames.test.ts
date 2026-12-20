@@ -52,8 +52,45 @@ const ABOUT_SERVER_VERDICTS: readonly (readonly [unknown, boolean])[] = [
   [{ type: 'refused', client_msg_id: 'a-11', code: 'about_not_open', message: '' }, false],
   [{ type: 'refused', client_msg_id: 'a-12', code: 'about_not_open' }, false],
 ];
-const ABOUT_CLIENT_CORPUS = ABOUT_CLIENT_VERDICTS.map(([frame]) => frame);
-const ABOUT_SERVER_CORPUS = ABOUT_SERVER_VERDICTS.map(([frame]) => frame);
+/** Gru's "How it works" drawings (2026-12-20): the `explainer` card frame
+ * and "Ask Gru about this step" (`about` kind `explainer` with its `step`). */
+const EXPLAINER_ID = 'exp-0123456789ab';
+const EXPLAINER_CLIENT_VERDICTS: readonly (readonly [unknown, boolean])[] = [
+  [{ type: 'user', text: 'Why does Perkins look first?', client_msg_id: 'e-1', epoch: 0, about: { kind: 'explainer', id: EXPLAINER_ID, step: 'review' } }, true],
+  // A title the browser adds is not part of the reference: dropped.
+  [{ type: 'user', text: 'x', client_msg_id: 'e-2', epoch: 0, about: { kind: 'explainer', id: EXPLAINER_ID, step: 'review', title: 'forged' } }, true],
+  [{ type: 'user', text: 'x', client_msg_id: 'e-3', epoch: 0, about: { kind: 'explainer', id: EXPLAINER_ID, step: 's'.repeat(64) } }, true],
+  [{ type: 'user', text: 'x', client_msg_id: 'e-4', epoch: 0, about: { kind: 'explainer', id: EXPLAINER_ID, step: 's'.repeat(65) } }, false],
+  // The step is required with a drawing, and refused with the other kinds.
+  [{ type: 'user', text: 'x', client_msg_id: 'e-5', epoch: 0, about: { kind: 'explainer', id: EXPLAINER_ID } }, false],
+  [{ type: 'user', text: 'x', client_msg_id: 'e-6', epoch: 0, about: { kind: 'explainer', id: EXPLAINER_ID, step: '' } }, false],
+  [{ type: 'user', text: 'x', client_msg_id: 'e-7', epoch: 0, about: { kind: 'explainer', id: EXPLAINER_ID, step: 3 } }, false],
+  [{ type: 'user', text: 'x', client_msg_id: 'e-8', epoch: 0, about: { kind: 'notification', id: 'notif-1', step: 'review' } }, false],
+  [{ type: 'user', text: 'x', client_msg_id: 'e-9', epoch: 0, about: { kind: 'pr', id: 'owner-pr:j-1', step: 'review' } }, false],
+  [{ type: 'user', text: ' ', client_msg_id: 'e-10', epoch: 0, about: { kind: 'explainer', id: EXPLAINER_ID, step: 'review' } }, false],
+];
+const EXPLAINER_SERVER_VERDICTS: readonly (readonly [unknown, boolean])[] = [
+  [{ type: 'explainer', id: EXPLAINER_ID, title: 'How a heist gets merged', steps: 4, seq: 9 }, true],
+  [{ type: 'explainer', id: EXPLAINER_ID, title: 't'.repeat(120), steps: 1, seq: 9, at: '2026-12-20T10:00:00.000Z' }, true],
+  [{ type: 'explainer', id: EXPLAINER_ID, title: 't'.repeat(121), steps: 4, seq: 9 }, false],
+  [{ type: 'explainer', id: EXPLAINER_ID, title: '', steps: 4, seq: 9 }, false],
+  [{ type: 'explainer', id: 'exp-0123456789AB', title: 'x', steps: 4, seq: 9 }, false],
+  [{ type: 'explainer', id: 'exp-0123456789abc', title: 'x', steps: 4, seq: 9 }, false],
+  [{ type: 'explainer', id: 'notif-1', title: 'x', steps: 4, seq: 9 }, false],
+  [{ type: 'explainer', id: EXPLAINER_ID, title: 'x', steps: 0, seq: 9 }, false],
+  [{ type: 'explainer', id: EXPLAINER_ID, title: 'x', steps: 1.5, seq: 9 }, false],
+  [{ type: 'explainer', id: EXPLAINER_ID, title: 'x', steps: '4', seq: 9 }, false],
+  [{ type: 'explainer', id: EXPLAINER_ID, title: 'x', seq: 9 }, false],
+  [{ type: 'explainer', id: EXPLAINER_ID, title: 'x', steps: 4 }, false],
+  [{ type: 'explainer', id: EXPLAINER_ID, title: 'x', steps: 4, seq: 9, at: 'now' }, false],
+  [{ type: 'user', text: 'Why?', client_msg_id: 'e-1', seq: 10, about: { kind: 'explainer', id: EXPLAINER_ID, step: 'review', title: 'How a heist gets merged · Perkins reviews it' } }, true],
+  // The logged form keeps the step with a drawing, and only with a drawing.
+  [{ type: 'user', text: 'Why?', client_msg_id: 'e-2', seq: 10, about: { kind: 'explainer', id: EXPLAINER_ID, title: 'How a heist gets merged' } }, false],
+  [{ type: 'user', text: 'Why?', client_msg_id: 'e-3', seq: 10, about: { kind: 'notification', id: 'n', step: 'review', title: 'Merge #42?' } }, false],
+];
+
+const ABOUT_CLIENT_CORPUS = [...ABOUT_CLIENT_VERDICTS, ...EXPLAINER_CLIENT_VERDICTS].map(([frame]) => frame);
+const ABOUT_SERVER_CORPUS = [...ABOUT_SERVER_VERDICTS, ...EXPLAINER_SERVER_VERDICTS].map(([frame]) => frame);
 
 const CLIENT_CORPUS: readonly unknown[] = [
   // valid exemplars
@@ -277,6 +314,23 @@ describe('chat frame parser parity with the web contract module', () => {
     // The server builds the logged form with the resolved title; it parses whole.
     const logged = withSeq({ type: 'user', text: 'Why?', client_msg_id: 'a-1', epoch: 0, about: { kind: 'notification', id: 'notif-1', title: 'Merge #42?' } }, 9);
     expect(web.parseServerFrame(logged)).toEqual(logged);
+  });
+
+  it('explainer cards and questions about a step: the stated verdicts, and the step rides only with a drawing', () => {
+    for (const [index, [input, valid]] of EXPLAINER_CLIENT_VERDICTS.entries()) {
+      expect(parseClientFrame(input) !== null, `explainer client #${index}`).toBe(valid);
+    }
+    for (const [index, [input, valid]] of EXPLAINER_SERVER_VERDICTS.entries()) {
+      expect(parseServerFrame(input) !== null, `explainer server #${index}`).toBe(valid);
+    }
+    expect(parseClientFrame(EXPLAINER_CLIENT_VERDICTS[1]![0])).toEqual({
+      type: 'user', text: 'x', client_msg_id: 'e-2', epoch: 0, about: { kind: 'explainer', id: EXPLAINER_ID, step: 'review' },
+    });
+    // The server builds both durable forms; the web validator takes them whole.
+    const card = withSeq({ type: 'explainer', id: EXPLAINER_ID, title: 'How a heist gets merged', steps: 4 }, 11, '2026-12-20T10:00:00.000Z');
+    expect(web.parseServerFrame(card)).toEqual(card);
+    const asked = withSeq({ type: 'user', text: 'Why?', client_msg_id: 'e-1', epoch: 0, about: { kind: 'explainer', id: EXPLAINER_ID, step: 'review', title: 'How a heist gets merged · Perkins reviews it' } }, 12);
+    expect(web.parseServerFrame(asked)).toEqual(asked);
   });
 
   it('every frame the server can emit validates against the WEB validator', () => {
