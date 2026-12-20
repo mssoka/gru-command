@@ -295,12 +295,20 @@ test.describe("Gru's How it works", () => {
     // stops (the page may be zoomed, so the limit is read, not assumed).
     const width = async (): Promise<number> => Math.round((await chat.boundingBox())!.width);
     const pressToLimit = async (key: string): Promise<number> => {
+      // A window resize is laid out on the next frames; the presses come after.
+      await page.evaluate(() => new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
       await handle.focus();
-      for (let press = 0; press < 40; press += 1) await page.keyboard.press(key);
-      const limit = await width();
-      await page.keyboard.press(key);
-      expect(await width()).toBe(limit);
-      return limit;
+      await expect(handle).toBeFocused();
+      let last = -1;
+      // Press in fives until five presses move nothing: the limit.
+      await expect.poll(async () => {
+        for (let press = 0; press < 5; press += 1) await page.keyboard.press(key);
+        const now = await width();
+        const stopped = now === last;
+        last = now;
+        return stopped;
+      }).toBe(true);
+      return last;
     };
     const narrowest = await pressToLimit('ArrowLeft');
     await fitsTheChat(card);
