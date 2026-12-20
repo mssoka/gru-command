@@ -10,12 +10,17 @@
  */
 
 import {
+  MAX_ABOUT_ID_CHARS,
+  MAX_ABOUT_TITLE_CHARS,
   MAX_ATTACHMENTS_PER_MESSAGE,
   MAX_ATTACHMENT_NAME_CHARS,
   MAX_ATTACHMENT_PATH_CHARS,
   WS_PATH,
   parseServerFrame,
   type AttachmentChip,
+  type ChatAbout,
+  type RefusedFrame,
+  type UserRefusalCode,
   type ContextEventFrame,
   type ContextFrame,
   type ControlAction,
@@ -35,13 +40,21 @@ export type ConnectionState =
   | 'reconnecting'
   | 'offline';
 
-export type MessageStatus = 'queued' | 'sent' | 'acked';
+/** `refused`: the server would not take it (the FOR YOU row it is about is
+ * unknown or closed); it left the outbox and is never sent again. */
+export type MessageStatus = 'queued' | 'sent' | 'acked' | 'refused';
 
 export interface ChatMessage {
   readonly client_msg_id: string;
   readonly text: string;
   /** Attach chips (SPEC ruling 19): paths the agent reads itself. */
   readonly attachments?: readonly AttachmentChip[];
+  /** The FOR YOU row it is about ("Ask Gru"). Only `kind` and `id` go on
+   * the wire; the title draws the bubble's chip until the server's own
+   * title replaces it on replay. */
+  readonly about?: ChatAbout;
+  /** Why a `refused` message was not sent, in the server's words. */
+  refusal?: string;
   /** Epoch in which this message actually left the browser. */
   epoch?: number;
   status: MessageStatus;
@@ -105,6 +118,42 @@ export interface SocketLike {
 }
 
 export type WebSocketCtor = new (url: string) => SocketLike;
+
+/** The chat cannot take an "Ask Gru" message right now (not connected,
+ * catching up, another tab holds the pen, a compaction or New chat is under
+ * way). Nothing was sent or queued: the words stay where the owner typed. */
+export class ChatUnavailableError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'ChatUnavailableError';
+  }
+}
+
+/** The server refused an "Ask Gru" message before logging it. */
+export class ChatRefusedError extends Error {
+  constructor(readonly code: UserRefusalCode, message: string) {
+    super(message);
+    this.name = 'ChatRefusedError';
+  }
+}
+
+/** An "Ask Gru" message that left the outbox without an ack: a New chat
+ * retired it, or the page was re-paired. Gru may or may not have it. */
+export class ChatUnconfirmedError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'ChatUnconfirmedError';
+  }
+}
+
+/** A stored `about` (outbox restore): the logged shape, bounded. */
+export function aboutValid(value: unknown): value is ChatAbout {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return false;
+  const about = value as Record<string, unknown>;
+  return (about.kind === 'notification' || about.kind === 'pr') &&
+    typeof about.id === 'string' && about.id !== '' && about.id.length <= MAX_ABOUT_ID_CHARS &&
+    typeof about.title === 'string' && about.title !== '' && about.title.length <= MAX_ABOUT_TITLE_CHARS;
+}
 
 /** Chip shape check shared by send() and the outbox restore (review r1:
  * an unvalidated restore could wedge the outbox on a malformed frame the
@@ -176,6 +225,11 @@ export class ChatClient {
   private readonly suppressedReplay: LoggedFrame[] = [];
   private readonly messages = new Map<string, ChatMessage>();
   private readonly outbox: string[] = [];
+  /** "Ask Gru" messages of this page awaiting their ack or refusal. */
+  private readonly askWaiters = new Map<string, {
+    readonly resolve: (outcome: { readonly at: string | null }) => void;
+    readonly reject: (error: Error) => void;
+  }>();
   private readonly timers = new Set<ReturnType<typeof setTimeout>>();
   private contextDeadline: ReturnType<typeof setTimeout> | null = null;
   /** Last inbound frame (any data, ping frames included). */
@@ -239,6 +293,7 @@ export class ChatClient {
 
   stop(): void {
     this.stopped = true;
+    this.settleAsks(() => new ChatUnconfirmedError('The chat closed before Gru confirmed your question. Look in the chat before asking again.'));
     for (const timer of this.timers) clearTimeout(timer);
     this.timers.clear();
     this.contextDeadline = null;
@@ -347,6 +402,89 @@ export class ChatClient {
     this.events.messageStatus({ ...message });
     this.flushOutbox();
     return { ...message };
+  }
+
+  /**
+   * FOR YOU "Ask Gru": send the owner's words about a row NOW, or refuse
+   * now. Unlike {@link send}, nothing is queued for a later connection: when
+   * the chat cannot take the words this throws {@link ChatUnavailableError}
+   * and the card keeps them. Accepted words take the ordinary path (outbox,
+   * ack, a resend after a dropped socket), so the bubble and Gru's turn are
+   * a typed message's. The returned promise resolves with the server's stamp
+   * on its ack, and rejects with {@link ChatRefusedError} when the server
+   * refuses the row, or {@link ChatUnconfirmedError} when the message is
+   * retired unacknowledged.
+   */
+  ask(text: string, about: ChatAbout): Promise<{ readonly at: string | null }> {
+    const trimmed = text.trim();
+    if (trimmed === '') throw new Error('empty message');
+    if (trimmed.length > MAX_MESSAGE_CHARS) {
+      throw new ChatUnavailableError(`Your question is ${trimmed.length.toLocaleString('en-GB')} characters; a chat message holds up to ${MAX_MESSAGE_CHARS.toLocaleString('en-GB')}, so nothing was sent.`);
+    }
+    if (!aboutValid(about)) throw new Error('invalid about (bad kind, id or title)');
+    const unavailable = this.askUnavailable();
+    if (unavailable !== null) throw new ChatUnavailableError(unavailable);
+    const message: ChatMessage = { client_msg_id: this.id(), text: trimmed, about, status: 'queued' };
+    this.messages.set(message.client_msg_id, message);
+    this.outbox.push(message.client_msg_id);
+    if (!this.persistOutbox()) {
+      this.messages.delete(message.client_msg_id);
+      this.outbox.pop();
+      throw new ChatUnavailableError('This browser could not keep the message, so nothing was sent.');
+    }
+    const settled = new Promise<{ readonly at: string | null }>((resolve, reject) => {
+      this.askWaiters.set(message.client_msg_id, { resolve, reject });
+    });
+    this.events.messageStatus({ ...message });
+    this.flushOutbox();
+    return settled;
+  }
+
+  /** Why an "Ask Gru" message cannot leave now (the gates {@link flushOutbox}
+   * sends behind), or null when it can. */
+  private askUnavailable(): string | null {
+    const socket = this.socket;
+    if (this.state !== 'open' || socket === null || socket.readyState !== SOCKET_OPEN || this.currentEpoch === null) {
+      return 'Gru’s chat is not connected, so nothing was sent.';
+    }
+    if (this.replaying) return 'Gru’s chat is still catching up, so nothing was sent. Try again in a moment.';
+    if (this.pendingNewChatRequest !== null || this.serverControlState === 'resetting') {
+      return 'Gru’s chat is starting a new chat, so nothing was sent. Try again in a moment.';
+    }
+    if (this.serverControlState === 'compacting') return 'Gru’s chat is compacting, so nothing was sent. Try again in a moment.';
+    if (this.serverWriter !== true) return 'Another tab holds Gru’s chat, so nothing was sent. Ask from that tab.';
+    return null;
+  }
+
+  /** Settle every waiting "Ask Gru" message the same way. */
+  private settleAsks(error: () => Error): void {
+    for (const waiter of this.askWaiters.values()) waiter.reject(error());
+    this.askWaiters.clear();
+  }
+
+  private settleAsk(id: string, at: string | undefined): void {
+    const waiter = this.askWaiters.get(id);
+    if (waiter === undefined) return;
+    this.askWaiters.delete(id);
+    waiter.resolve({ at: at ?? null });
+  }
+
+  /** The server refused a message about a FOR YOU row before logging it:
+   * it leaves the outbox for good, the bubble says why, and the card that
+   * asked keeps the words. */
+  private handleRefused(frame: RefusedFrame): void {
+    const message = this.messages.get(frame.client_msg_id);
+    this.messages.delete(frame.client_msg_id);
+    this.removeFromOutbox(frame.client_msg_id);
+    if (message !== undefined && message.status !== 'acked') {
+      message.status = 'refused';
+      message.refusal = frame.message;
+      this.events.messageStatus({ ...message });
+    }
+    const waiter = this.askWaiters.get(frame.client_msg_id);
+    if (waiter === undefined) return;
+    this.askWaiters.delete(frame.client_msg_id);
+    waiter.reject(new ChatRefusedError(frame.code, frame.message));
   }
 
   requestControl(action: ControlAction): string {
@@ -563,6 +701,11 @@ export class ChatClient {
       return;
     }
 
+    if (frame.type === 'refused') {
+      this.handleRefused(frame);
+      return;
+    }
+
     if (frame.type === 'error' && frame.fatal === true) {
       this.stopped = true;
       this.events.fatal(frame.message);
@@ -591,6 +734,7 @@ export class ChatClient {
         this.events.messageStatus({ ...message });
         this.removeFromOutbox(frame.client_msg_id);
       }
+      this.settleAsk(frame.client_msg_id, frame.at);
       this.bumpSeq(frame.seq);
       return;
     }
@@ -606,6 +750,7 @@ export class ChatClient {
     if (frame.seq <= this.lastSeenSeq) return;
     this.bumpSeq(frame.seq);
     if (frame.type === 'user') {
+      this.settleAsk(frame.client_msg_id, frame.at);
       const local = this.messages.get(frame.client_msg_id);
       if (local && local.status !== 'acked') {
         local.status = 'acked';
@@ -653,6 +798,7 @@ export class ChatClient {
           this.messages.delete(id);
           outboxChanged = true;
           initialEpochPruned = true;
+          this.retireAsk(id);
         } else if (message.status === 'sent' && this.reconnectPending) {
           message.status = 'queued';
           this.events.messageStatus({ ...message });
@@ -669,6 +815,7 @@ export class ChatClient {
         if (message.status !== 'queued' || message.epoch !== undefined) {
           this.messages.delete(id);
           outboxChanged = true;
+          this.retireAsk(id);
         }
       }
       this.events.epochChange?.(snapshot.epoch);
@@ -765,6 +912,14 @@ export class ChatClient {
     if (pendingNewChatCleared || snapshot.state === 'idle') this.flushOutbox();
   }
 
+  /** A waiting "Ask Gru" message a New chat retired unacknowledged. */
+  private retireAsk(id: string): void {
+    const waiter = this.askWaiters.get(id);
+    if (waiter === undefined) return;
+    this.askWaiters.delete(id);
+    waiter.reject(new ChatUnconfirmedError('A new chat started before Gru confirmed your question. Look in the chat before asking again.'));
+  }
+
   private restoreSuppressedReplay(): void {
     for (const frame of this.suppressedReplay.splice(0)) {
       if (frame.type === 'ack') {
@@ -775,9 +930,11 @@ export class ChatClient {
           this.events.messageStatus({ ...message });
           this.removeFromOutbox(frame.client_msg_id);
         }
+        this.settleAsk(frame.client_msg_id, frame.at);
         continue;
       }
       if (frame.type === 'user') {
+        this.settleAsk(frame.client_msg_id, frame.at);
         const local = this.messages.get(frame.client_msg_id);
         if (local && local.status !== 'acked') {
           local.status = 'acked';
@@ -833,6 +990,8 @@ export class ChatClient {
         client_msg_id: message.client_msg_id,
         epoch: this.currentEpoch,
         ...(message.attachments !== undefined ? { attachments: message.attachments } : {}),
+        // The row by id only: the server resolves its facts and title.
+        ...(message.about !== undefined ? { about: { kind: message.about.kind, id: message.about.id } } : {}),
       };
       const previousEpoch = message.epoch;
       message.status = 'sent';
@@ -884,6 +1043,7 @@ export class ChatClient {
     client_msg_id: string;
     text: string;
     attachments?: readonly AttachmentChip[];
+    about?: ChatAbout;
     epoch?: number;
     status: 'queued' | 'sent';
   }> {
@@ -896,6 +1056,7 @@ export class ChatClient {
         client_msg_id: string;
         text: string;
         attachments?: readonly AttachmentChip[];
+        about?: ChatAbout;
         epoch?: number;
         status: 'queued' | 'sent';
       }> = [];
@@ -911,9 +1072,14 @@ export class ChatClient {
             client_msg_id: string;
             text: string;
             attachments?: unknown;
+            about?: unknown;
             epoch?: unknown;
             status?: unknown;
           };
+          // A message about a FOR YOU row is never sent without its row: a
+          // stored one whose row no longer reads is dropped whole.
+          if (record.about !== undefined && !aboutValid(record.about)) continue;
+          const about = record.about as ChatAbout | undefined;
           // Validate EACH record independently: one hostile attachments
           // value must not throw away healthy siblings. Invalid chips
           // degrade to text-only and overlong text to attachments-only;
@@ -926,6 +1092,7 @@ export class ChatClient {
               ? record.attachments
               : undefined;
           if (text === '' && attachments === undefined) continue;
+          if (about !== undefined && text === '') continue;
           const epoch =
             typeof record.epoch === 'number' &&
             Number.isSafeInteger(record.epoch) &&
@@ -936,6 +1103,7 @@ export class ChatClient {
             client_msg_id: record.client_msg_id,
             text,
             ...(attachments !== undefined ? { attachments } : {}),
+            ...(about !== undefined ? { about } : {}),
             ...(epoch !== undefined ? { epoch } : {}),
             // Old persisted shapes omitted status; treating those as never
             // sent preserves the pre-epoch never-lose behavior.
@@ -997,6 +1165,7 @@ export class ChatClient {
           client_msg_id: m.client_msg_id,
           text: m.text,
           ...(m.attachments !== undefined ? { attachments: m.attachments } : {}),
+          ...(m.about !== undefined ? { about: m.about } : {}),
           ...(m.epoch !== undefined ? { epoch: m.epoch } : {}),
           status: m.status,
         }));

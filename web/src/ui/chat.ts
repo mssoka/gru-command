@@ -19,6 +19,7 @@
 import type { ChatMessage, ConnectionState } from '../lib/chat-client.js';
 import type {
   AttachmentChip,
+  ChatAbout,
   ContextEventFrame,
   ContextFrame,
   ControlAction,
@@ -925,15 +926,20 @@ export class ChatView {
       this.log.append(bubble);
     }
     bubble.replaceChildren();
+    // A message about a FOR YOU row (FOR YOU "Ask Gru") names its card first.
+    if (message.about !== undefined) bubble.append(renderAboutChip(message.about));
     if (message.text !== '') bubble.append(el('div', 'msg__text', message.text));
     for (const chip of message.attachments ?? []) bubble.append(renderBubbleChip(chip));
     bubble.classList.toggle('msg--queued', message.status === 'queued');
+    bubble.classList.toggle('msg--refused', message.status === 'refused');
     const meta =
       message.status === 'queued'
         ? 'queued — sends on reconnect'
         : message.status === 'sent'
           ? 'sent…'
-          : null;
+          : message.status === 'refused'
+            ? `not sent — ${message.refusal ?? 'the server refused it'}`
+            : null;
     if (meta !== null) bubble.append(el('span', 'msg__meta', meta));
     // The time arrives with the server's ack (or with the replayed message).
     const at = stampMs(message.at);
@@ -981,6 +987,7 @@ export class ChatView {
             text: frame.text,
             status: 'acked',
             ...(frame.attachments !== undefined ? { attachments: frame.attachments } : {}),
+            ...(frame.about !== undefined ? { about: frame.about } : {}),
             ...(frame.at !== undefined ? { at: frame.at } : {}),
           },
           live,
@@ -1392,6 +1399,18 @@ export class ChatView {
 }
 
 /** A chip pill inside a sent bubble (path on hover/title). */
+/** The card an "Ask Gru" message is about, on its bubble: the row's title
+ * (the server's own once logged), read as "About: …". */
+function renderAboutChip(about: ChatAbout): HTMLElement {
+  const chip = el('span', `about-chip about-chip--${about.kind}`);
+  chip.dataset.aboutId = about.id;
+  const icon = el('span', 'about-chip__icon', about.kind === 'pr' ? '🔀' : '🔔');
+  icon.setAttribute('aria-hidden', 'true');
+  chip.append(icon, el('span', 'about-chip__label', 'About: '), el('span', 'about-chip__title', about.title));
+  chip.title = about.title;
+  return chip;
+}
+
 function renderBubbleChip(chip: AttachmentChip): HTMLElement {
   const pill = el('span', `attach-chip attach-chip--sent attach-chip--${chip.kind}`);
   pill.title = chip.path;
