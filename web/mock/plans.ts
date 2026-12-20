@@ -105,7 +105,7 @@ import {
 } from '../../src/plans/research.js';
 import { hasVisibleCharacters } from '../src/lib/visible-text.js';
 import { hasRefusedReasonChars } from '../../src/notifications/owner-language.js';
-import { PANTRY_BUILD, PANTRY_NEW_REPO_BUILD, PANTRY_ONE_HEIST_BUILD, pantryPalDocument, pantryWideBuild } from './plan-examples.js';
+import { PANTRY_BUILD, PANTRY_NEW_REPO_BUILD, PANTRY_ONE_HEIST_BUILD, pantryPalDocument, pantryPalFamilyFlow, pantryWideBuild } from './plan-examples.js';
 import { checkDrawing, drawingSvg, DrawingError, type Drawing, type DrawingTheme } from '../../src/plans/drawing.js';
 import {
   PICTURE_FILE_MAX_BYTES, PICTURE_KEY_RESERVED_MESSAGE, PLAN_PICTURE_BYTES_MAX, PLAN_PICTURES_MAX,
@@ -286,6 +286,10 @@ const MORE_REQUIREMENTS: readonly { readonly id: string; readonly text: string }
  * or only the crew's points, as a Blueprint written before the plain
  * opening has it. */
 let todayShape: 'none' | 'plain' | 'old' = 'none';
+/** Her first draft draws Pantry Pal for a whole family, six lanes tall
+ * (`/__plan-flow-tall`, plan-examples.ts `pantryPalFamilyFlow`), in place
+ * of Pantry Pal's three. */
+let tallFlow = false;
 const TODAY_TEXT: Readonly<Record<'plain' | 'old', string>> = {
   plain: 'Pantry Pal already has a shopping list, but it lives on one phone only. Nothing yet shares it with a second phone, so two people cannot see the same list.\n\n**For the crew:**\n\n- `src/list/store.ts` keeps the list in the phone\'s `localStorage` under `pantry`.\n- `src/app.tsx` renders it; there is no server, no sign-in and no service worker.\n- `npm test` runs Vitest over `src/**/*.test.ts`.',
   old: '- `src/list/store.ts` keeps the list in the phone\'s `localStorage` under `pantry`.\n- `src/app.tsx` renders it; there is no server, no sign-in and no service worker.',
@@ -907,7 +911,7 @@ async function serveTurn(entry: MockPlan, mine: number): Promise<boolean> {
     // The cards she just asked (including a stakes card already answered) are
     // what this turn read; the first write knows them and wakes no follow-up.
     entry.turnRead = answersOf(entry);
-    const opening = pantryPalDocument(last?.body ?? null);
+    const opening = tallFlow ? { ...pantryPalDocument(last?.body ?? null), flow: pantryPalFamilyFlow() } : pantryPalDocument(last?.body ?? null);
     writeBlueprint(entry, todayShape === 'none' ? opening : { ...opening, sections: { ...(opening['sections'] as Record<string, unknown>), today: TODAY_TEXT[todayShape] } });
   } else if (current !== null) {
     const notes = heard.map((message) => message.body.replaceAll('\n', ' ')).join(' / ');
@@ -3789,6 +3793,10 @@ export function planControl(path: string, query: URLSearchParams = new URLSearch
     for (const entry of plans.values()) emit(entry, { type: 'plan' });
     return true;
   }
+  if (path === '/__plan-flow-tall') {
+    tallFlow = true;
+    return true;
+  }
   if (path === '/__plan-draft-next') {
     draftNext = true;
     return true;
@@ -4253,6 +4261,7 @@ export function resetPlans(): void {
   buildSize = 5;
   buildRequirements = 4;
   todayShape = 'none';
+  tallFlow = false;
   gameDevMode = 'off';
   buildStates.clear();
   buildMergedAt.clear();

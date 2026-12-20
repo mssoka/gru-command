@@ -128,6 +128,10 @@ const WIDE_STRIP = 28;
 const MORE_STEP = 0.8;
 const LARGE_FLOOR = 0.75;
 const PHONE_FLOOR = 0.8;
+/** The least a step's panel beside the road may be given in the large view
+ * on a desktop (see windowRoom): in a window shorter than the road's top
+ * and this, the view scrolls rather than squeeze the panel to a sliver. */
+const PANEL_LEAST = 200;
 const PHONE = '(max-width: 640px)';
 /** A branch's words take taps on more than the words: at the large view's
  * smallest (LARGE_FLOOR) the target is still 24 px tall. */
@@ -650,8 +654,8 @@ export abstract class FlowDiagram {
   protected notes: Note[] = [];
   protected large = false;
   private layer: HTMLElement | null = null;
-  /** The large view's layer, watched for the window's size while a layer
-   * that asks for it (see {@link wholeInWindow}) is open. */
+  /** The large view's layer, watched for the window's size while it is
+   * open on a desktop (see windowRoom). */
   private watchedLayer: HTMLElement | null = null;
   private opener: HTMLElement | null = null;
   private inertBehind: HTMLElement[] = [];
@@ -808,14 +812,6 @@ export abstract class FlowDiagram {
    * gone or out of reach. */
   protected homeFocus(): HTMLElement {
     return this.largeButton;
-  }
-
-  /** Whether the large view on a desktop draws the road smaller (down to
-   * LARGE_FLOOR) so the whole view, the bar to the foot, fits the window
-   * without scrolling. Off for the Blueprint: its large view fits the
-   * window's width only. */
-  protected wholeInWindow(): boolean {
-    return false;
   }
 
   /** A step's lane colour: a person's, the app's, or behind the scenes. */
@@ -1180,7 +1176,10 @@ export abstract class FlowDiagram {
 
   /** How big the diagram is drawn (see MAX_SCALE). The large view fits the
    * window's width, not the column left beside an open panel: opening a
-   * step does not shrink the road, it scrolls to the step. */
+   * step does not shrink the road to that column, it scrolls to the step;
+   * on a desktop it also fits the window's height when it can (windowRoom),
+   * so a road the panel's column leaves wider than it, with ‹ and › under
+   * it, is drawn as much smaller as that strip takes. */
   private size(width: number, height: number): void {
     const phone = isPhone();
     if (!this.large) {
@@ -1208,18 +1207,24 @@ export abstract class FlowDiagram {
     this.scale = Math.min(MAX_SCALE, Math.max(phone ? PHONE_FLOOR : LARGE_FLOOR, whole === null ? fit : Math.min(fit, whole)));
   }
 
-  /** For a layer that asks for it ({@link wholeInWindow}), the scale at
-   * which the whole large view fits the window's height: the layer's room
-   * less its padding, the box's border and padding, all above the road
-   * (heading, bar), the frame round it (the strip for ‹ and › when the road
-   * is wider than its column, as beside an open step) and the foot under it
-   * (caption, a decision's ways, the key, what the layer adds there). Null
-   * otherwise. The layer's own size is watched, so a window made shorter or
-   * taller draws the road again; a foot that grows (a decision's ways on a
-   * second row) is the root's size, watched already. */
+  /** The large view on a desktop shows a whole drawing in the window when
+   * it can, the Blueprint's and Gru's alike (owner 2026-12-20: "we don't
+   * want users to learn 2 layouts"): the scale at which it fits the
+   * window's height, the layer's room less its padding, the box's border
+   * and padding, all above the road (heading, notes, bar), the frame round
+   * it (the strip for ‹ and › when the road is wider than its column, as
+   * beside an open step) and the foot under it (caption, a decision's
+   * ways, the key, what the layer adds there). The layer's own size is
+   * watched, so a window made shorter or taller draws the road again; a
+   * foot that grows (a decision's ways on a second row) or notes that come
+   * are the root's size, watched already.
+   *
+   * It also says how tall a step's panel beside the road may be: from the
+   * road's top to the window's foot (`--pf-panel-room`, plan-flow.css), so
+   * a longer panel scrolls inside itself and never makes the view scroll. */
   private windowRoom(width: number, height: number): number | null {
     const layer = this.layer;
-    if (!this.wholeInWindow() || layer === null || !(height > 0)) return null;
+    if (layer === null) return null;
     if (this.watchedLayer !== layer) {
       if (this.watchedLayer !== null) this.resize?.unobserve(this.watchedLayer);
       this.watchedLayer = layer;
@@ -1230,11 +1235,15 @@ export abstract class FlowDiagram {
     const px = (value: string): number => parseFloat(value) || 0;
     const layerStyle = getComputedStyle(layer);
     const boxStyle = getComputedStyle(box);
-    const edges = px(layerStyle.paddingTop) + px(layerStyle.paddingBottom) + px(boxStyle.borderTopWidth) + px(boxStyle.borderBottomWidth) +
-      px(boxStyle.paddingTop) + px(boxStyle.paddingBottom);
+    const bottomEdges = px(layerStyle.paddingBottom) + px(boxStyle.borderBottomWidth) + px(boxStyle.paddingBottom);
+    const edges = px(layerStyle.paddingTop) + px(boxStyle.borderTopWidth) + px(boxStyle.paddingTop) + bottomEdges;
     const root = this.root.getBoundingClientRect();
     const frame = this.frameBox.getBoundingClientRect();
     const foot = this.foot.getBoundingClientRect();
+    // Where the road's top is with the view scrolled to its top.
+    const frameTop = frame.top - layer.getBoundingClientRect().top + layer.scrollTop;
+    this.root.style.setProperty('--pf-panel-room', `${Math.max(PANEL_LEAST, Math.floor(layer.clientHeight - bottomEdges - frameTop))}px`);
+    if (!(height > 0)) return null;
     const besides = frame.top - root.top + (this.frameBox.offsetHeight - this.canvas.offsetHeight) + (foot.bottom - frame.bottom);
     const free = layer.clientHeight - edges - besides;
     if (!(free > 0)) return null;
@@ -1493,6 +1502,7 @@ export abstract class FlowDiagram {
   private select(id: string, by: OpenedBy): void {
     if (this.layout === null || !this.layout.graph.order.includes(id)) return;
     const was = this.selected;
+    const anew = was !== id || this.panel.hidden;
     this.selected = id;
     for (const [stepId, node] of this.nodes) {
       node.g.classList.toggle('is-sel', stepId === id);
@@ -1500,6 +1510,9 @@ export abstract class FlowDiagram {
     }
     this.fillPanel(id, was !== id);
     this.paintMode();
+    // A panel longer than its room scrolls inside itself: a step opened
+    // anew shows its own from the top, however far the last was scrolled.
+    if (anew) this.panel.scrollTop = 0;
     if (by === 'key' || (by === 'pointer' && isPhone())) this.panelBody.querySelector<HTMLElement>('.plan-flow__p-title')?.focus({ preventScroll: true });
     this.ensureVisible(id);
   }

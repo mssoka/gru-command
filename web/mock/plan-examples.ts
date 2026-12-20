@@ -208,6 +208,41 @@ const PHYSIO: PlanExample = {
   },
 };
 
+/** Pantry Pal for a whole family: six lanes (the most a flow holds), the
+ * decision and the steps behind the scenes of Pantry Pal's own flow, so its
+ * road is taller than a 1440 by 900 window's large view at full size. The
+ * mock planner draws it instead of Pantry Pal's after `/__plan-flow-tall`
+ * (web/mock/plans.ts); it names the same cards and assumptions. */
+export function pantryPalFamilyFlow(): Record<string, unknown> {
+  return {
+    lanes: [
+      { id: 'you', name: 'You' },
+      { id: 'app', name: 'Pantry Pal', app: true },
+      { id: 'kids', name: 'The kids' },
+      { id: 'partner', name: 'Your partner' },
+      { id: 'shop', name: 'The corner shop' },
+      { id: 'gran', name: 'Grandma' },
+    ],
+    steps: [
+      { id: 'start', icon: 'flag', lane: 'you', kind: 'start', title: 'Running low', what: 'It starts the way it always does: one of you notices the oat milk is nearly gone.', next: 'add' },
+      { id: 'add', icon: 'barcode', lane: 'you', kind: 'step', title: 'You add oat milk', sub: 'scan it or type it', what: 'You open Pantry Pal from your home screen and add oat milk. You signed in once with an emailed link, so there is no password.', next: 'save', unsure: 'sign-in', requirements: ['R3'] },
+      { id: 'save', icon: 'list', lane: 'app', kind: 'step', title: 'It goes on the shared list', sub: 'one list for the family', what: 'Pantry Pal puts oat milk on the one list the whole family shares.', next: 'server', unsure: 'data-storage', requirements: ['R1'] },
+      { id: 'server', icon: 'server', behind: true, kind: 'step', title: 'A small server keeps the list', sub: 'a coffee a month', what: 'The list lives on a small server, not on any one phone, so every phone shows the same thing.', next: 'buzz' },
+      { id: 'buzz', icon: 'bell', lane: 'kids', kind: 'step', title: 'The kids see it too', sub: 'on the family tablet', next: 'see', decidedBy: ['quiet-buzz'] },
+      { id: 'see', icon: 'eye', lane: 'partner', kind: 'step', title: 'Your partner sees it', sub: 'within a minute', what: "Your partner's phone shows oat milk on the list within a minute.", next: 'tick', decidedBy: ['sync-speed'], requirements: ['R2'] },
+      { id: 'tick', icon: 'check', lane: 'partner', kind: 'step', title: 'They tick it off', sub: 'in the shop', what: 'In the shop, your partner opens the list and ticks oat milk off. One tap.', next: 'signal' },
+      { id: 'signal', icon: 'signal', lane: 'partner', kind: 'decision', title: 'Signal in the shop?', what: 'Shops often have poor signal. Pantry Pal checks whether the tick can be sent now.', branches: [{ label: 'Yes', to: 'sync' }, { label: 'No signal', to: 'hold', side: true }], requirements: ['R4'] },
+      { id: 'sync', icon: 'sync', behind: true, kind: 'step', title: 'Sync sends the tick', sub: 'takes a second', next: 'update' },
+      { id: 'hold', icon: 'phone', lane: 'partner', kind: 'step', title: 'Their phone keeps the tick', sub: 'nothing is lost', what: 'No signal? Their phone keeps the tick safe, and they carry on.', next: 'retry', requirements: ['R4'] },
+      { id: 'retry', icon: 'clock', behind: true, kind: 'step', title: 'It tries again', sub: 'every few seconds', next: 'update', decidedBy: ['retry-often'] },
+      { id: 'update', icon: 'listcheck', lane: 'app', kind: 'step', title: 'The list updates', sub: 'for everyone', next: 'pack', decidedBy: ['newest-wins'] },
+      { id: 'pack', icon: 'basket', lane: 'shop', kind: 'step', title: 'The shop packs the rest', sub: 'what was not ticked', next: 'home' },
+      { id: 'home', icon: 'home', lane: 'gran', kind: 'step', title: 'Grandma sees it ticked off', sub: 'in big letters', next: 'end', requirements: ['R2'] },
+      { id: 'end', icon: 'done', lane: 'you', kind: 'end', title: 'No doubles bought', what: 'One shared picture of the pantry, so nobody buys a double.' },
+    ],
+  };
+}
+
 /** Pantry Pal, Saturday bread and Physio reminders, in the demo's order. */
 export const PLAN_EXAMPLES: readonly PlanExample[] = [PANTRY, BAKERY, PHYSIO];
 
