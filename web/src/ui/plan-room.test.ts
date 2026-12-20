@@ -730,6 +730,46 @@ describe('the Plan room page', () => {
     expect(dialog().open).toBe(false);
   });
 
+  it('groups the picker in BUILD\'s order — Needs you, In progress, Settled, Cold, Archived — keeping each plan\'s words, and leaves out a group with none (owner 2026-12-20)', async () => {
+    const h = harness();
+    const doneAt = (daysAgo: number): string => new Date(Date.now() - daysAgo * 86_400_000).toISOString();
+    const built = (id: string, name: string, at: string): PlanSummaryJson => ({
+      ...summary(id, name), blueprintRevision: 4, shape: 'agreed',
+      build: { total: 3, merged: 3, ready: 0, failed: 0, held: 0, started: true, unreadable: false, approvable: false, doneAt: at },
+    });
+    h.client.list.mockResolvedValue([
+      built('plan-0000000000d4', 'Physio', doneAt(3)),
+      summary(PLAN, 'Pantry Pal', 3),
+      { ...summary('plan-0000000000e5', 'Old trip'), status: 'archived' },
+      built('plan-0000000000f6', 'Bakery', doneAt(0)),
+      summary(OTHER, 'Invoice export'),
+      built('plan-000000000107', 'Garden', doneAt(9)),
+    ]);
+    await h.view.start();
+    h.forYou();
+    const picker = h.$<HTMLSelectElement>('#plan-picker');
+    const groups = (): string[][] => [...picker.querySelectorAll('optgroup')].map((group) => [group.label, ...[...group.querySelectorAll('option')].map((option) => option.textContent ?? '')]);
+    expect(groups()).toEqual([
+      ['Needs you', 'Pantry Pal · 1 for you'],
+      ['In progress', 'Invoice export · nothing waits'],
+      ['Settled', 'Bakery · nothing waits'],
+      ['Cold', 'Physio · nothing waits', 'Garden · nothing waits'],
+      ['Archived', 'Old trip · archived'],
+    ]);
+    // Every option sits in a group; the plan shown stays chosen and named.
+    expect(picker.querySelectorAll(':scope > option')).toHaveLength(0);
+    expect(picker.value).toBe(PLAN);
+    expect(picker.selectedOptions[0]?.textContent).toBe('Pantry Pal · 1 for you');
+    // Its cards answered elsewhere, nothing of it waits: it is in progress.
+    h.client.list.mockResolvedValue([summary(PLAN, 'Pantry Pal'), summary(OTHER, 'Invoice export')]);
+    picker.dispatchEvent(new Event('focus'));
+    await h.settle();
+    h.views.set(PLAN, { ...h.views.get(PLAN)!, questions: [] });
+    h.forYou();
+    expect(groups()).toEqual([['In progress', 'Pantry Pal · nothing waits', 'Invoice export · nothing waits']]);
+    expect(picker.value).toBe(PLAN);
+  });
+
   it('reads the plan list when the room starts, after a plan is started or archived, and when the picker opens; a plan event reads the plan, its messages and its build only', async () => {
     const h = harness();
     await h.view.start();

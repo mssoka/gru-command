@@ -46,6 +46,7 @@ import { mountPlanStageStrip, planStageRows, type PlanStageStrip } from './plan-
 import { PlanChapters, chapterOfPlace, openingChapter, type ChapterDot, type ChapterKey } from './plan-chapters.js';
 import { PlanForYouBand } from './plan-for-you.js';
 import { approvalAnswerWords, approvalLeavesSome, pickerCountWords, planOwnerRows, roomCounts, type RoomCounts } from '../lib/plan-for-you.js';
+import { PLAN_GROUP_LABELS, PLAN_GROUP_ORDER, planGroup, type PlanGroup } from '../lib/plan-band.js';
 import { liveOwnerRows, type OwnerRow } from '../lib/owner-band.js';
 import { confirmModal } from './modal.js';
 import { ChatTimeline } from './chat-timeline.js';
@@ -2160,36 +2161,57 @@ export class PlanRoomView {
 
   private renderPicker(): void {
     // The plan shown is named as its own reads have it: the list is read
-    // only when the picker opens. The counts are FOR YOU's.
+    // only when the picker opens. The counts are FOR YOU's. The plans are
+    // grouped as BUILD's bands are (plan-band.ts): Needs you, In progress,
+    // Settled, Cold, then Archived, leaving out a group with none.
     const shownView = this.view !== null && this.view.plan.id === this.planId ? this.view : null;
-    const options = this.plans.map((listed) => {
+    const now = Date.now();
+    const groups = new Map<PlanGroup, HTMLOptionElement[]>();
+    const put = (group: PlanGroup, option: HTMLOptionElement): void => {
+      groups.set(group, [...(groups.get(group) ?? []), option]);
+    };
+    for (const listed of this.plans) {
       const plan = shownView !== null && listed.id === shownView.plan.id
         ? { ...listed, name: shownView.plan.name, status: shownView.plan.status }
         : listed;
       // Its count is FOR YOU's, from BUILD's rows: the same as the band's.
-      const said = plan.status === 'archived' ? ' · archived' : pickerCountWords(this.pickerCounts.get(plan.id), this.ownerRowsNow !== null);
+      const count = this.pickerCounts.get(plan.id);
+      const said = plan.status === 'archived' ? ' · archived' : pickerCountWords(count, this.ownerRowsNow !== null);
       const option = el('option', '', `${plan.name}${said}`);
       option.value = plan.id;
-      return option;
-    });
+      put(planGroup(plan, { forYou: count ?? 0, now }), option);
+    }
     let shown = this.planId !== null && this.plans.some((plan) => plan.id === this.planId);
     if (this.planId !== null && !shown && this.view?.plan.id === this.planId) {
-      // Shown but not listed yet (just started): it is real, so it is named.
+      // Shown but not listed yet (just started): it is real, so it is named,
+      // first of the plans in progress.
       const option = el('option', '', this.view.plan.name);
       option.value = this.planId;
-      options.unshift(option);
+      const group: PlanGroup = this.view.plan.status === 'archived' ? 'archived' : 'in-flight';
+      groups.set(group, [option, ...(groups.get(group) ?? [])]);
       shown = true;
     }
-    if (this.planId !== null && !shown && options.length > 0) {
+    const nodes: (HTMLOptionElement | HTMLOptGroupElement)[] = PLAN_GROUP_ORDER.flatMap((group) => {
+      const options = groups.get(group) ?? [];
+      if (options.length === 0) return [];
+      const optgroup = el('optgroup');
+      optgroup.label = PLAN_GROUP_LABELS[group];
+      optgroup.append(...options);
+      return [optgroup];
+    });
+    if (this.planId !== null && !shown && nodes.length > 0) {
       // A plan that is not here is never listed: the picker asks for one.
       const pick = el('option', '', 'Pick a plan');
       pick.value = '';
       pick.disabled = true;
-      options.unshift(pick);
+      nodes.unshift(pick);
     }
     // Drawn again only when it changed: a list open on screen is left alone.
-    const said = (list: readonly HTMLOptionElement[]): string => JSON.stringify(list.map((option) => [option.value, option.textContent, option.disabled]));
-    if (said(options) !== said([...this.pickerSelect.options])) this.pickerSelect.replaceChildren(...options);
+    const said = (list: readonly HTMLOptionElement[]): string => JSON.stringify(list.map((option) => [
+      option.parentElement?.tagName === 'OPTGROUP' ? (option.parentElement as HTMLOptGroupElement).label : '', option.value, option.textContent, option.disabled,
+    ]));
+    const options = nodes.flatMap((node) => (node instanceof HTMLOptionElement ? [node] : [...node.querySelectorAll('option')]));
+    if (said(options) !== said([...this.pickerSelect.querySelectorAll('option')])) this.pickerSelect.replaceChildren(...nodes);
     this.pickerSelect.hidden = options.length === 0;
     this.pickerSelect.value = shown && this.planId !== null ? this.planId : '';
   }
