@@ -9,7 +9,7 @@
  * when the last card is answered.
  */
 
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { isValidSnapshot, type BoardSnapshot, type PlanBoardView } from '../lib/board-protocol.js';
 import type { PlanBlueprintJson, PlanViewJson, PlanViewQuestionJson } from '../lib/plan-client.js';
 import { BoardView } from './board.js';
@@ -98,8 +98,10 @@ describe('the PLANS band', () => {
     expect(band().previousElementSibling?.id).toBe('board-owner');
     expect(band().hidden).toBe(false);
     expect(band().getAttribute('aria-labelledby')).toBe('board-plans-head');
-    expect(document.getElementById('board-plans-head')?.textContent).toBe('PLANS7 plans');
+    // The head counts what the band lists, in its rows' words.
+    expect(document.getElementById('board-plans-head')?.textContent).toBe('PLANS7 in motion');
     expect(rows().map((row) => row.dataset.planId)).toEqual(['pantry', 'quiet-1', 'agreed', 'phase-one', 'quiet-2']);
+    expect(rows().map((row) => row.dataset.band)).toEqual(['needs-you', 'in-flight', 'in-flight', 'in-flight', 'in-flight']);
     const [pantry, garden, invoice, notes] = rows();
     // Decide: Margo drafts on beside the cards that wait, in coral with
     // their count; Build plan ahead.
@@ -155,8 +157,12 @@ describe('the PLANS band', () => {
     expect(buildChip('approvable')).toBe('build:now:work:Build plan, ready for you');
     expect(buildChip('no-build')).toBe('build:now:work:Build plan, next up');
     expect(band().querySelectorAll('[title]')).toHaveLength(0);
-    // The plans are counted as plans, built or not.
-    expect(document.getElementById('board-plans-head')?.textContent).toBe('PLANS5 plans');
+    // Built, with no time from the server: settled, after the plans in
+    // motion (a pull request ready and a build plan to approve wait on you).
+    expect(rows().map((candidate) => `${candidate.dataset.band}:${candidate.dataset.planId}`)).toEqual([
+      'needs-you:building', 'needs-you:approvable', 'in-flight:quiet', 'in-flight:no-build', 'settled:done',
+    ]);
+    expect(document.getElementById('board-plans-head')?.textContent).toBe('PLANS4 in motion · 1 settled today');
     // Heists that stopped or are held say so in coral beside the ready
     // count, seen and heard alike; a build with none says nothing.
     view.render(snapshot([
@@ -168,14 +174,14 @@ describe('the PLANS band', () => {
     expect(notes('stuck')).toEqual(['ready:1 ready for you to merge', 'stopped:1 stopped, 2 held']);
     expect(notes('held')).toEqual(['stopped:1 held']);
     expect(notes('fine')).toEqual([]);
-    expect(document.getElementById('board-plans-head')?.textContent).toBe('PLANS3 plans');
+    expect(document.getElementById('board-plans-head')?.textContent).toBe('PLANS3 in motion');
     // A build GC can't read says so, seen and heard, and offers nothing.
     view.render(snapshot([plan('unreadable', { name: 'Ledger', ...agreed, build: build({ total: 0, merged: 0, started: false, unreadable: true }), updatedAt: minutesAgo(1) })]));
     expect(heard(row('unreadable').querySelector<HTMLElement>('[data-step="build"]')!)).toBe('Build plan, GC can\'t tell how it stands');
     expect(row('unreadable').querySelector('[data-step="build"] .board-plan__mark')?.textContent).toBe(' · GC can\'t tell how it stands');
     expect(row('unreadable').querySelector('.board-plan__ready')).toBeNull();
     expect(row('unreadable').querySelector('.board-plan__stopped')).toBeNull();
-    expect(document.getElementById('board-plans-head')?.textContent).toBe('PLANS1 plan');
+    expect(document.getElementById('board-plans-head')?.textContent).toBe('PLANS1 in motion');
     expect(band().querySelectorAll('[title]')).toHaveLength(0);
   });
 
@@ -240,7 +246,8 @@ describe('the PLANS band', () => {
     const link = document.querySelector<HTMLAnchorElement>('#board-nav .board-nav__link[data-nav="plans"]');
     expect(link?.getAttribute('href')).toBe('#board-plans');
     expect(link?.textContent).toBe('Plans3');
-    expect(link?.title).toBe('Plans: 3 — jump to section');
+    expect(link?.title).toBe('Plans: 3 in motion — jump to section');
+    expect(link?.getAttribute('aria-label')).toBe('Plans 3: 3 in motion');
     view.render(snapshot(null));
     const unknown = document.querySelector<HTMLAnchorElement>('#board-nav .board-nav__link[data-nav="plans"]');
     expect(unknown?.textContent).toBe('Plans—');
@@ -257,7 +264,7 @@ describe('the PLANS band', () => {
     // Every plan in planning counts, not only the five the band shows.
     view.render(snapshot(['a', 'b', 'c', 'd', 'e', 'f', 'g'].map((id) => plan(id))));
     expect(document.querySelector('#board-nav .board-nav__link[data-nav="plans"]')?.textContent).toBe('Plans7');
-    expect(document.getElementById('board-plans-head')?.textContent).toBe('PLANS7 plans');
+    expect(document.getElementById('board-plans-head')?.textContent).toBe('PLANS7 in motion');
   });
 
   it('folds into the Empty row with no open plan, is hidden when the server sends no plans block, and says so when it could not read them', () => {
@@ -376,6 +383,104 @@ describe('the PLANS band', () => {
     view.render(snapshot(null));
     expect(document.activeElement?.classList.contains('board-plans__all')).toBe(true);
     expect(document.activeElement?.closest('.board-plans__unreadable')).not.toBeNull();
+  });
+});
+
+describe('a done plan settles, then goes cold, by itself (owner 2026-12-20)', () => {
+  /** Local times, so the day boundary is the machine's own, as BUILD's. */
+  const at = (day: number, hour: number): string => new Date(2026, 11, day, hour).toISOString();
+  const done = (id: string, name: string, doneAt: string): PlanBoardView => plan(id, {
+    name, blueprintRevision: 4, shape: 'agreed', updatedAt: doneAt,
+    build: { total: 5, merged: 5, ready: 0, failed: 0, held: 0, started: true, unreadable: false, approvable: false, doneAt },
+  });
+  const settledToday = done('bakery', 'Bakery', at(20, 9));
+  const coldYesterday = done('physio', 'Physio', at(19, 18));
+  const coldLastWeek = done('garden', 'Garden', at(12, 10));
+  const inMotion = [
+    plan('pantry', { name: 'Pantry Pal', openQuestions: 2, oldestWaitingAt: at(20, 14), updatedAt: at(20, 14) }),
+    plan('invoices', { name: 'Invoices', updatedAt: at(20, 13) }),
+  ];
+
+  beforeEach(() => {
+    mountBoardDom();
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(new Date(2026, 11, 20, 15, 0));
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it('lists the plans in motion, then the one settled today in the calm done look; the cold ones wait behind All plans, counted', () => {
+    const view = new BoardView(() => {});
+    view.render(snapshot([coldYesterday, settledToday, ...inMotion, coldLastWeek]));
+    expect(rows().map((row) => `${row.dataset.band}:${row.dataset.planId}`)).toEqual(['needs-you:pantry', 'in-flight:invoices', 'settled:bakery']);
+    const settled = rows()[2]!;
+    expect(settled.querySelector('.board-plan__settled')?.textContent).toBe('settled today');
+    expect(stages(settled)).toEqual(['shape:done:done:Shape ✓, agreed', 'decide:done:done:Decide ✓, none waiting', 'build:done:done:Build plan ✓, all 5 merged']);
+    expect(rows()[0]?.querySelector('.board-plan__settled')).toBeNull();
+    // The head and the shortcut name what is listed, in the same words.
+    expect(document.getElementById('board-plans-head')?.textContent).toBe('PLANS2 in motion · 1 settled today');
+    const link = document.querySelector<HTMLAnchorElement>('#board-nav .board-nav__link[data-nav="plans"]')!;
+    expect(link.textContent).toBe('Plans3');
+    expect(link.title).toBe('Plans: 2 in motion · 1 settled today — jump to section');
+    expect(link.getAttribute('aria-label')).toBe('Plans 3: 2 in motion · 1 settled today');
+    // BUILD's quiet count of what is behind All plans, heard as what it is.
+    const cold = band().querySelector<HTMLElement>('.board-plans__foot .board-plans__cold')!;
+    expect(cold.firstChild?.textContent).toBe('+2 cold');
+    expect(heard(cold)).toBe('+2 cold, done before today, in All plans');
+    expect(band().querySelector('.board-plans__more')).toBeNull();
+    expect(pill()).toBeNull();
+    // Nothing on the band carries hover text.
+    expect(band().querySelectorAll('[title]')).toHaveLength(0);
+  });
+
+  it('folds into the Empty row once every plan is cold, saying so; a cold plan that changes comes back, in flight', () => {
+    const view = new BoardView(() => {});
+    view.render(snapshot([coldYesterday, coldLastWeek]));
+    expect(band().hidden).toBe(true);
+    const empty = pill()!;
+    expect(folded()[0]).toBe('plans');
+    expect(empty.querySelector('.board-folded__count')?.textContent).toBe('0');
+    expect(empty.querySelector('.board-folded__reason')?.textContent).toBe('nothing in motion · 2 cold · All plans');
+    expect(empty.getAttribute('aria-label')).toBe('PLANS 0, nothing in motion · 2 cold · All plans');
+    expect(empty.getAttribute('href')).toBe('/plan');
+    const link = document.querySelector<HTMLAnchorElement>('#board-nav .board-nav__link[data-nav="plans"]')!;
+    expect([link.textContent, link.getAttribute('href'), link.title]).toEqual(['Plans0', '#board-plans-folded', 'Plans: 0 — jump to section']);
+    // Margo drafts a change to Physio: in flight again, nothing stored.
+    view.render(snapshot([{ ...coldYesterday, blueprintRevision: 5, shape: 'drafting', updatedAt: at(20, 14) }, coldLastWeek]));
+    expect(band().hidden).toBe(false);
+    expect(pill()).toBeNull();
+    expect(rows().map((row) => `${row.dataset.band}:${row.dataset.planId}`)).toEqual(['in-flight:physio']);
+    expect(document.getElementById('board-plans-head')?.textContent).toBe('PLANS1 in motion');
+    expect(band().querySelector('.board-plans__cold')?.firstChild?.textContent).toBe('+1 cold');
+  });
+
+  it('never hides a plan while something of it waits on you: a pull request card of a cold plan brings it back as needing you', () => {
+    const view = new BoardView(() => {});
+    const pr = {
+      id: 'owner-pr:job-physio', jobId: 'job-physio', jobTitle: 'Exercise log', repo: 'physio', prUrl: 'https://github.com/acme/physio/pull/7',
+      sha: 'aaaa1111bbbb2222', checkedAt: at(20, 14), provider: 'github' as const, plan: { id: 'physio', name: 'Physio' },
+    };
+    const sent = { ...snapshot([coldYesterday, coldLastWeek]), ownerPrs: [pr] };
+    expect(isValidSnapshot(sent)).toBe(true);
+    view.render(sent);
+    expect(rows().map((row) => `${row.dataset.band}:${row.dataset.planId}`)).toEqual(['needs-you:physio']);
+    expect(pill()).toBeNull();
+  });
+
+  it('reads a built plan as settled, never cold, when the server gives no time it was done', () => {
+    const view = new BoardView(() => {});
+    const { doneAt: _none, ...older } = coldLastWeek.build!;
+    view.render(snapshot([{ ...coldLastWeek, build: older }]));
+    expect(rows().map((row) => `${row.dataset.band}:${row.dataset.planId}`)).toEqual(['settled:garden']);
+  });
+
+  it('refuses a snapshot whose build says when it was done while a heist is not merged, or with a time that is not one', () => {
+    const base = coldLastWeek.build!;
+    expect(isValidSnapshot(JSON.parse(JSON.stringify(snapshot([coldLastWeek]))))).toBe(true);
+    expect(isValidSnapshot(snapshot([{ ...coldLastWeek, build: { ...base, merged: 4 } }]))).toBe(false);
+    expect(isValidSnapshot(snapshot([{ ...coldLastWeek, build: { ...base, doneAt: 'yesterday' } }]))).toBe(false);
+    expect(isValidSnapshot(snapshot([{ ...coldLastWeek, build: { ...base, total: 0, merged: 0, doneAt: at(12, 10) } }]))).toBe(false);
   });
 });
 

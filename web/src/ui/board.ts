@@ -132,12 +132,11 @@ import {
   planStepTable,
   buildReadyWords,
   buildStoppedWords,
-  plansBand,
-  plansBandShown,
-  plansFolded,
   PLANS_FOLDED_ID,
   questionCount,
 } from '../lib/plan-stage.js';
+import { plansBandList, plansColdWords, plansFoldedReason, type PlansBandEntry, type PlansBandList } from '../lib/plan-band.js';
+import { roomCounts } from '../lib/plan-for-you.js';
 // The planner's working name lives in one place, the deck's state module.
 import { PLANNER_NAME } from '../lib/plan-deck.js';
 import type { NotificationDecisionView, OwnerPrMediaCoverageView, OwnerPrMediaItemView, OwnerPrMediaView, PlanBoardView, TestChecklistView } from '../lib/board-protocol.js';
@@ -473,6 +472,9 @@ export class BoardView {
    * by the shortcut strip and the section bodies — computed from the SAME
    * stopped/live-worker inputs so they can never disagree). */
   private currentSections: ReturnType<typeof boardSections> | null = null;
+  /** The PLANS band's plans for the snapshot being drawn: one derivation
+   * per render, read by the band, its shortcut and the Empty row. */
+  private currentPlans: PlansBandList<PlanBoardView> | null = null;
   /** The job the page's address asks to open (`/?job=<id>`), until the
    * first snapshot has opened it. */
   private jobToOpen: string | null = typeof location === 'undefined' ? null : jobAsked(location.search);
@@ -1055,6 +1057,7 @@ export class BoardView {
     const focusKey = this.captureFocusKey();
     const ownerFocus = captureOwnerFocusKey(this.ownerMount);
     this.currentSections = null; // one fresh derivation per render
+    this.currentPlans = null;
     this.pruneBoardRows(effective);
     this.renderOwnerActions(effective);
     this.renderPlans(effective);
@@ -1115,7 +1118,7 @@ export class BoardView {
     const nav = this.boardNav;
     nav.hidden = false;
     nav.replaceChildren();
-    for (const row of sectionNav(sections.counts, sections.pipelineAvailable, sections.mailboxAvailable, snapshot.plans)) {
+    for (const row of sectionNav(sections.counts, sections.pipelineAvailable, sections.mailboxAvailable, this.plansFor(snapshot))) {
       const link = document.createElement('a');
       link.className = 'board-nav__link';
       link.href = row.href;
@@ -1130,6 +1133,11 @@ export class BoardView {
         : `${row.label}: not hosted on this server`;
       if (row.id === 'for-gru' && this.unavailableReason !== null) link.title = `${row.label}: last-known count — current mailbox unavailable`;
       if (row.id === PLANS_NAV_ID && !row.counted) link.title = `${row.label}: the plans could not be read — jump to section`;
+      // The number counts what the band lists; its name says what that is.
+      if (row.words !== undefined) {
+        link.title = `${row.label}: ${row.words} — jump to section`;
+        link.setAttribute('aria-label', `${row.label} ${row.count}: ${row.words}`);
+      }
       nav.append(link);
     }
     this.measureNav();
@@ -2444,18 +2452,22 @@ export class BoardView {
     return node;
   }
 
-  /** The PLANS band (#693 phase 2): after FOR YOU, up to five plans with the
-   * stage each is at, then "All plans". Not drawn with no open plan (PLANS
-   * folds into the Empty row then, renderJobs) nor when the server sends no
-   * plans block (one from before the band); a server that could not read
-   * the plans gets a dashed line saying so, so a plan with questions
-   * waiting is never silently missing. */
+  /** The PLANS band (#693 phase 2): after FOR YOU, the plans in motion and
+   * those settled today, in BUILD's order (plan-band.ts: what waits on the
+   * owner, then in flight, then settled today in the calm done look), up to
+   * five beside every plan that waits on the owner, with the stage each is
+   * at; then "All plans", the plans past five and the cold ones (done
+   * before today) behind it. Not drawn with nothing in motion and nothing
+   * settled today (PLANS folds into the Empty row then, renderJobs) nor
+   * when the server sends no plans block (one from before the band); a
+   * server that could not read the plans gets a dashed line saying so, so a
+   * plan with questions waiting is never silently missing. */
   private renderPlans(snapshot: BoardSnapshot): void {
     const mount = this.plansMount;
-    const plans = snapshot.plans;
+    const list = this.plansFor(snapshot);
     // The focus on a control here is put back with the rest of the board's
     // (captureFocusKey / restoreFocusKey), after the strip is drawn.
-    if (!plansBandShown(plans)) {
+    if (list.state === 'absent' || list.state === 'folded') {
       mount.hidden = true;
       mount.replaceChildren();
       delete mount.dataset.state;
@@ -2468,7 +2480,7 @@ export class BoardView {
     const all = el('a', 'board-plans__all', 'All plans');
     all.href = PLAN_ROOM_HREF;
     all.dataset.focusKey = 'plans:all';
-    if (plans === null) {
+    if (list.state === 'unreadable') {
       mount.dataset.state = 'unreadable';
       const line = el('div', 'board-plans__unreadable');
       line.setAttribute('role', 'status');
@@ -2477,28 +2489,41 @@ export class BoardView {
       return;
     }
     mount.dataset.state = 'listed';
+    // "2 in motion · 1 settled today": what the band lists, in the words
+    // its rows use; the cold plans are said under it, behind All plans.
     const count = el('span', 'board-band__count lbl');
-    // "4 plans": a plan being built or built stays on the band, so the
-    // count names them as plans, not as plans in planning.
-    count.append(el('span', 'num board-band__count-num', String(plans.length)), document.createTextNode(plans.length === 1 ? ' plan' : ' plans'));
+    const parts = [[list.inMotion, ' in motion'], [list.settled, ' settled today']] as const;
+    for (const [index, [number, words]] of parts.filter(([number]) => number > 0).entries()) {
+      if (index > 0) count.append(document.createTextNode(' · '));
+      count.append(el('span', 'num board-band__count-num', String(number)), document.createTextNode(words));
+    }
     head.append(count);
-    const band = plansBand(plans);
     const rows = el('ul', 'board-plans__rows');
-    for (const plan of band.shown) rows.append(this.planBandRow(plan));
+    for (const entry of list.shown) rows.append(this.planBandRow(entry));
     const foot = el('div', 'board-plans__foot');
     foot.append(all);
-    if (band.more > 0) foot.append(el('span', 'lbl board-plans__more', `+${band.more} more`));
+    if (list.more > 0) foot.append(el('span', 'lbl board-plans__more', `+${list.more} more`));
+    const cold = plansColdWords(list.cold);
+    if (cold !== null) {
+      // Seen as BUILD's quiet count ("+K older settled"); a screen reader
+      // hears what it is.
+      const behind = el('span', 'lbl board-plans__cold', cold);
+      behind.append(el('span', 'board-plan__sr', `, done before today, in All plans`));
+      foot.append(behind);
+    }
     mount.replaceChildren(head, rows, foot);
   }
 
   /** One plan: its name (the whole row opens it in the Plan room) and its
    * three stages as the Plan room's strip draws them (planStepTable):
    * passed ticked green, in motion yellow, the cards that wait coral with
-   * their count, the rest dashed. */
-  private planBandRow(plan: PlanBoardView): HTMLElement {
+   * their count, the rest dashed. A plan settled today says so beside its
+   * name, in the calm done look. */
+  private planBandRow({ plan, band }: PlansBandEntry<PlanBoardView>): HTMLElement {
     const row = el('li', 'board-plan');
     row.dataset.planId = plan.id;
     row.dataset.stage = planStage(plan);
+    row.dataset.band = band;
     const shown = planDisplayName(plan.name);
     const name = el('a', shown === plan.name ? 'board-plan__name' : 'board-plan__name board-plan__name--unnamed', shown);
     name.href = planRoomHref(plan.id);
@@ -2529,9 +2554,13 @@ export class BoardView {
       chip.append(el('span', 'board-plan__sr', `, ${step.word}`));
       stages.append(chip);
     }
-    if (plan.gameDev === true) {
+    const tags = [
+      ...(plan.gameDev === true ? [el('span', 'pp-chip board-plan__mode', 'GAME DEV')] : []),
+      ...(band === 'settled' ? [el('span', 'lbl board-plan__settled', 'settled today')] : []),
+    ];
+    if (tags.length > 0) {
       const lead = el('div', 'board-plan__lead');
-      lead.append(name, el('span', 'pp-chip board-plan__mode', 'GAME DEV'));
+      lead.append(name, ...tags);
       row.append(lead);
     } else {
       row.append(name);
@@ -3190,6 +3219,13 @@ export class BoardView {
     return this.currentSections;
   }
 
+  /** The PLANS band's plans (plan-band.ts): each plan's band from its own
+   * facts and what FOR YOU counts for it, BUILD's rows. */
+  private plansFor(snapshot: BoardSnapshot): PlansBandList<PlanBoardView> {
+    this.currentPlans ??= plansBandList(snapshot.plans, { forYou: roomCounts(ownerRows(snapshot)).byPlan, now: Date.now() });
+    return this.currentPlans;
+  }
+
   private renderJobs(snapshot: BoardSnapshot): void {
     const missingFocused = document.activeElement instanceof HTMLElement && document.activeElement.id === 'board-job-missing';
     this.mount.replaceChildren();
@@ -3224,7 +3260,7 @@ export class BoardView {
     // PLANS with no open plan folds there too, first, as the shortcut
     // strip orders it (its band after FOR YOU is not drawn then).
     const empty = [
-      ...(plansFolded(snapshot.plans) ? [this.plansPill()] : []),
+      ...(this.plansFor(snapshot).state === 'folded' ? [this.plansPill(this.plansFor(snapshot).cold)] : []),
       ...nodes.filter((node) => node.dataset.empty === 'true'),
     ];
     this.mount.append(...nodes.filter((node) => node.dataset.empty !== 'true'));
@@ -3309,12 +3345,13 @@ export class BoardView {
     return pill;
   }
 
-  /** PLANS in the Empty row when no plan is open (every plan archived, or
-   * none yet): the jobs sections' pill, count 0, that is also the way to
-   * All plans — a link, so a tap or Enter opens the Plan room. It carries
-   * the band's All plans focus key: a focus on one lands on the other
-   * when the band folds or comes back. */
-  private plansPill(): HTMLElement {
+  /** PLANS in the Empty row with nothing in motion and nothing settled
+   * today (no plan open, or every open plan done before today): the jobs
+   * sections' pill, count 0, that is also the way to All plans — a link, so
+   * a tap or Enter opens the Plan room. Its reason says which, with the
+   * cold plans behind it. It carries the band's All plans focus key: a
+   * focus on one lands on the other when the band folds or comes back. */
+  private plansPill(cold: number): HTMLElement {
     const pill = el('a', 'board-folded__pill board-folded__pill--link');
     pill.id = PLANS_FOLDED_ID;
     pill.href = PLAN_ROOM_HREF;
@@ -3322,7 +3359,7 @@ export class BoardView {
     pill.dataset.empty = 'true';
     pill.dataset.unknown = 'false';
     pill.dataset.focusKey = 'plans:all';
-    const reason = 'no open plans · All plans';
+    const reason = plansFoldedReason(cold);
     pill.title = reason;
     // The name says the visible label first, then where the link goes.
     pill.setAttribute('aria-label', `PLANS 0, ${reason}`);

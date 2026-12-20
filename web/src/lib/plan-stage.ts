@@ -269,50 +269,6 @@ export function deckAsked(search: string): boolean {
   return new URLSearchParams(search).get(PLAN_DECK_PARAM) === '1';
 }
 
-/** True when the PLANS band shows after FOR YOU: a list with a plan in
- * it, or `null` (the server could not read them, which the band says).
- * Absent (a server from before the band) and an empty list draw no band. */
-export function plansBandShown<T>(plans: readonly T[] | null | undefined): plans is readonly T[] | null {
-  return plans === null || (plans !== undefined && plans.length > 0);
-}
-
-/** True when PLANS folds into the board's Empty row, like an empty jobs
- * section: the server read the plans and none is open (every plan is
- * archived, or there is none). */
-export function plansFolded<T>(plans: readonly T[] | null | undefined): boolean {
-  return plans !== null && plans !== undefined && plans.length === 0;
-}
-
 /** The PLANS pill's id in the Empty row: the PLANS shortcut's target while
  * PLANS is folded. */
 export const PLANS_FOLDED_ID = 'board-plans-folded';
-
-/** How many plans the PLANS band shows before "All plans". */
-export const PLANS_BAND_SIZE = 5;
-
-export interface PlansBandView<P> {
-  readonly shown: readonly P[];
-  /** Plans past the band's size, reached through "All plans". */
-  readonly more: number;
-}
-
-/**
- * The band's plans: those with cards waiting first, in FOR YOU's order (the
- * newest wait first, by when the oldest card was asked), then the rest,
- * newest change first; the plan id breaks a tie. A plan that waits on the
- * owner is never behind "All plans" while one that does not is shown.
- */
-export function plansBand<P extends PlanStageFacts & { readonly id: string; readonly oldestWaitingAt: string | null; readonly updatedAt: string }>(
-  plans: readonly P[],
-  size = PLANS_BAND_SIZE,
-): PlansBandView<P> {
-  // A plan waits exactly when it has a wait time (the snapshot validator
-  // holds that), and any stamp sorts before none: waiting plans come first.
-  const sorted = [...plans].sort(
-    (left, right) =>
-      (right.oldestWaitingAt ?? '').localeCompare(left.oldestWaitingAt ?? '') ||
-      right.updatedAt.localeCompare(left.updatedAt) ||
-      left.id.localeCompare(right.id),
-  );
-  return { shown: sorted.slice(0, size), more: Math.max(0, sorted.length - size) };
-}
