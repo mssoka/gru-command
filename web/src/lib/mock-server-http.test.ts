@@ -295,3 +295,16 @@ describe('dev mock: a chat message about a FOR YOU row resolves like the service
     replay.socket.terminate();
   }, 30_000);
 });
+
+describe("dev mock: the board says which cards GC's own code carries out", () => {
+  it('every notification carries the fact, from the same rule the service uses', async () => {
+    const { producerFollowsDecisionThrough } = await import('../../../src/notifications/attention.js');
+    const { baseUrl } = await startMock();
+    const response = await fetch(`${baseUrl}/api/board`, { headers: { authorization: `Bearer ${TOKEN}` } });
+    const board = await response.json() as { notifications: { id: string; kind: string; carriedOutByGc?: unknown }[] };
+    expect(board.notifications.length).toBeGreaterThan(0);
+    for (const row of board.notifications) {
+      expect(row.carriedOutByGc, row.id).toBe(producerFollowsDecisionThrough(row.kind));
+    }
+  }, 30_000);
+});

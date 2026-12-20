@@ -21,6 +21,7 @@ import { DEFAULT_MOCK_TOKEN, resolveMockExposure } from './safety.js';
 import { mockCaptureBytes, mockCaptures } from './captures.js';
 import { MockBuildStateError, handleMockJobPlanConflict, handlePlanRequest, listPlanJobs, listPlanOwnerPrs, listPlanSummaries, onPlanChange, planControl, planRepoFailure, resetPlans } from './plans.js';
 import { resolveChatAbout, type AboutNotificationRow, type AboutPrRow } from '../../src/chat/about.js';
+import { producerFollowsDecisionThrough } from '../../src/notifications/attention.js';
 import {
   parseClientFrame,
   type AttachmentChip,
@@ -288,7 +289,10 @@ function sampleSnapshot(): unknown {
   // items carry (the chip and the FOR GRU head must agree).
   const attached = new Set(items.flatMap((item) => item.notificationIds));
   const ownerPrs = [...(source.ownerPrs ?? []), ...listPlanOwnerPrs(repo)];
-  return { ...source, ownerPrs, plans: boardPlans(), mailbox: { items, counts: { threads: items.length, incidents: 0, notifications: boardMode === 'clear-needs-you' ? 0 : attached.size, needsGru: items.length } } };
+  // As the service's board engine: which cards GC's own code carries out
+  // (they take no note), from the same rule.
+  const notifications = source.notifications.map((row) => ({ ...row, carriedOutByGc: producerFollowsDecisionThrough(row.kind) }));
+  return { ...source, notifications, ownerPrs, plans: boardPlans(), mailbox: { items, counts: { threads: items.length, incidents: 0, notifications: boardMode === 'clear-needs-you' ? 0 : attached.size, needsGru: items.length } } };
 }
 
 /** The PLANS band (#693 phase 2), as GC's board engine projects it: the

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { isNotificationDecisionView, isValidLessonProposal } from './board-protocol.js';
+import { isNotificationDecisionView, isNotificationView, isValidLessonProposal } from './board-protocol.js';
 import {
   agentStateTone,
   isValidSnapshot,
@@ -1286,6 +1286,22 @@ describe('owner decision view: the recommended option', () => {
       'https://github.com/example/demo/pull/7',
     ]) {
       expect(isNotificationDecisionView({ ...decision, link: bad }), JSON.stringify(bad)).toBe(false);
+    }
+  });
+});
+
+describe("FOR YOU: a card GC's own code carries out (owner 2026-12-20)", () => {
+  const row = {
+    id: 'n-1', ts: '2026-12-20T09:00:00.000Z', kind: 'disk.reclaim-proposal', routing: 'needs-owner', severity: 'error',
+    title: 'Free disk space?', detail: null, agentId: null, shownAt: null, ackedAt: null, resolvedAt: null, resolvedBy: null,
+  };
+
+  it('takes the fact as a boolean when present, and refuses anything else', () => {
+    expect(isNotificationView(row)).toBe(true);
+    expect(isNotificationView({ ...row, carriedOutByGc: true })).toBe(true);
+    expect(isNotificationView({ ...row, carriedOutByGc: false })).toBe(true);
+    for (const bad of ['yes', 1, null, {}]) {
+      expect(isNotificationView({ ...row, carriedOutByGc: bad }), JSON.stringify(bad)).toBe(false);
     }
   });
 });
