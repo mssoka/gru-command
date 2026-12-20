@@ -1,7 +1,7 @@
 import type { JobSummary } from '../ledger/api.js';
 import type { PipelineEntryStatus } from '../ledger/pipeline.js';
 import type { BlueprintDocument } from './blueprint-doc.js';
-import { joinNames } from './build-plan.js';
+import { dashedHeistSteps, joinNames } from './build-plan.js';
 import {
   attentionState,
   type BuildStatus,
@@ -251,6 +251,7 @@ export function buildStatus(input: BuildStatusInput): BuildStatus | null {
   }
 
   const steps = input.document?.flow?.steps ?? [];
+  const dashed = input.document === null ? new Map<string, never>() : dashedHeistSteps(input.document);
   const statusOf = (key: string): HeistStatus | null => {
     const requirements = covers(key);
     const stepIds = steps.filter((step) => step.requirements.some((id) => requirements.includes(id))).map((step) => step.id);
@@ -307,7 +308,14 @@ export function buildStatus(input: BuildStatusInput): BuildStatus | null {
     // Plan page; work a minion started, merged work too, is built as it was
     // approved and has no tick (src/plans/build-rules.ts, the same rule as
     // the hand-off's), so nothing is promised for it.
-    if (newest.identity !== null && input.identities.has(key) && !sameHeistIdentity(input.identities, key, newest.identity)) {
+    // A step it builds is dashed now (a draft's, while its card waits):
+    // the newest version changes it, and nothing goes until the owner
+    // answers, so it never reads as handed over as it is.
+    const waiting = dashed.get(key);
+    if (waiting !== undefined) {
+      const waits = `version ${input.revision} changes it: ${joinNames(waiting.map((step) => `“${step.title}”`))} ${waiting.length === 1 ? 'waits' : 'wait'} on your answer`;
+      moved.push(moved.length > 0 ? waits : `${movedWords(shown.entry, shown.record.revision)}; ${waits}`);
+    } else if (newest.identity !== null && input.identities.has(key) && !sameHeistIdentity(input.identities, key, newest.identity)) {
       const changes = input.amend?.has(key) === true
         ? `version ${input.revision} changes it: approving sends the change to its held minion now`
         : `version ${input.revision} changes it: ticking it queues the change`;
