@@ -1,3 +1,5 @@
+import { mkdirSync } from 'node:fs';
+import { join } from 'node:path';
 import { expect, test, type Page } from '@playwright/test';
 import { answerQuestions, forYouRow } from './for-you.js';
 
@@ -595,4 +597,246 @@ test('one page with the Blueprint: an earlier version draws its own flow to read
   await expect(page.locator('#plan-bp-panel')).toBeVisible();
   await expect(page.locator('#plan-bp-panel .plan-bp__says')).toBeFocused();
   await expect(page.locator('#plan-bp-panel .plan-bp__says')).toHaveText("Your partner's phone buzzes quietly when you add something.");
+});
+
+// ── The large view shows a whole drawing in the window when it can (owner
+// 2026-12-20: "do the same for the plan page"), as Gru's does ──
+
+/** Pantry Pal for a whole family: six lanes and the decision, taller than
+ * a 1440 by 900 window's large view at the size its width allows
+ * (`/__plan-flow-tall`, web/mock/plan-examples.ts). */
+async function tallPlanWithFlow(page: Page): Promise<void> {
+  await control(page, '/__plan-flow-tall');
+  await planWithFlow(page);
+  await expect(page.locator('#plan-flow .plan-flow__head-note')).toContainText('Grandma');
+}
+
+/** Pictures of what the owner sees go to PLAN_FLOW_SHOTS when it is set
+ * (the review's evidence), else to the test's output folder. */
+async function shot(page: Page, name: string): Promise<void> {
+  const dir = process.env.PLAN_FLOW_SHOTS ?? test.info().outputPath();
+  mkdirSync(dir, { recursive: true });
+  await page.evaluate(() => Promise.all(document.getAnimations()
+    .filter((animation) => animation.effect?.getTiming().iterations !== Infinity)
+    .map((animation) => animation.finished.catch(() => undefined))));
+  await page.screenshot({ path: join(dir, `${name}.png`) });
+}
+
+/** The large view shows whole: nothing scrolled or left to scroll, and
+ * Play (or Pause), the key at the foot and, when Play waits at a decision,
+ * both its ways inside the window. The road is drawn again after a
+ * resize, so it is waited for. */
+async function wholeInWindow(page: Page, ways: boolean): Promise<void> {
+  await expect.poll(() => large(page).evaluate((node) => [node.scrollTop, Math.max(0, node.scrollHeight - node.clientHeight)])).toEqual([0, 0]);
+  const shown = [bar(page).locator('.plan-flow__play'), large(page).locator('.plan-flow__key')];
+  const branch = large(page).locator('.plan-flow__branch button');
+  if (ways) shown.push(branch.first(), branch.last());
+  for (const target of shown) await expect(target).toBeInViewport({ ratio: 1 });
+}
+
+/** How tall the road is drawn, in px. */
+const roadHeight = (page: Page): Promise<number> => large(page).locator('.plan-flow__canvas').evaluate((node) => Math.round(node.getBoundingClientRect().height));
+
+/** The road's drawn scale, and the scale the large view gave it before it
+ * fitted the window's height: the window's width, between the floor and
+ * full size (a phone's floor is 0.8, its room the view's less 16 px). */
+async function roadScale(page: Page): Promise<{ readonly scale: number; readonly widthOnly: number }> {
+  return large(page).evaluate((layer) => {
+    const root = layer.querySelector<HTMLElement>('.plan-flow')!;
+    const view = root.querySelector<HTMLElement>('.plan-flow__view')!;
+    const own = Number(root.querySelector('.plan-flow__svg')!.getAttribute('viewBox')!.split(' ')[2]);
+    const phone = matchMedia('(max-width: 640px)').matches;
+    const room = phone ? view.clientWidth - 16 : root.clientWidth - (view.offsetWidth - view.clientWidth) - 2;
+    return {
+      scale: root.querySelector('.plan-flow__canvas')!.getBoundingClientRect().width / own,
+      widthOnly: Math.min(1.1, Math.max(phone ? 0.8 : 0.75, room / own)),
+    };
+  });
+}
+
+/** Play steps on to the decision and waits there, its two ways at the foot. */
+async function playToDecision(page: Page): Promise<void> {
+  const next = bar(page).getByRole('button', { name: 'Next step' });
+  const ways = large(page).locator('.plan-flow__branch button');
+  for (let press = 0; press < 12 && !(await ways.first().isVisible()); press += 1) await next.click();
+  await expect(ways).toHaveText(['Yes', 'No signal']);
+}
+
+test('a drawing taller than the window is drawn smaller, so the whole large view fits at 1440 by 900: Play, the road, a decision\'s ways and the foot; beside the longest step\'s panel, which scrolls inside itself; after a resize and back; at 1440 by 800 it stops at the floor and scrolls (owner 2026-12-20)', async ({ page }) => {
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  await tallPlanWithFlow(page);
+  await openLarge(page);
+  await wholeInWindow(page, false);
+  for (const id of ['start', 'signal', 'hold', 'end']) await expect(step(page, id)).toBeInViewport({ ratio: 0.99 });
+  // Drawn smaller than its width allows, well above the floor.
+  const closed = await roadScale(page);
+  expect(closed.scale).toBeLessThan(closed.widthOnly - 0.01);
+  expect(closed.scale).toBeGreaterThan(0.79);
+  await shot(page, 'tall-1440x900-light');
+  const whole = await roadHeight(page);
+
+  // The longest panel the mock has (a step whose card waits): beside the
+  // road, inside the window, and it scrolls inside itself to its end.
+  await step(page, 'add').click();
+  await expect(panel(page)).toBeVisible();
+  await expect(panel(page).getByRole('button', { name: 'Answer it' })).toBeVisible();
+  await wholeInWindow(page, false);
+  await expect(panel(page)).toBeInViewport({ ratio: 1 });
+  expect(await panel(page).evaluate((node) => node.scrollHeight > node.clientHeight + 1), 'the panel scrolls inside itself').toBe(true);
+  await shot(page, 'tall-1440x900-light-step');
+  await panel(page).evaluate((node) => { node.scrollTop = node.scrollHeight; });
+  await expect(panel(page).getByRole('button', { name: 'Step after →' })).toBeInViewport({ ratio: 1 });
+  // Closed again, the road is as it was.
+  await page.keyboard.press('Escape');
+  await expect(panel(page)).toBeHidden();
+  await expect.poll(() => roadHeight(page)).toBe(whole);
+
+  // Play waits at the decision: its caption and both ways fit too.
+  await playToDecision(page);
+  await expect(large(page).locator('.plan-flow__caption')).toContainText('Signal in the shop? Pick a way to go on:');
+  await wholeInWindow(page, true);
+  await shot(page, 'tall-1440x900-light-decision');
+  // A window made taller draws the road taller; back to 900 it fits again.
+  const at900 = await roadHeight(page);
+  await page.setViewportSize({ width: 1440, height: 1000 });
+  await expect.poll(() => roadHeight(page)).toBeGreaterThan(at900);
+  await wholeInWindow(page, true);
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await expect.poll(() => roadHeight(page)).toBe(at900);
+  await wholeInWindow(page, true);
+
+  // At 1440 by 800 it is drawn at the floor and the view scrolls: nothing
+  // is cut off, and the panel still ends inside the window.
+  await page.setViewportSize({ width: 1440, height: 800 });
+  await expect.poll(async () => (await roadScale(page)).scale).toBeCloseTo(0.75, 3);
+  expect(await large(page).evaluate((node) => node.scrollHeight > node.clientHeight)).toBe(true);
+  await expect(bar(page).locator('.plan-flow__play')).toBeInViewport({ ratio: 1 });
+  await shot(page, 'tall-1440x800-light-decision');
+  await large(page).evaluate((node) => { node.scrollTop = node.scrollHeight; });
+  for (const target of [large(page).locator('.plan-flow__branch button').last(), large(page).locator('.plan-flow__key')]) await expect(target).toBeInViewport({ ratio: 1 });
+  await large(page).evaluate((node) => { node.scrollTop = 0; });
+  await bar(page).getByRole('button', { name: 'Start again' }).click();
+  await shot(page, 'tall-1440x800-light');
+  await step(page, 'add').click();
+  await expect(panel(page)).toBeInViewport({ ratio: 1 });
+  await shot(page, 'tall-1440x800-light-step');
+});
+
+test('dark: the tall drawing\'s large view at 1440 by 900 and 800, closed, a step open and at the decision', async ({ page }) => {
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  await page.addInitScript(() => localStorage.setItem('gru-theme', 'dark'));
+  await tallPlanWithFlow(page);
+  await openLarge(page);
+  for (const height of [900, 800]) {
+    await page.setViewportSize({ width: 1440, height });
+    await expect.poll(() => large(page).evaluate((node) => node.scrollTop)).toBe(0);
+    if (height === 900) await wholeInWindow(page, false);
+    await shot(page, `tall-1440x${height}-dark`);
+    await step(page, 'add').click();
+    await expect(panel(page)).toBeInViewport({ ratio: 1 });
+    if (height === 900) await wholeInWindow(page, false);
+    await shot(page, `tall-1440x${height}-dark-step`);
+    await page.keyboard.press('Escape');
+    await expect(panel(page)).toBeHidden();
+    await playToDecision(page);
+    if (height === 900) await wholeInWindow(page, true);
+    await shot(page, `tall-1440x${height}-dark-decision`);
+    await bar(page).getByRole('button', { name: 'Start again' }).click();
+  }
+});
+
+test('the whole view fits again when "Show what happens behind the scenes" adds steps and when a note comes under the heading', async ({ page }) => {
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  await page.setViewportSize({ width: 1920, height: 1080 });
+  await tallPlanWithFlow(page);
+  await openLarge(page);
+  await wholeInWindow(page, false);
+  const plain = await roadScale(page);
+  await page.locator('.plan-flow-layer .plan-flow__switch').click();
+  await expect(page.getByRole('switch', { name: 'Show what happens behind the scenes' })).toBeChecked();
+  await expect(step(page, 'server')).toBeVisible();
+  await expect.poll(async () => (await roadScale(page)).scale).toBeLessThan(plain.scale - 0.05);
+  await wholeInWindow(page, false);
+  await page.locator('.plan-flow-layer .plan-flow__switch').click();
+  await expect.poll(async () => (await roadScale(page)).scale).toBeCloseTo(plain.scale, 3);
+  await wholeInWindow(page, false);
+
+  // Words on a step that could not be sent once its panel was closed come
+  // back under the heading: the road makes room for them.
+  let release!: () => void;
+  const held = new Promise<void>((resolve) => { release = resolve; });
+  await page.route(/\/api\/plans\/plan-[0-9a-f]{12}\/messages$/u, async (route) => {
+    if (route.request().method() !== 'POST') return route.fallback();
+    await held;
+    await route.fulfill({ status: 503, json: { error: 'GC is not reachable.' } });
+  });
+  await step(page, 'see').click();
+  await panel(page).locator('.plan-flow__talk-box').fill('Make it instant.');
+  await panel(page).getByRole('button', { name: 'Change this step' }).click();
+  await panel(page).getByRole('button', { name: 'Close step details' }).click();
+  await expect(panel(page)).toBeHidden();
+  const before = await roadHeight(page);
+  release();
+  await expect(large(page).locator('.plan-flow__notes')).toContainText('were not sent');
+  await expect.poll(() => roadHeight(page)).toBeLessThan(before);
+  await wholeInWindow(page, false);
+});
+
+test('a drawing that fits is drawn as before: Pantry Pal at 1440 by 900 and 2000 by 1243, closed and beside a step; the longest panel scrolls inside itself and the view does not', async ({ page }) => {
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  await planWithFlow(page);
+  await openLarge(page);
+  for (const [width, height] of [[1440, 900], [2000, 1243]] as const) {
+    await page.setViewportSize({ width, height });
+    await expect.poll(() => roadScale(page).then(({ scale, widthOnly }) => Math.abs(scale - widthOnly) < 0.002), `${width}: closed`).toBe(true);
+    const road = (await large(page).locator('.plan-flow__canvas').boundingBox())!;
+    if (width === 1440) await shot(page, 'default-1440x900-light');
+    for (const id of ['signal', 'add']) {
+      await step(page, id).click();
+      await expect(panel(page)).toBeVisible();
+      await expect.poll(() => roadScale(page).then(({ scale, widthOnly }) => Math.abs(scale - widthOnly) < 0.002), `${width}: ${id} open`).toBe(true);
+      const beside = (await large(page).locator('.plan-flow__canvas').boundingBox())!;
+      expect([Math.abs(beside.y - road.y) < 1, Math.abs(beside.height - road.height) < 1], `${width}: ${id} open`).toEqual([true, true]);
+      await wholeInWindow(page, false);
+      await expect(panel(page)).toBeInViewport({ ratio: 1 });
+      await page.keyboard.press('Escape');
+      await expect(panel(page)).toBeHidden();
+    }
+  }
+  // At 1440 by 900 the longest panel is longer than the window leaves it.
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await step(page, 'add').click();
+  await expect(panel(page)).toBeVisible();
+  expect(await panel(page).evaluate((node) => node.scrollHeight > node.clientHeight + 1)).toBe(true);
+});
+
+test('on a phone the large view is as before: fitted to the width, never to the window\'s height', async ({ page }) => {
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  await page.setViewportSize({ width: 390, height: 844 });
+  await tallPlanWithFlow(page);
+  await page.locator('#plan-flow').getByRole('button', { name: 'Expand' }).click();
+  await expect(large(page)).toBeVisible();
+  const { scale, widthOnly } = await roadScale(page);
+  expect(Math.abs(scale - widthOnly)).toBeLessThan(0.002);
+  await step(page, 'add').click();
+  await expect(panel(page)).toHaveAttribute('data-open', 'true');
+  expect(Math.abs((await roadScale(page)).scale - scale)).toBeLessThan(0.002);
+});
+
+test('in a short window (1440 by 900 at 200%) the drawing stops at the floor and the view scrolls: nothing is cut off, a branch still takes a 24 px tap, and a step\'s panel ends in the window', async ({ page }) => {
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  await page.setViewportSize({ width: 720, height: 450 });
+  await tallPlanWithFlow(page);
+  await openLarge(page);
+  await expect.poll(async () => (await roadScale(page)).scale).toBeCloseTo(0.75, 3);
+  await expect(bar(page).locator('.plan-flow__play')).toBeInViewport({ ratio: 1 });
+  const pill = large(page).locator('.plan-flow__pill[data-edge="signal>hold"] .plan-flow__pill-hit');
+  expect((await pill.boundingBox())!.height).toBeGreaterThanOrEqual(24);
+  await large(page).evaluate((node) => { node.scrollTop = node.scrollHeight; });
+  await expect(large(page).locator('.plan-flow__key')).toBeInViewport({ ratio: 1 });
+  await large(page).evaluate((node) => { node.scrollTop = 0; });
+  await step(page, 'add').click();
+  await expect(panel(page)).toBeInViewport({ ratio: 1 });
+  await panel(page).evaluate((node) => { node.scrollTop = node.scrollHeight; });
+  await expect(panel(page).getByRole('button', { name: 'Step after →' })).toBeInViewport({ ratio: 1 });
 });
