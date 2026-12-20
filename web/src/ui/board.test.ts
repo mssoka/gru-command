@@ -7840,6 +7840,9 @@ describe('FOR YOU "Add context or ask" (owner 2026-12-20)', () => {
     type(card().querySelector<HTMLTextAreaElement>('.board-ask__box')!, 'Is the retry path covered?');
     card().querySelector<HTMLButtonElement>('.board-ask__send')!.click();
     expect(card().querySelector('.board-ask__status')?.textContent).toBe('Sending to Gru…');
+    // The box says so: the words are the question's, not a note.
+    expect(card().querySelector('.board-ask__hint')?.textContent).toBe('These words are on their way to Gru as a question; an option you press now goes without them.');
+    expect(card().querySelector('.board-ask__note-who')).toBeNull();
     card().querySelector<HTMLButtonElement>('[data-action-id="notif:ask-me:option:approve"]')!.click();
     expect(client.decideNotification).toHaveBeenCalledWith('ask-me', 'approve', askDecision().decision, 'gru.owner-escalation', null);
     await vi.waitFor(() => expect(card().querySelector('.board-notification__decided')).not.toBeNull());

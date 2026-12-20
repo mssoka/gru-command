@@ -191,7 +191,12 @@ export function boxPlaceholder(mode: AskMode): string {
   return 'Ask Gru about this one';
 }
 
-export function boxHint(mode: AskMode): string {
+/** While a question is on its way, a note box's words are the question's:
+ * an option pressed then goes without them (ForYouAsk.note). */
+export const ASKING_HINT = 'These words are on their way to Gru as a question; an option you press now goes without them.';
+
+export function boxHint(mode: AskMode, inFlight = false): string {
+  if (mode === 'note' && inFlight) return ASKING_HINT;
   if (mode === 'note') return 'Press an option and these words go with your answer as a note.';
   if (mode === 'discuss') return 'Gru answers in the chat. The card stays until a choice is recorded.';
   if (mode === 'carried') return 'Gru answers in the chat; the card stays open.';

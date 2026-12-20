@@ -213,7 +213,7 @@ export class ForYouAsk {
     box.dataset.askKey = key;
     box.readOnly = asking(draft);
     const row = el('div', 'board-ask__say-row');
-    const hint = el('span', 'board-ask__hint', boxHint(mode));
+    const hint = el('span', 'board-ask__hint', boxHint(mode, asking(draft)));
     hint.id = `${id}-hint`;
     const send = el('button', 'board-ask__send');
     send.type = 'button';
@@ -234,7 +234,7 @@ export class ForYouAsk {
     }
     talk.append(label, box, row);
     const described = [hint.id];
-    if (mode === 'note') {
+    if (mode === 'note' && !asking(draft)) {
       const who = el('p', 'board-ask__note-who', NOTE_READERS);
       who.id = `${id}-who`;
       described.push(who.id);

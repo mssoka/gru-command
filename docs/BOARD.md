@@ -178,7 +178,8 @@ and — as the last-attached handler — terminates unclaimed upgrade paths
     answered card shows **Your note: …** under the recorded choice.
     **Ask Gru first** sends the words to Gru's chat instead, about the
     card, without answering it. While a question is on its way, its
-    words are the question's: an option pressed then carries no note.
+    words are the question's: an option pressed then carries no note,
+    and the box's hint says so.
   - A decision GC's own code carries out as pressed (`carriedOutByGc`)
     gets the ask half only, under one plain line: "GC carries out the
     option you press as it is. To change what happens, ask Gru first."
