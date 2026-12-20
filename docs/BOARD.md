@@ -275,8 +275,14 @@ and — as the last-attached handler — terminates unclaimed upgrade paths
   Like a ready PR it is a projection, not a notification: it raises no
   bell, badge, toast or chime, and goes when the last card is answered.
   The bell's FOR YOU list shows the same row. Then the **PLANS** band,
-  right after FOR YOU: up to five plans (those with cards waiting first,
-  newest wait first, then the newest change), each a row that opens the
+  right after FOR YOU: the plans in motion and those settled today, in
+  BUILD's order (one rule, `web/src/lib/plan-band.ts`, see
+  [PLAN-ROOM.md](./PLAN-ROOM.md#on-the-board)): those that wait on the
+  owner first (newest card wait first, then the newest change; every one
+  is shown), then those in flight (newest change first), then those
+  settled today (newest done first) in the calm done look, their name
+  quiet with "settled today" and a green dot beside it; up to five beside
+  every plan that waits on the owner. Each is a row that opens the
   plan in the Plan room, with its three stages as chips — Shape, Decide,
   Build plan — drawn from the same table as the Plan room's "Where this
   stands" strip, so the two read alike (see
@@ -290,21 +296,34 @@ and — as the last-attached handler — terminates unclaimed upgrade paths
   a heist Perkins passed that waits for the owner's merge says so in green
   under its steps ("1 ready for you to merge"), and beside it, in coral,
   the heists that stopped or are held ("1 stopped, 2 held"). The band's
-  head counts the plans ("4 plans"), built or not. A build GC can't read says
-  "Build plan · GC can't tell how it stands" and nothing more. Then
-  **All plans** (`/plan`) and `+N more` past five. In IN FLIGHT, a heist
+  head counts what it lists in its rows' words ("2 in motion · 1 settled
+  today"). A build GC can't read says
+  "Build plan · GC can't tell how it stands" and nothing more, and is never
+  done. Then **All plans** (`/plan`), `+N more` past five, and `+K cold`:
+  the plans done before today, which the band counts in BUILD's quiet way
+  ("+K older settled") and never draws; a screen reader hears "+2 cold,
+  done before today, in All plans". A done plan is one whose newest
+  Blueprint is agreed, whose build is all merged (`BuildSummary.doneAt`
+  says when the last heist merged) and that waits on nothing of the
+  owner's; it is settled on that local day and cold after it, by itself,
+  never archived (with no `doneAt`, an older server, it stays settled).
+  One that changes is in motion again by the same rule. In IN FLIGHT, a heist
   of a plan names it in its row ("📐 Pantry Pal"), a link to the plan. The stage is Decide while a card waits (parked ones too),
   Build plan once the Blueprint is agreed, and Shape otherwise; a phase-1
   plan has no shape, so it is Shape or Decide. While the band shows, the
-  sticky section nav carries a **Plans** shortcut (with the number in
-  planning, `—` when they could not be read) between FOR YOU and IN
-  FLIGHT. With no open plan (every plan archived, or none yet: the server
-  sends `plans: []`) the band is not drawn and PLANS folds into the Empty
-  row like an empty section, its first pill (`#board-plans-folded`, count
-  `0`, the band's accent, "no open plans · All plans" as its reason); the
-  pill is a link to **All plans**, and the **Plans** shortcut, `0`, lands
-  on it. Archiving the last open plan folds PLANS on the next snapshot;
-  the next open plan brings the band back. PLANS is nowhere when the
+  sticky section nav carries a **Plans** shortcut (with the number the
+  band lists, in motion and settled today, its name saying what: "Plans
+  3: 2 in motion · 1 settled today"; `—` when they could not be read)
+  between FOR YOU and IN FLIGHT. With nothing in motion and nothing
+  settled today (no open plan: every plan archived, or none yet, the
+  server sends `plans: []`; or every open plan cold) the band is not drawn
+  and PLANS folds into the Empty row like an empty section, its first pill
+  (`#board-plans-folded`, count `0`, the band's accent, its reason "no
+  open plans · All plans", or "nothing in motion · 2 cold · All plans");
+  the pill is a link to **All plans**, and the **Plans** shortcut, `0`,
+  lands on it. Archiving the last open plan, or the last plan in motion
+  going cold, folds PLANS on the next snapshot; a plan in motion again
+  brings the band back. PLANS is nowhere when the
   server sends no `plans` block (one from before the band). The server
   sends `plans: null` when it could not read them, logged once when the
   read starts failing and once when it reads again; the band then says
@@ -313,7 +332,8 @@ and — as the last-attached handler — terminates unclaimed upgrade paths
   validated strictly (`isPlanBoardView` in
   `web/src/lib/board-protocol.ts`): field types, each plan once, a
   waiting count only with the time its oldest card was asked, a shape
-  only with a drawn revision, and no card waiting on an agreed Blueprint;
+  only with a drawn revision, no card waiting on an agreed Blueprint, and
+  a build's `doneAt` (a time) only with every heist merged;
   a malformed list refuses the snapshot, as any malformed block does. A
   plan's name is the one exception: it takes any text the ledger reads
   back from `plans.name`, so a row stored before names needed a visible
@@ -341,8 +361,8 @@ and — as the last-attached handler — terminates unclaimed upgrade paths
   Empty row of pills after the cards, each pill keeping its section's id
   (so the shortcut strip still lands on it) and saying why it is empty
   (an empty FOR GRU reads “nothing needs Gru · the crew is on it”, with a
-  `last-known ·` prefix while the board socket is lost). PLANS with no
-  open plan is the row's first pill, the one that is also a link (All
+  `last-known ·` prefix while the board socket is lost). PLANS with
+  nothing in motion is the row's first pill, the one that is also a link (All
   plans); every pill is 24px tall or more. An unavailable
   FOR GRU keeps its full card, so its warning stays visible.
   FOR YOU belongs only to the owner band, which reads as the attention
@@ -628,7 +648,9 @@ project names anywhere, ever.
 - E2E (`web/e2e/`): mock board render + transcript drawer; the PLANS band
   and FOR YOU's plan row against the mock planner (`plans-band.spec.ts`),
   and PLANS folding into the Empty row once the last open plan is archived
-  from its page (`plans-band-build.spec.ts`);
+  from its page, and a built plan settling today, going cold the day after
+  (folding PLANS), filed under Cold in the picker and back when something
+  new waits on the owner (`plans-band-build.spec.ts`);
   real-service
   board (API-seeded jobs, live push, crew rail, real transcript open +
   search, 401 doors, phone board-first).

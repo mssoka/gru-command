@@ -174,6 +174,13 @@ export interface BuildSummary {
    * stands" offer the build plan only when this is true. Absent (an older
    * server, or before the status fills it): no, never yes. */
   readonly approvable?: boolean;
+  /** When the build was all merged: every heist of the newest version is
+   * merged, and this is when the last of them was (its job's last change,
+   * the time BUILD's bands read a merged job by). The PLANS band reads a
+   * done plan as Settled on that day and Cold after it. Absent while a
+   * heist is not merged, when GC can't read the build, and from a server
+   * older than it: a done plan then reads Settled, never Cold. */
+  readonly doneAt?: string;
 }
 
 /** `GET /api/plans/:id/build`'s `build.status`. */

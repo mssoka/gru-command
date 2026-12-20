@@ -3301,8 +3301,34 @@ body {
   outline-offset: 2px;
 }
 
-.board-plans__more {
+.board-plans__more,
+.board-plans__cold {
   color: var(--muted);
+}
+
+/* A plan settled today (owner 2026-12-20: a done plan sinks to Settled,
+   then Cold, as BUILD's jobs do): the calm done look, its name quiet and
+   BUILD's band word beside it with a green dot. */
+.board-plan[data-band='settled'] .board-plan__name {
+  font-weight: 700;
+  color: var(--muted);
+}
+
+.board-plan__settled {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 6px;
+  color: var(--muted);
+  white-space: nowrap;
+}
+
+.board-plan__settled::before {
+  content: '';
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--done);
 }
 
 /* The plans could not be read: dashed, never a calm "no plans". */

@@ -219,6 +219,12 @@ focus in it keeps it.
   (PLAN: what waits in plans; BUILD: its whole band), and each plan in
   the picker says "· 2 for you" or "· nothing waits". None at zero, none
   before the first snapshot. Answering on the page lowers them at once.
+- **The picker** (All plans) lists every plan, grouped as BUILD's bands
+  are ([On the board](#on-the-board)): **Needs you**, **In progress**,
+  **Settled**, **Cold**, then **Archived** (`<optgroup>`s, a group with
+  none left out). Each plan keeps its words ("Pantry Pal · 2 for you",
+  "Old trip · archived"); the plan shown stays chosen and named as its
+  own reads have it.
   A count sits on its tab's top right corner, as the bell's does, so the
   tabs keep their width and the bar its rows at every size.
   A screen reader hears a tab's count with its name, and a change of the
@@ -704,11 +710,35 @@ BUILD shows the plans in two places ([BOARD.md](./BOARD.md)):
   [FOR YOU on PLAN](#for-you-on-plan)). It goes
   with the first approval. Like a pull request ready to merge, it counts
   as ready, not as a question.
-- **PLANS**, right after FOR YOU, lists up to five plans that are not
-  archived, with the stage each is at, then **All plans** (`/plan`). With
-  none open (every plan archived, or none yet) it folds into BUILD's Empty
-  row as a `PLANS 0` pill that links to All plans
-  ([BOARD.md](./BOARD.md)).
+- **PLANS**, right after FOR YOU, lists the plans in motion, then those
+  settled today, with the stage each is at, then **All plans** (`/plan`)
+  and how many cold plans are behind it (`+2 cold`). With nothing in
+  motion and nothing settled today (every plan cold or archived, or none
+  yet) it folds into BUILD's Empty row as a `PLANS 0` pill that links to
+  All plans ([BOARD.md](./BOARD.md)).
+
+**Settled, then Cold, by itself** (owner 2026-12-20: "once the plan is
+done … moved to settled or cold … like we have in build"). A plan sits in
+one of BUILD's bands, by one rule the band and the picker read
+(`web/src/lib/plan-band.ts`), with nothing stored:
+
+| Band | When |
+| --- | --- |
+| Needs you | something of it waits on the owner: a FOR YOU row of it (cards, a decision board, a conflict, the build plan to approve, a repository GC could not create, a pull request ready to merge), or a heist ready to merge, stopped or held |
+| In flight | not done, and nothing of it waits on the owner |
+| Settled | done, and done today (the local day, as BUILD reads a merged job) |
+| Cold | done before today |
+
+Done means the newest Blueprint is agreed (Margo is not redrafting it),
+its build has heists and every one is merged (`doneAt`), and nothing of it
+waits on the owner. A build GC can't read is never done; a done plan with
+no `doneAt` (an older GC) reads Settled, never Cold. A done plan that
+changes (Margo drafts a new version, a card or a conflict, something to
+approve, a new heist) is in flight or needs the owner again by the same
+rule, and sinks again once it is done. Nothing archives a plan by itself:
+an archived plan takes no more changes, and the owner may still want to
+change a done one, so **Archive plan** stays the owner's own "close for
+good".
 
 The stage comes from the plan list's `shape`, `openQuestions`,
 `oldestWaitingAt` and `build` (`GET /api/plans`; the board snapshot's
@@ -3476,8 +3506,17 @@ ready for you to merge: <link>.", "Sharing waits for you to merge Saved
 lists."), then what a newer version changes, the dropped heists whose work
 goes on, then "Not approved yet: …". The plan list carries the build in
 numbers (`build`: `total`, `merged`, `ready`, `failed`, `held`, `started`,
-`unreadable`, `approvable`; null for a plan whose newest Blueprint has no
-build plan and nothing handed over).
+`unreadable`, `approvable`, and `doneAt` once every heist is merged; null
+for a plan whose newest Blueprint has no build plan and nothing handed
+over).
+
+**When it was all merged.** Once every heist of the newest version is
+merged, the summary's `doneAt` says when the last of them was: the newest
+last change (`updatedAt`) of their merged jobs, the time BUILD's bands read
+a merged job by. It is absent while a heist is not merged, when GC can't
+read the build, when a job's time is not known, and from a GC older than
+it; GC never makes one up. The board and the picker read it to tell a
+plan settled today from a cold one ([On the board](#on-the-board)).
 
 **Something to approve.** The summary's `approvable` is the owner's one
 answer to whether something of the newest version waits to be approved

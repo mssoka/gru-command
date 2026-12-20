@@ -15,24 +15,12 @@ import {
   planRoomHref,
   planStage,
   planStepTable,
-  plansBand,
-  plansBandShown,
-  plansFolded,
-  PLANS_BAND_SIZE,
   questionCount,
   UNNAMED_PLAN,
 } from './plan-stage.js';
 
 /** Where a plan stands (#693 phase 2): one rule for the PLANS band, FOR
  * YOU's plan row and the Plan room's strip. */
-
-const plan = (id: string, more: { openQuestions?: number; oldestWaitingAt?: string | null; updatedAt?: string; shape?: 'drafting' | 'agreed' | null } = {}) => ({
-  id,
-  shape: more.shape ?? ('drafting' as const),
-  openQuestions: more.openQuestions ?? 0,
-  oldestWaitingAt: more.oldestWaitingAt ?? null,
-  updatedAt: more.updatedAt ?? '2026-12-16T10:00:00.000Z',
-});
 
 describe('plan stage', () => {
   it('is Shape while she drafts with no card waiting, Decide while a card waits, and Build plan once agreed; a phase-1 plan is Shape or Decide', () => {
@@ -143,22 +131,6 @@ describe('plan stage', () => {
     expect(imports.filter((entry) => entry.startsWith('value:') && entry.includes('board-protocol'))).toEqual([]);
   });
 
-  it('shows the band for a plan, or to say the plans could not be read; never for none or an old server', () => {
-    expect(plansBandShown([1])).toBe(true);
-    expect(plansBandShown(null)).toBe(true);
-    expect(plansBandShown([])).toBe(false);
-    expect(plansBandShown(undefined)).toBe(false);
-  });
-
-  it('folds PLANS into the Empty row only when the server read the plans and none is open', () => {
-    expect(plansFolded([])).toBe(true);
-    expect(plansFolded([1])).toBe(false);
-    // Could not read them: the dashed line after FOR YOU, never a calm 0.
-    expect(plansFolded(null)).toBe(false);
-    // A server from before the band: no PLANS anywhere.
-    expect(plansFolded(undefined)).toBe(false);
-  });
-
   it('draws a name with nothing visible as words, capitalised only where it stands alone, and any other name as it is', () => {
     expect(planDisplayName('Pantry Pal')).toBe('Pantry Pal');
     expect(planDisplayName('é')).toBe('é');
@@ -198,25 +170,5 @@ describe('plan stage', () => {
   it('counts questions in plain words', () => {
     expect(questionCount(1)).toBe('1 question');
     expect(questionCount(4)).toBe('4 questions');
-  });
-
-  it('shows five plans, those waiting on the owner first in FOR YOU\'s order, then the newest change; the rest sit behind "All plans"', () => {
-    const plans = [
-      plan('quiet-old', { updatedAt: '2026-12-16T08:00:00.000Z' }),
-      plan('quiet-new', { updatedAt: '2026-12-16T11:00:00.000Z', shape: 'agreed' }),
-      plan('wait-long', { openQuestions: 2, oldestWaitingAt: '2026-12-16T07:00:00.000Z', updatedAt: '2026-12-16T07:00:00.000Z' }),
-      plan('wait-short', { openQuestions: 1, oldestWaitingAt: '2026-12-16T09:30:00.000Z', updatedAt: '2026-12-16T09:30:00.000Z' }),
-      plan('quiet-mid', { updatedAt: '2026-12-16T10:00:00.000Z' }),
-      plan('quiet-tie-b', { updatedAt: '2026-12-16T09:00:00.000Z' }),
-      plan('quiet-tie-a', { updatedAt: '2026-12-16T09:00:00.000Z' }),
-    ];
-    const band = plansBand(plans);
-    expect(PLANS_BAND_SIZE).toBe(5);
-    expect(band.shown.map((shown) => shown.id)).toEqual(['wait-short', 'wait-long', 'quiet-new', 'quiet-mid', 'quiet-tie-a']);
-    expect(band.more).toBe(2);
-    // Sorting never touches the list it was given.
-    expect(plans[0]?.id).toBe('quiet-old');
-    expect(plansBand(plans.slice(0, 3))).toEqual({ shown: [plans[2], plans[1], plans[0]], more: 0 });
-    expect(plansBand([])).toEqual({ shown: [], more: 0 });
   });
 });
