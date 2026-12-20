@@ -1156,7 +1156,8 @@ body {
 
 .splitter:hover::after,
 .splitter:focus-visible::after,
-.console[data-pane-dragging] .splitter::after {
+.console[data-pane-dragging] .splitter::after,
+.plan-room[data-pane-dragging] .splitter::after {
   left: 0.5px;
   width: 3px;
   opacity: 0.85;

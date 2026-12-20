@@ -46,24 +46,47 @@ details are in [UI.md](./UI.md#the-plan-room-page).
 
 The page shows, for the plan picked in the top bar (or a new one started
 there, with or without a managed repository: **+ New plan** opens its form
-in a centred dialog over the room, which stays where it is), two panes side by side
-(owner ruling 2026-12-19, look C "Chapters" of
-`.lavish/plan-interface/plan-interface.html`): Margo (about 380 px) and the
-Blueprint (the rest, about 1000 px at 1440). On a wider desktop the room
-takes the whole window as BUILD does (owner 2026-12-19: "if it's the only
-item it should take the available realestate"): Margo grows to 440 px at
-most and the Blueprint takes the rest, its lines kept readable (The idea's
+in a centred dialog over the room, which stays where it is), Margo and the
+Blueprint as six chapters (owner ruling 2026-12-19, look C "Chapters" of
+`.lavish/plan-interface/plan-interface.html`), laid out as BUILD is (owner
+2026-12-20: "we don't want users to learn 2 layouts. margo should be on
+the left. and for you and blue print should take the remaining space on
+the right. like we do in the build section"). From 1100 px, BUILD's
+cockpit breakpoint:
+
+- **Margo's pane is BUILD's chat pane**: a card on the left, pinned under
+  the bar at the window's height, her log scrolling inside it and her
+  composer at its foot. It never moves as the page scrolls.
+- **BUILD's 4 px drag boundary** after it ([UI.md](./UI.md#cockpit-layout-board-ux-v6)):
+  drag, double-click or Home to reset, Arrow keys 16 px, the same 420 px
+  floor and 640 px ceiling. Its width is BUILD's own stored chat width
+  (`gru-pane-sizes`), so the boundary is where BUILD's is when the owner
+  switches rooms; with nothing stored it is BUILD's default, 30% of the
+  room (420 px at 1440, 588 px at 2000). PLAN has no crew rail and leaves
+  the rail width BUILD stored as it was.
+- **The right column**: [FOR YOU](#for-you-on-plan) on top, the Blueprint
+  under it, both the column's width; an answer opened under its row
+  opens there, never under Margo. The column moves with the page. Folded,
+  the Blueprint fits what FOR YOU leaves of the window (440 px at least):
+  the page does not scroll, a long chapter scrolls inside its card, and
+  the road and Next stay on screen. An open answer, or a FOR YOU of many
+  rows, makes the page longer; Margo stays where she is.
+- **The wheel scrolls the page** wherever the pointer is, when the page
+  can scroll: no pane with nothing to scroll in it keeps the wheel (owner
+  2026-12-20, "why can't I scroll within these?"). Margo's log and a long
+  chapter scroll inside themselves and hand the rest on to the page, as
+  Gru's log does.
+
+On a wider window the Blueprint keeps its lines readable (The idea's
 blocks side by side, a block and a one-column chapter a page wide at most,
-880 px, and prose 72 characters). The room fits the window: the
-page does not scroll, the conversation's log and a long chapter scroll
-inside their panes, and the composer, the road and Next stay on screen.
-Below 720 px tall, or under 1100 px wide (a phone, 200% zoom), fitting
-the room to the window left the chapter one to four lines (review
-2026-12-19), so there the page scrolls instead: the chapter keeps half the
-window or more (at most what leaves the road and Next on screen with it),
-the page opens at its top, and Margo's pane keeps the window's height with
-the composer on screen (beside the Blueprint it stays put as the page
-scrolls; a phone's Margo view does not scroll the page).
+880 px, and prose 72 characters). Below 720 px tall the Blueprint takes
+its own height and the page scrolls: the chapter keeps half the window or
+more (at most what leaves the road and Next on screen with it), the page
+opens at its top, and Margo's pane stays beside it, composer on screen.
+Under 1100 px wide (a phone, 200% zoom) nothing of this applies: FOR YOU
+is above the room, a Margo | Blueprint switch shows one pane at a time,
+Margo's view keeps the window's height with her composer on screen, and
+the page scrolls the Blueprint's view.
 
 - **Margo's conversation**: the messages, a composer, her words live while
   she thinks (read from the stream), and **Ask her again** when messages or
@@ -118,10 +141,15 @@ scrolls; a phone's Margo view does not scroll the page).
 
 ### FOR YOU on PLAN
 
-What waits on the owner in the plan shown stands across the top of the
-Plan page, above both panes, at the page's full width: BUILD's FOR YOU
-band, for this plan (owner ruling 2026-12-19, option A of
-`.lavish/plan-for-you/plan-for-you.html`; `web/src/ui/plan-for-you.ts`).
+What waits on the owner in the plan shown is BUILD's FOR YOU band, for
+this plan (owner ruling 2026-12-19, option A of
+`.lavish/plan-for-you/plan-for-you.html`; `web/src/ui/plan-for-you.ts`),
+where BUILD has it: from 1100 px at the head of the right column, beside
+Margo's pane and over the Blueprint (owner 2026-12-20, one layout with
+BUILD); under 1100 px above the room. The page moves the one band
+between the two places as the window crosses 1100 px, so the keys go
+Margo, FOR YOU, the Blueprint where they sit side by side; what had the
+focus in it keeps it.
 
 - **One source of truth.** The page reads BUILD's board stream
   (`/board/ws`, with `/api/board` on a wake), the same snapshot BUILD
@@ -155,7 +183,7 @@ band, for this plan (owner ruling 2026-12-19, option A of
   that newer rows push past six. There is no limit by the window's
   height.
 - **Answering in place.** **Review the board** opens the decision board
-  under its row, the same board BUILD and the deck use, at the page's
+  under its row, the same board BUILD and the deck use, at the band's
   width; **Open the build plan** lends the build plan's waves there with
   Approve in view and **See the whole build plan ›** (the chapter says
   "The build plan is open under FOR YOU, at the top of the page." while
@@ -165,9 +193,10 @@ band, for this plan (owner ruling 2026-12-19, option A of
   answer leaves the answer where it stood. **Answer the questions** and **Open the card**
   put the deck up (at the conflict's card), and its closing gives the
   focus back to the row's button. **Open PR ↗** opens the pull request on
-  its host; merging stays the owner's call there. The panes move down
-  while an answer is open; folded, the room fits what the band leaves of
-  the window.
+  its host; merging stays the owner's call there. The Blueprint moves
+  down while an answer is open and the page scrolls to it, Margo staying
+  where she is; folded, the Blueprint fits what the band leaves of the
+  window.
 - **After an answer** given on the page the row turns yellow with what
   happens next until it is taken on: "You answered 2 cards. Margo reads
   your answers next." with **Margo is on it** while her turn reads them,
@@ -178,14 +207,14 @@ band, for this plan (owner ruling 2026-12-19, option A of
   keeps the build plan open under its row instead: the waves say what was
   approved, with **Approve the rest**.
 - **Nothing waiting** is one thin dashed line: "Nothing waits on you in
-  Pantry Pal". Where the room fits the window it is 28 px tall, in the
-  page's top padding, so the room keeps nearly its full height.
-- **At 1440 by 900** one waiting row leaves the chapter about 400 px (How
-  it works at its floor size, the chapter scrolling for the rest); three
-  leave it about 290 px, every chapter still usable by scrolling inside
-  it, Margo's composer and Next in view. Six rows (BUILD's limit) make
-  the band about 450 px: the room keeps its least height, 440 px, and the
-  page scrolls about 100 px to Margo's composer and Next.
+  Pantry Pal". Where the Blueprint fits the window it is 28 px tall with
+  8 px under it, level with Margo's pane, so the Blueprint keeps nearly
+  its full height.
+- **At 1440 by 900** one waiting row leaves the chapter about 395 px (How
+  it works at its floor size, the chapter scrolling for the rest), Margo's
+  composer and Next in view. Six rows (BUILD's limit) make the band about
+  480 px: the Blueprint keeps its least height, 440 px, and the page
+  scrolls about 130 px to Next; Margo's composer stays in view.
 - **Counts.** The PLAN and BUILD tabs carry a coral count on both pages
   (PLAN: what waits in plans; BUILD: its whole band), and each plan in
   the picker says "· 2 for you" or "· nothing waits". None at zero, none

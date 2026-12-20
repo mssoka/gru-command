@@ -19,6 +19,12 @@
  * The handles are inert outside the cockpit breakpoint (CSS hides them);
  * the controller defensively ignores gestures there too, so a stale
  * pointer can never write a size meant for another layout.
+ *
+ * The Plan room (owner 2026-12-20: one layout with BUILD) has Margo's
+ * boundary and no crew rail: built without a rail handle, the controller
+ * moves the chat side only, with BUILD's bounds for the rail BUILD shows,
+ * and stores the chat width alone (the stored rail is never touched). Its
+ * reset puts the chat side back to BUILD's default width.
  */
 
 import {
@@ -28,6 +34,7 @@ import {
   consoleModeForWidth,
   defaultPaneSizes,
   loadPaneSizes,
+  saveChatWidth,
   savePaneSizes,
   COCKPIT_MIN_WIDTH,
   type PaneSizes,
@@ -44,8 +51,8 @@ export interface SplitterControllerOptions {
   readonly root: HTMLElement;
   /** The chat|board boundary. */
   readonly chatHandle: HTMLElement;
-  /** The board|rail boundary. */
-  readonly railHandle: HTMLElement;
+  /** The board|rail boundary; absent on a page with no crew rail (PLAN). */
+  readonly railHandle?: HTMLElement;
   readonly storage: StorageLike | null;
   /** Viewport width source (injectable for tests). */
   readonly viewportWidth?: () => number;
@@ -69,7 +76,7 @@ function fallbackContainerWidth(viewportWidth: number): number {
 
 export class SplitterController {
   private readonly root: HTMLElement;
-  private readonly handles: Readonly<Record<SplitterSide, HTMLElement>>;
+  private readonly handles: Readonly<Partial<Record<SplitterSide, HTMLElement>>>;
   private readonly storage: StorageLike | null;
   private readonly viewportWidth: () => number;
   private readonly containerWidth: () => number;
@@ -78,7 +85,9 @@ export class SplitterController {
 
   constructor(options: SplitterControllerOptions) {
     this.root = options.root;
-    this.handles = { chat: options.chatHandle, rail: options.railHandle };
+    this.handles = options.railHandle === undefined
+      ? { chat: options.chatHandle }
+      : { chat: options.chatHandle, rail: options.railHandle };
     this.storage = options.storage;
     this.viewportWidth = options.viewportWidth ?? (() => window.innerWidth);
     this.containerWidth = options.containerWidth ?? (() => {
@@ -89,6 +98,7 @@ export class SplitterController {
 
     for (const side of ['chat', 'rail'] as const) {
       const handle = this.handles[side];
+      if (handle === undefined) continue;
       handle.addEventListener('pointerdown', (event) => this.beginDrag(side, event));
       handle.addEventListener('dblclick', () => this.reset());
       handle.addEventListener('keydown', (event) => this.onKeyDown(side, event));
@@ -114,11 +124,22 @@ export class SplitterController {
     this.apply();
   }
 
-  /** Double-click reset: both panes back to their defaults, persisted. */
+  /** Double-click reset: both panes back to their defaults, persisted. A
+   * page with no rail resets the chat side only and keeps the rail. */
   reset(): void {
-    this.sizes = defaultPaneSizes(this.containerWidth());
-    savePaneSizes(this.storage, this.sizes);
+    const container = this.containerWidth();
+    const defaults = defaultPaneSizes(container);
+    this.sizes = this.handles.rail === undefined
+      ? clampPaneSizes({ chat: defaults.chat, rail: this.sizes.rail }, container)
+      : defaults;
+    this.persist();
     this.apply();
+  }
+
+  /** Store the sizes: both, or the chat width alone where there is no rail. */
+  private persist(): void {
+    if (this.handles.rail === undefined) saveChatWidth(this.storage, this.sizes.chat);
+    else savePaneSizes(this.storage, this.sizes);
   }
 
   /** Storage-first sizes (clamped to the current container); defaults when
@@ -170,7 +191,7 @@ export class SplitterController {
     if (this.drag === null) return;
     this.drag = null;
     delete this.root.dataset.paneDragging;
-    savePaneSizes(this.storage, this.sizes);
+    this.persist();
   };
 
   private readonly onViewportResize = (): void => {
@@ -200,15 +221,16 @@ export class SplitterController {
         rail: clampRailWidth(this.sizes.rail - step, container, this.sizes.chat),
       };
     }
-    savePaneSizes(this.storage, this.sizes);
+    this.persist();
     this.apply();
   }
 
   /** Write the CSS vars + separator accessibility values. */
   private apply(): void {
     this.root.style.setProperty('--pane-chat-width', `${this.sizes.chat}px`);
+    this.handles.chat?.setAttribute('aria-valuenow', String(this.sizes.chat));
+    if (this.handles.rail === undefined) return;
     this.root.style.setProperty('--pane-rail-width', `${this.sizes.rail}px`);
-    this.handles.chat.setAttribute('aria-valuenow', String(this.sizes.chat));
     this.handles.rail.setAttribute('aria-valuenow', String(this.sizes.rail));
   }
 

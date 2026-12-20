@@ -4229,3 +4229,38 @@ describe('the Blueprint as six chapters in the room (owner ruling 2026-12-19, lo
     expect([panes.dataset['view'], pressed()]).toEqual(['talk', ['plan-show-talk']]);
   });
 });
+
+describe('BUILD\'s layout on PLAN (owner 2026-12-20)', () => {
+  it('from 1100px FOR YOU heads the right column, after Margo and BUILD\'s boundary and before the Blueprint; under 1100px, or with no plan on screen, it is above the room; what had the focus in it keeps it as it moves', async () => {
+    let wide = true;
+    const changed: ((event: MediaQueryListEvent) => void)[] = [];
+    vi.spyOn(window, 'matchMedia').mockImplementation((query: string) => ({
+      matches: query === '(max-width: 1099px)' ? !wide : false, media: query, onchange: null,
+      addEventListener: (_type: string, listener: (event: MediaQueryListEvent) => void) => {
+        if (query === '(max-width: 1099px)') changed.push(listener);
+      },
+      removeEventListener: () => undefined, addListener: () => undefined, removeListener: () => undefined, dispatchEvent: () => false,
+    }) as unknown as MediaQueryList);
+    const resize = (to: boolean): void => {
+      wide = to;
+      for (const listener of changed) listener({ matches: !to } as MediaQueryListEvent);
+    };
+    const h = harness();
+    // No plan on screen yet: above the room.
+    expect(h.forYouRoot.nextElementSibling).toBe(h.root);
+    await h.view.start();
+    h.forYou();
+    const panes = h.$('.plan-room__panes');
+    expect([...panes.children].map((child) => child.id)).toEqual(['plan-talk', 'plan-splitter', 'plan-for-you', 'plan-doc']);
+    // BUILD's chat boundary: its role, words and key stop.
+    const splitter = h.$('#plan-splitter');
+    expect(['role', 'aria-orientation', 'aria-label', 'title', 'tabindex'].map((name) => splitter.getAttribute(name)))
+      .toEqual(['separator', 'vertical', `Resize ${PLANNER_NAME}'s pane`, 'Drag to resize · double-click to reset', '0']);
+    const act = h.fyRow('questions')!.querySelector<HTMLButtonElement>('.plan-fy__act')!;
+    act.focus();
+    resize(false);
+    expect([h.forYouRoot.nextElementSibling === h.root, panes.contains(h.forYouRoot), document.activeElement === act]).toEqual([true, false, true]);
+    resize(true);
+    expect([h.forYouRoot.nextElementSibling === h.$('#plan-doc'), document.activeElement === act]).toEqual([true, true]);
+  });
+});

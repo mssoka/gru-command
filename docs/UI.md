@@ -246,7 +246,8 @@ owns the numbers; CSS mirrors them):
 - **≥ 1100px — cockpit:** `[ chat | board | crew-rail ]` (the rail element
   keeps its stable `agents-rail` id/class), every
   boundary a **4px drag splitter**. Dragging resizes the pane live; the
-  pair persists per breakpoint in localStorage (`gru-pane-sizes`),
+  pair persists per breakpoint in localStorage (`gru-pane-sizes`; the
+  Plan room's Margo pane shares the chat width and writes only it),
   double-click resets to the defaults, Arrow keys nudge a focused handle
   (Home resets). Minimums: chat 420px, board 480px, rail 240px — at the
   1100px edge the three numbers sum past the viewport, so the board (the
@@ -782,16 +783,25 @@ whose card types the client uses too.
   auto-grow; a send empties the box only of what it sent, so words typed
   while it was out stay), attachment chips above the input, and stick-to-bottom with
   **↓ Latest** while the reader is in history (kept when a phone's switch
-  shows the log again or its box changes size). The room fits the window at
-  1100px and wider and 720px tall or more: two panes across the whole
-  window, as BUILD is, Margo (380 px, growing to 440 px on a window
-  2000px wide or more) and the Blueprint (the rest; in a wide pane The idea
-  puts its blocks side by side and a block, a one-column chapter, the notes
-  and What changed? keep to a page's width, 880 px, prose to 72
-  characters); the page does not scroll, the log and a long chapter
-  scroll inside, and the composer stays at the pane's foot. Shorter or
-  narrower, the page scrolls to give the chapter half the window or more,
-  opening at its top, and Margo's pane keeps the window's height. A requirement id she names that the
+  shows the log again or its box changes size). At 1100px and wider the
+  page is BUILD's cockpit layout (owner 2026-12-20): Margo's pane is
+  BUILD's chat pane, pinned on the left under the bar at the window's
+  height, then BUILD's drag boundary (`#plan-splitter`, the
+  `SplitterController` of `web/src/ui/splitters.ts` built with no crew
+  rail: it moves and stores only the chat width, `gru-pane-sizes` →
+  `cockpit.chat`, so the boundary is where BUILD's is), then the right
+  column, FOR YOU over the Blueprint (in a wide pane The idea puts its
+  blocks side by side and a block, a one-column chapter, the notes and
+  What changed? keep to a page's width, 880 px, prose to 72 characters).
+  The right column moves with the page; folded, at 720px tall or more,
+  the Blueprint fits what FOR YOU leaves of the window (440px at least)
+  and the page does not scroll, the log and a long chapter scroll inside,
+  and the composer stays at the pane's foot. No pane with nothing to
+  scroll keeps the wheel from the page (no `overscroll-behavior: contain`
+  on the log, the Blueprint or a chapter; the full-window layers keep
+  theirs). Shorter, the page scrolls to give the chapter half the window
+  or more, opening at its top; Margo stays beside it. Under 1100px one
+  pane shows at a time and Margo's view keeps the window's height. A requirement id she names that the
   Blueprint has ("R7") is a link (`.plan-msg__place`) to it in
   Requirements.
 - **Blueprint** — six chapters on a road (`web/src/ui/plan-chapters.ts`;
@@ -849,8 +859,9 @@ whose card types the client uses too.
   no flow) comes the build plan: the order in words, each heist, and on
   the latest version what holds it back ([PLAN-ROOM.md](./PLAN-ROOM.md),
   "The build plan"; `web/src/ui/plan-build.ts`), then the other sections.
-- **FOR YOU** — above both panes, at the page's full width
-  (`#plan-for-you`, `web/src/ui/plan-for-you.ts`, styled by
+- **FOR YOU** — at the head of the right column from 1100px, beside
+  Margo's pane and over the Blueprint, as BUILD's is beside Gru's chat
+  (owner 2026-12-20); above the room under 1100px (`#plan-for-you`, `web/src/ui/plan-for-you.ts`, styled by
   `web/src/styles/plan-for-you.css`; owner ruling 2026-12-19, option A):
   BUILD's band for the plan shown, from BUILD's own rows of the board
   stream (`web/src/lib/plan-for-you.ts`). A `region` named by its

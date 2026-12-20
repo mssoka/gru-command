@@ -2,7 +2,7 @@
 
 import { beforeEach, describe, expect, it } from 'vitest';
 import { memoryStorage } from '../lib/chat-storage.js';
-import { CHAT_PANE_MIN_WIDTH, PANE_SIZES_KEY, RAIL_MIN_WIDTH } from '../lib/console-layout.js';
+import { CHAT_PANE_MIN_WIDTH, PANE_SIZES_KEY, RAIL_DEFAULT_WIDTH, RAIL_MIN_WIDTH } from '../lib/console-layout.js';
 import { SPLITTER_KEY_STEP, SplitterController } from './splitters.js';
 
 /**
@@ -170,5 +170,73 @@ describe('splitter controller — persistence + reset (v6)', () => {
 
     fixture.chat.dispatchEvent(new KeyboardEvent('keydown', { key: 'Home', bubbles: true, cancelable: true }));
     expect(fixture.controller.current).toEqual({ chat: Math.round(CONTAINER * 0.3), rail: 280 });
+  });
+});
+
+describe('splitter controller — a page with no rail (PLAN, owner 2026-12-20)', () => {
+  /** PLAN's room: Margo's boundary only, no crew rail. */
+  function mountPlan(storage: ReturnType<typeof memoryStorage>): { readonly root: HTMLElement; readonly chat: HTMLElement; readonly controller: SplitterController } {
+    document.body.replaceChildren();
+    const root = document.createElement('div');
+    const chat = document.createElement('div');
+    root.append(chat);
+    document.body.append(root);
+    const controller = new SplitterController({
+      root,
+      chatHandle: chat,
+      storage,
+      viewportWidth: () => VIEWPORT,
+      containerWidth: () => CONTAINER,
+    });
+    return { root, chat, controller };
+  }
+  const key = (handle: HTMLElement, name: string): void => {
+    handle.dispatchEvent(new KeyboardEvent('keydown', { key: name, bubbles: true, cancelable: true }));
+  };
+
+  it('drags, nudges and resets the chat side as BUILD does, and stores only the chat width', () => {
+    const storage = memoryStorage();
+    const plan = mountPlan(storage);
+    // Nothing stored: BUILD's default chat width; no rail width is painted.
+    expect(plan.controller.current.chat).toBe(Math.round(CONTAINER * 0.3));
+    expect([plan.root.style.getPropertyValue('--pane-chat-width'), plan.root.style.getPropertyValue('--pane-rail-width')]).toEqual([`${Math.round(CONTAINER * 0.3)}px`, '']);
+    expect(plan.chat.getAttribute('aria-valuenow')).toBe(String(Math.round(CONTAINER * 0.3)));
+    drag(plan.chat, 500, 600);
+    expect(plan.controller.current.chat).toBe(Math.round(CONTAINER * 0.3) + 100);
+    expect(stored(storage)).toEqual({ cockpit: { chat: Math.round(CONTAINER * 0.3) + 100, rail: RAIL_DEFAULT_WIDTH } });
+    drag(plan.chat, 600, 0);
+    expect(plan.controller.current.chat).toBe(CHAT_PANE_MIN_WIDTH);
+    key(plan.chat, 'ArrowRight');
+    expect(plan.controller.current.chat).toBe(CHAT_PANE_MIN_WIDTH + SPLITTER_KEY_STEP);
+    key(plan.chat, 'Home');
+    expect(plan.controller.current.chat).toBe(Math.round(CONTAINER * 0.3));
+    key(plan.chat, 'ArrowLeft');
+    plan.chat.dispatchEvent(new MouseEvent('dblclick', { bubbles: true }));
+    expect(stored(storage)).toEqual({ cockpit: { chat: Math.round(CONTAINER * 0.3), rail: RAIL_DEFAULT_WIDTH } });
+  });
+
+  it('keeps the crew rail BUILD stored exactly, even where this window clamps it, and BUILD opens at the width PLAN left', () => {
+    const storage = memoryStorage();
+    storage.setItem(PANE_SIZES_KEY, JSON.stringify({ cockpit: { chat: 500, rail: 333 } }));
+    const plan = mountPlan(storage);
+    expect(plan.controller.current).toEqual({ chat: 500, rail: 333 });
+    drag(plan.chat, 500, 460);
+    key(plan.chat, 'ArrowLeft');
+    expect(stored(storage)).toEqual({ cockpit: { chat: 444, rail: 333 } });
+    plan.chat.dispatchEvent(new MouseEvent('dblclick', { bubbles: true }));
+    expect(stored(storage)).toEqual({ cockpit: { chat: Math.round(CONTAINER * 0.3), rail: 333 } });
+    key(plan.chat, 'ArrowRight');
+    expect(mount({ storage }).controller.current).toEqual({ chat: Math.round(CONTAINER * 0.3) + SPLITTER_KEY_STEP, rail: 333 });
+
+    // A rail too wide for this window: Margo's bounds are BUILD's chat
+    // bounds with the rail BUILD shows here, so the boundary is where
+    // BUILD's is; the stored rail stays as it was.
+    storage.setItem(PANE_SIZES_KEY, JSON.stringify({ cockpit: { chat: 600, rail: 600 } }));
+    const wideRail = mountPlan(storage);
+    const build = mount({ storage }).controller.current;
+    expect(wideRail.controller.current.chat).toBe(build.chat);
+    key(wideRail.chat, 'ArrowRight');
+    expect(wideRail.controller.current.chat).toBe(build.chat);
+    expect(stored(storage)).toEqual({ cockpit: { chat: build.chat, rail: 600 } });
   });
 });

@@ -122,7 +122,7 @@ test('BUILD → PLAN: start a plan, her reply streams in, the Blueprint renders,
   await expect(page.locator('#plan-doc-title')).toHaveText('Blueprint · version 1');
   await expect(page.locator('#plan-sections [data-block="what"]')).toContainText('Pantry Pal is one shared pantry list');
   await expect(page.locator('#plan-doc-body li').first()).toHaveText('R1 Both people see the same list on their own phone.');
-  // FOR YOU, above both panes (owner ruling 2026-12-19, option A): one row
+  // FOR YOU, over the Blueprint (owner ruling 2026-12-19, option A): one row
   // for her cards, its one button; the PLAN tab and the picker count it.
   await expect(page.locator('#plan-fy-headline')).toHaveText('1 thing waits on you in Pantry Pal');
   await expect(page.getByRole('region', { name: '1 thing waits on you in Pantry Pal' })).toBeVisible();
@@ -402,7 +402,7 @@ test('desktop: the page stays put; the conversation and a long chapter each scro
   expect(await page.locator('#plan-chapter-panel').evaluate((panel) => panel.scrollTop)).toBe(0);
 });
 
-test('a wide desktop window: the room takes the whole window, Margo keeps 380 to 440px and the Blueprint the rest, and its lines stay readable (owner 2026-12-19)', async ({ page }) => {
+test('a wide desktop window: the room takes the whole window, Margo\'s pane is BUILD\'s chat width (30% of the room, 420 to 640px) and the Blueprint the rest, and its lines stay readable (owner 2026-12-19, 2026-12-20)', async ({ page }) => {
   // The card slides on with a slight turn: measured still.
   await page.emulateMedia({ reducedMotion: 'reduce' });
   await page.setViewportSize({ width: 1440, height: 900 });
@@ -423,25 +423,28 @@ test('a wide desktop window: the room takes the whole window, Margo keeps 380 to
       right: Math.round(window.innerWidth - panes.right),
       margo: Math.round(rect('#plan-talk').width),
       blueprint: Math.round(rect('.plan-doc').width),
+      blueprintRight: Math.round(window.innerWidth - rect('.plan-doc').right),
       blockTops: [...new Set(blocks.map((block) => Math.round(block.getBoundingClientRect().top)))].length,
       blocks: blocks.length,
       widest: Math.max(0, ...lines.map((line) => Math.round(line.getBoundingClientRect().width))),
     };
   });
-  // At 1440 as the Chapters ruling draws it: Margo 380px, the Blueprint the rest.
+  // At 1440 Margo's pane is BUILD's chat at its default, 30% of the room
+  // (owner 2026-12-20: one layout), BUILD's 4px boundary, the Blueprint the rest.
   await page.locator('#plan-tab-idea').click();
   const narrow = await room();
-  expect([narrow.left, narrow.right, narrow.margo, narrow.blueprint]).toEqual([20, 20, 380, 1014]);
+  expect([narrow.left, narrow.right, narrow.margo, narrow.blueprint, narrow.blueprintRight]).toEqual([20, 20, 420, 976, 20]);
   // At 2000 and 2560 the room reaches both edges of the window as BUILD does;
-  // Margo grows to 440px and no more.
-  for (const [width, height, margo] of [[2000, 1240, 440], [2560, 1300, 440]] as const) {
+  // Margo grows with it to BUILD's 640px and no more. The idea's four
+  // blocks stand side by side: two by two in a 1280px chapter at 2000, one
+  // row from 1300px (2560).
+  for (const [width, height, margo, rows] of [[2000, 1240, 588, 2], [2560, 1300, 640, 1]] as const) {
     await page.setViewportSize({ width, height });
     await page.locator('#plan-tab-idea').click();
     const idea = await room();
-    expect([idea.left, idea.right, idea.margo], `${width}px`).toEqual([20, 20, margo]);
-    expect(idea.blueprint, `${width}px`).toBe(width - 40 - margo - 6);
-    // The idea's four blocks stand side by side, one row.
-    expect([idea.blocks, idea.blockTops], `${width}px`).toEqual([4, 1]);
+    expect([idea.left, idea.right, idea.margo, idea.blueprintRight], `${width}px`).toEqual([20, 20, margo, 20]);
+    expect(idea.blueprint, `${width}px`).toBe(width - 40 - margo - 4);
+    expect([idea.blocks, idea.blockTops], `${width}px`).toEqual([4, rows]);
     // No line of prose runs across the pane: a page's width at most.
     await page.locator('#plan-tab-requirements').click();
     const requirements = await room();

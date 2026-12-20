@@ -150,9 +150,10 @@ export default defineConfig({
     {
       // The Plan room page (#693): the mock's plan routes and scripted
       // planner (web/mock/plans.ts) behind the preview's /plan address, and
-      // its flow diagram, "How it works" (phase 2).
+      // its flow diagram, "How it works" (phase 2); and BUILD's layout on
+      // PLAN (owner 2026-12-20).
       name: 'plan-room',
-      testMatch: ['plan-room.spec.ts', 'plan-flow.spec.ts', 'plan-conflicts.spec.ts'],
+      testMatch: ['plan-room.spec.ts', 'plan-flow.spec.ts', 'plan-conflicts.spec.ts', 'plan-layout.spec.ts'],
       use: { baseURL: `http://localhost:${PREVIEW_PORT}` },
     },
     {
