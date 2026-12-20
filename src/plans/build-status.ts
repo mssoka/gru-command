@@ -117,7 +117,9 @@ export interface BuildStatusInput {
   readonly handedOver: readonly HandedOverHeist[];
   /** Their pipeline entries and jobs, by id. */
   readonly entries: ReadonlyMap<string, PipelineEntryStatus>;
-  readonly jobs: ReadonlyMap<string, Pick<JobSummary, 'id' | 'status' | 'prUrl'>>;
+  /** `updatedAt`, when given, dates a merged job: when the build was all
+   * merged (`BuildSummary.doneAt`). */
+  readonly jobs: ReadonlyMap<string, Pick<JobSummary, 'id' | 'status' | 'prUrl'> & { readonly updatedAt?: string }>;
   /** By held entry id: who held it. Absent: the owner. */
   readonly holds: ReadonlyMap<string, HoldActor>;
   /** By job id, for jobs in review. */
@@ -340,8 +342,24 @@ export function buildStatus(input: BuildStatusInput): BuildStatus | null {
   };
   const requirements = (input.document?.requirements ?? []).filter((requirement) => !requirement.dropped).map((requirement) => part(requirement.id, [requirement.id]));
   const stepParts = steps.map((step) => part(step.id, step.requirements));
-  const summary = summaryOf(ours, input.handedOver.length > 0, ready, input.approvable ?? false);
+  const doneAt = doneAtOf(ours, input.jobs);
+  const summary = { ...summaryOf(ours, input.handedOver.length > 0, ready, input.approvable ?? false), ...(doneAt === null ? {} : { doneAt }) };
   return { heists, requirements, steps: stepParts, summary, lines: buildLines(ours, dropped, summary, title) };
+}
+
+/** When the newest version's build was all merged: the newest last change
+ * of its heists' merged jobs, once every heist is merged; null while one is
+ * not, and when a job's time is not known (never a guess). */
+function doneAtOf(heists: readonly HeistStatus[], jobs: BuildStatusInput['jobs']): string | null {
+  if (heists.length === 0 || heists.some((heist) => heist.state !== 'merged')) return null;
+  let newest: { readonly at: string; readonly ms: number } | null = null;
+  for (const heist of heists) {
+    const at = heist.jobId === null ? undefined : jobs.get(heist.jobId)?.updatedAt;
+    const ms = at === undefined ? Number.NaN : Date.parse(at);
+    if (at === undefined || !Number.isFinite(ms)) return null;
+    if (newest === null || ms > newest.ms) newest = { at, ms };
+  }
+  return newest?.at ?? null;
 }
 
 /** "Waiting for you to merge Accounts", "Waiting on Shared list and Barcode

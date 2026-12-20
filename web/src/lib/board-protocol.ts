@@ -1908,7 +1908,8 @@ function isRepoFailure(value: unknown): boolean {
  * ready, has started. `ready` counts every pull request of the plan ready
  * for the owner (a dropped heist's and a change's too), so it may pass the
  * total. One GC can't read (`unreadable`) has no counts and has not
- * started. */
+ * started. A time it was all merged (`doneAt`) comes only with every heist
+ * merged. */
 export function isBuildSummary(value: unknown): value is BuildSummary {
   if (!isRecord(value)) return false;
   const { total, merged, ready, failed, held, started, unreadable } = value;
@@ -1916,6 +1917,7 @@ export function isBuildSummary(value: unknown): value is BuildSummary {
   if (!counts.every((count) => typeof count === 'number' && Number.isSafeInteger(count) && count >= 0)) return false;
   if (typeof started !== 'boolean' || typeof unreadable !== 'boolean') return false;
   if (value.approvable !== undefined && typeof value.approvable !== 'boolean') return false;
+  if (value.doneAt !== undefined && !(isIsoStamp(value.doneAt) && !unreadable && (total as number) > 0 && merged === total)) return false;
   const [all, ...parts] = counts as number[];
   if (unreadable) return !started && all === 0 && parts.every((count) => count === 0);
   if ((merged as number) + (failed as number) + (held as number) > all!) return false;

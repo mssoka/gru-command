@@ -28,7 +28,8 @@ import {
 import type { BoardSnapshot, JobView, PipelineEntryView, PipelineView } from './board-protocol.js';
 import { unackedByJob } from './board-signals.js';
 import { ownerPendingCount } from './owner-band.js';
-import { PLANS_FOLDED_ID, plansBandShown, plansFolded } from './plan-stage.js';
+import { plansCountWords, plansListed, type PlansBandList } from './plan-band.js';
+import { PLANS_FOLDED_ID } from './plan-stage.js';
 
 export const SECTION_ORDER = ['for-you', 'in-flight', 'pipeline', 'for-gru', 'settled', 'cold'] as const;
 export type SectionId = (typeof SECTION_ORDER)[number];
@@ -81,6 +82,9 @@ export interface SectionNavRow {
   /** False when the server did not ship a pipeline block (pre-upgrade):
    * the count is not an authoritative zero, it is unknown. */
   readonly counted: boolean;
+  /** What the number counts, in the words its section uses (PLANS: "2 in
+   * motion · 1 settled today"); absent where the label says it. */
+  readonly words?: string;
 }
 
 /** Band buckets + pipeline view for one snapshot (single derivation the
@@ -169,13 +173,14 @@ export function snapshotSections(snapshot: BoardSnapshot, now = Date.now()): Boa
 
 /** The sticky shortcut strip's rows — labelled, uncapped counts, one per
  * section in the approved order, with PLANS between FOR YOU and IN FLIGHT
- * while the PLANS band shows (its count unknown when the plans could not
- * be read) or PLANS is folded into the Empty row (0, to its pill). */
+ * while the PLANS band shows (the plans it lists: in motion and settled
+ * today; unknown when the plans could not be read) or PLANS is folded into
+ * the Empty row (0, to its pill). */
 export function sectionNav(
   counts: SectionCounts,
   pipelineAvailable = true,
   mailboxAvailable = true,
-  plans: BoardSnapshot['plans'] = undefined,
+  plans: Pick<PlansBandList<unknown>, 'state' | 'inMotion' | 'settled'> = { state: 'absent', inMotion: 0, settled: 0 },
 ): readonly SectionNavRow[] {
   const rows: SectionNavRow[] = SECTION_ORDER.map((id) => ({
     id,
@@ -185,14 +190,17 @@ export function sectionNav(
     href: `#${SECTION_TARGET_IDS[id]}`,
     counted: id === 'pipeline' ? pipelineAvailable : id === 'for-gru' ? mailboxAvailable : true,
   }));
-  const folded = plansFolded(plans);
-  if (!plansBandShown(plans) && !folded) return rows;
+  if (plans.state === 'absent') return rows;
   const [forYou, ...rest] = rows;
   if (forYou === undefined) throw new Error('sectionNav: SECTION_ORDER lost FOR YOU, the PLANS shortcut follows it');
-  const targetId = folded ? PLANS_FOLDED_ID : 'board-plans';
+  const targetId = plans.state === 'folded' ? PLANS_FOLDED_ID : 'board-plans';
+  const words = plansCountWords(plans);
   return [
     forYou,
-    { id: PLANS_NAV_ID, label: 'Plans', count: plans?.length ?? 0, targetId, href: `#${targetId}`, counted: plans !== null },
+    {
+      id: PLANS_NAV_ID, label: 'Plans', count: plansListed(plans), targetId, href: `#${targetId}`, counted: plans.state !== 'unreadable',
+      ...(plans.state === 'listed' && words !== '' ? { words } : {}),
+    },
     ...rest,
   ];
 }
