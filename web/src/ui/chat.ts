@@ -1315,11 +1315,18 @@ export class ChatView {
   }
 
   private renderUnread(): void {
-    this.fab.dataset.unread = String(this.unread);
-    this.badge.textContent = String(this.unread);
-    // The collapsed console rail pulses on unread — a subtle dot, not a
-    // second counter (the FAB badge carries the number).
-    document.getElementById('chat-rail')?.setAttribute('data-unread', String(this.unread));
+    const count = String(this.unread);
+    this.fab.dataset.unread = count;
+    this.badge.textContent = count;
+    // The collapsed console rail carries the count too: in the cockpit there
+    // is no brain button (owner, 2026-12-20), so the rail is where it shows.
+    const rail = document.getElementById('chat-rail');
+    if (rail !== null) {
+      rail.dataset.unread = count;
+      const railBadge = rail.querySelector('.console__rail-badge');
+      if (railBadge !== null) railBadge.textContent = count;
+      rail.setAttribute('aria-label', this.unread === 0 ? 'Open Gru chat' : `Open Gru chat, ${count} unread`);
+    }
   }
 
   // -----------------------------------------------------------------------

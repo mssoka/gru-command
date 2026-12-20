@@ -3484,7 +3484,7 @@ describe('FOR YOU owner band (permanent, top of board)', () => {
       matchMedia: () => ({ matches: true }),
     });
     shell.setCollapsed(true);
-    const view = new BoardView(() => {});
+    const view = new BoardView(() => {}, null, null, () => shell.openChat());
     view.render(
       snapshot({
         notifications: [
@@ -6600,59 +6600,87 @@ describe('GH-305 rendered mailbox lifecycle', () => {
   });
 });
 
-describe('crew rail — show all (owner pick 2026-11-20)', () => {
+describe('crew rail — show all (owner pick 2026-11-20; by count since 2026-12-20)', () => {
   beforeEach(mountBoardDom);
 
-  /** The rail scrolls inside a fixed height; a test DOM lays nothing out,
-   * so the two heights the control reads are supplied here. */
-  function sizeRail(scrollHeight: number, clientHeight: number): HTMLElement {
+  const crewOf = (count: number) =>
+    Array.from({ length: count }, (_, index) => agent(`crew-${String(index + 1).padStart(2, '0')}`, { role: 'minion', label: `worker ${index + 1}`, jobId: null }));
+  const rowIds = (rail: HTMLElement): string[] => [...rail.querySelectorAll<HTMLElement>('.board-agent')].map((row) => row.dataset.agentId ?? '');
+
+  it('a crew of up to eight shows every row, with no control', () => {
     const rail = document.getElementById('board-agents')!;
-    Object.defineProperty(rail, 'scrollHeight', { configurable: true, get: () => scrollHeight });
-    Object.defineProperty(rail, 'clientHeight', { configurable: true, get: () => clientHeight });
-    return rail;
-  }
-
-  const crew = [1, 2, 3].map((n) => agent(`crew-${n}`, { role: 'minion', label: `worker ${n}`, jobId: null }));
-
-  it('a list that fits ends on its last row, with no control', () => {
-    const rail = sizeRail(300, 420);
-    new BoardView(() => {}).render(snapshot({ jobs: [], agents: crew }));
+    new BoardView(() => {}).render(snapshot({ jobs: [], agents: crewOf(8) }));
+    expect(rail.querySelectorAll('.board-agent')).toHaveLength(8);
     expect(rail.querySelector('[data-section="crew-all"]')).toBeNull();
-    expect(rail.classList.contains('board-agents--all')).toBe(false);
   });
 
-  it('a list that does not fit ends on "Show all N", which lifts the height limit and folds back', () => {
-    const rail = sizeRail(900, 420);
+  it('a crew of 24 shows its first seven rows and "Show all 24", which opens the rest in place and folds back', () => {
+    const rail = document.getElementById('board-agents')!;
+    const crew = crewOf(24);
     const view = new BoardView(() => {});
     view.render(snapshot({ jobs: [], agents: crew }));
+    expect(rowIds(rail)).toEqual(crew.slice(0, 7).map((entry) => entry.id));
     let toggle = rail.querySelector<HTMLButtonElement>('[data-section="crew-all"]')!;
-    expect(toggle.textContent).toBe('Show all 3');
+    expect(toggle.textContent).toBe('Show all 24');
     expect(toggle.getAttribute('aria-expanded')).toBe('false');
-    // It is the list's last child: the list ends on the control.
+    // The control closes the list, right under its last row.
     expect(rail.lastElementChild).toBe(toggle);
     toggle.click();
     toggle = rail.querySelector<HTMLButtonElement>('[data-section="crew-all"]')!;
-    expect(rail.classList.contains('board-agents--all')).toBe(true);
+    expect(rowIds(rail)).toEqual(crew.map((entry) => entry.id));
     expect(toggle.textContent).toBe('Show fewer');
     expect(toggle.getAttribute('aria-expanded')).toBe('true');
+    expect(rail.classList.contains('board-agents--all')).toBe(true);
     expect(document.activeElement).toBe(toggle);
-    // Expanded, the list no longer overflows — the control stays so it can
-    // be folded again, and a snapshot push keeps both the state and focus.
-    sizeRail(900, 900);
+    // A snapshot push keeps the list open and the control focused.
     view.render(snapshot({ jobs: [], agents: crew }));
     toggle = rail.querySelector<HTMLButtonElement>('[data-section="crew-all"]')!;
     expect(toggle.textContent).toBe('Show fewer');
     expect(document.activeElement).toBe(toggle);
     toggle.click();
-    expect(rail.classList.contains('board-agents--all')).toBe(false);
-    // Folded and fitting again: the control is gone, and focus lands on
-    // the rail itself, never on <body>.
-    expect(rail.querySelector('[data-section="crew-all"]')).toBeNull();
-    expect(document.activeElement).toBe(rail);
+    expect(rowIds(rail)).toHaveLength(7);
+    toggle = rail.querySelector<HTMLButtonElement>('[data-section="crew-all"]')!;
+    expect(toggle.textContent).toBe('Show all 24');
+    expect(document.activeElement).toBe(toggle);
+  });
+
+  it('keeps today\'s order and bands: the history and disposed toggles follow "Show all", one click away', () => {
+    const rail = document.getElementById('board-agents')!;
+    const crew = [
+      ...crewOf(10),
+      agent('old-1', { role: 'minion', label: 'old one', jobId: null, runtime: 'historical' }),
+      agent('gone-1', { role: 'minion', label: 'gone one', jobId: null, state: 'disposed', status: 'disposed' }),
+    ];
+    new BoardView(() => {}).render(snapshot({ jobs: [], agents: crew }));
+    const sections = [...rail.children].map((node) => (node as HTMLElement).dataset.section ?? (node as HTMLElement).dataset.agentId);
+    expect(sections).toEqual([...crew.slice(0, 7).map((entry) => entry.id), 'crew-all', 'history', 'disposed']);
+    expect(rail.querySelector('[data-section="crew-all"]')?.textContent).toBe('Show all 10');
+    rail.querySelector<HTMLButtonElement>('[data-section="history"]')!.click();
+    expect(rail.querySelectorAll('.board-agent--historical')).toHaveLength(1);
+    // Opening a band leaves the live crew folded.
+    expect(rail.querySelector('[data-section="crew-all"]')?.textContent).toBe('Show all 10');
+  });
+
+  it('"Show fewer" settles the rail, then brings the control back into view', () => {
+    const rail = document.getElementById('board-agents')!;
+    new BoardView(() => {}).render(snapshot({ jobs: [], agents: crewOf(24) }));
+    rail.querySelector<HTMLButtonElement>('[data-section="crew-all"]')!.click();
+    const order: string[] = [];
+    rail.addEventListener('gru:rail-settle', () => order.push('settle'));
+    const scrolled = vi.spyOn(HTMLElement.prototype, 'scrollIntoView').mockImplementation(function scrollIntoView(this: HTMLElement) {
+      order.push(`scroll:${this.dataset.section}`);
+    });
+    try {
+      rail.querySelector<HTMLButtonElement>('[data-section="crew-all"]')!.click();
+    } finally {
+      scrolled.mockRestore();
+    }
+    expect(order).toEqual(['settle', 'scroll:crew-all']);
   });
 
   it('restoring focus to the control after a push never scrolls the page', () => {
-    const rail = sizeRail(900, 420);
+    const rail = document.getElementById('board-agents')!;
+    const crew = crewOf(24);
     const view = new BoardView(() => {});
     view.render(snapshot({ jobs: [], agents: crew }));
     rail.querySelector<HTMLButtonElement>('[data-section="crew-all"]')!.focus();
@@ -6666,16 +6694,16 @@ describe('crew rail — show all (owner pick 2026-11-20)', () => {
     };
     try {
       view.render(snapshot({ jobs: [], agents: crew }));
-      // Show all, then fold a list that now fits: the control leaves and
+      // Show all, then fold a crew that now fits: the control leaves and
       // focus goes to the rail itself, by the same rule.
       rail.querySelector<HTMLButtonElement>('[data-section="crew-all"]')!.click();
-      sizeRail(300, 420);
-      rail.querySelector<HTMLButtonElement>('[data-section="crew-all"]')!.click();
+      view.render(snapshot({ jobs: [], agents: crew.slice(0, 5) }));
+      // The open state outlives the crew shrinking; a crew that fits has no control.
+      expect(rail.querySelector('[data-section="crew-all"]')).toBeNull();
     } finally {
       HTMLElement.prototype.focus = original;
     }
-    expect(document.activeElement).toBe(rail);
-    expect(calls.length).toBeGreaterThanOrEqual(3);
+    expect(calls.length).toBeGreaterThanOrEqual(2);
     for (const options of calls) expect(options).toEqual({ preventScroll: true });
   });
 
@@ -6683,7 +6711,8 @@ describe('crew rail — show all (owner pick 2026-11-20)', () => {
     // A browser that settles focus when the focused element is removed does
     // layout at that moment; with the rail empty, the page it holds up
     // collapses and the reader is thrown to the top.
-    const rail = sizeRail(900, 420);
+    const rail = document.getElementById('board-agents')!;
+    const crew = crewOf(24);
     const view = new BoardView(() => {});
     view.render(snapshot({ jobs: [], agents: crew }));
     const first = rail.querySelector<HTMLButtonElement>('[data-section="crew-all"]')!;
@@ -6693,7 +6722,7 @@ describe('crew rail — show all (owner pick 2026-11-20)', () => {
       rowsWhenBlurred = rail.querySelectorAll('.board-agent').length;
     });
     view.render(snapshot({ jobs: [], agents: crew }));
-    expect(rowsWhenBlurred).toBe(crew.length);
+    expect(rowsWhenBlurred).toBe(7);
     const next = rail.querySelector<HTMLButtonElement>('[data-section="crew-all"]')!;
     expect(next).not.toBe(first);
     expect(document.activeElement).toBe(next);

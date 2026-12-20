@@ -1338,9 +1338,11 @@ for (const [width, height] of [[1000, 700], [1500, 700]] as const) {
     const send = await harness(page, board(40));
     const rail = page.locator('#board-agents');
     const toggle = rail.locator('[data-section="crew-all"]');
-    await expect(rail.locator('.board-agent')).toHaveCount(40);
+    // The crew shows its first seven rows by count (2026-12-20).
+    await expect(rail.locator('.board-agent')).toHaveCount(7);
     await toggle.click();
     await expect(toggle).toHaveText('Show fewer');
+    await expect(rail.locator('.board-agent')).toHaveCount(40);
     // Scroll whatever scrolls the rail out of view: the window, or the pane
     // that holds the rail, depending on the layout at this width.
     const before = await page.evaluate(() => {

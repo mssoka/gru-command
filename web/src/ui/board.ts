@@ -223,6 +223,8 @@ import {
 } from './lesson-review-view.js';
 import { captureLabel, openCaptureViewer, type CaptureViewerHandle } from './media-viewer.js';
 import { RepoOverviewPanel } from './repo-overview.js';
+import { settleRail } from './rail-stick.js';
+import { CREW_ROWS_FOLDED, countWindow, type CountWindow } from '../lib/count-window.js';
 import { BreakRoomPanel } from './break-room.js';
 import { watchSteadyPress, type SteadyPress } from './steady-press.js';
 import { NUMBER_TOKEN } from './health-row.js';
@@ -372,6 +374,9 @@ export class BoardView {
    * the injected storage (null = session-only) and persists on every
    * operator toggle; a snapshot push re-reads it and never auto-expands. */
   private readonly collapseStorage: StorageLike | null;
+  /** Brings Gru's chat into view (ConsoleShell.openChat): "Discuss with
+   * Gru" opens it. */
+  private readonly openChat: (() => void) | null;
   private readonly expandedJobs: Set<string>;
   /** Rounds whose lens chips the operator revealed (transient per view). */
   private readonly expandedRounds = new Set<string>();
@@ -541,7 +546,9 @@ export class BoardView {
     onOpenTranscript: (request: TranscriptOpenRequest) => void,
     boardClient: BoardClient | null = null,
     collapseStorage: StorageLike | null = null,
+    openChat: (() => void) | null = null,
   ) {
+    this.openChat = openChat;
     this.mount = mustGet('board-jobs');
     this.ownerMount = mustGet('board-owner');
     document.addEventListener('visibilitychange', () => this.releaseHeldShown());
@@ -4068,8 +4075,12 @@ export class BoardView {
     const jobs = new Map(this.snapshot?.repos.flatMap((repo) => repo.jobs.map((job) => [job.id, job] as const)) ?? []);
     const suffixes = minionSuffixes(agents, jobs);
     // Sub-minions sit indented under the minion that created them (owner
-    // pick, cockpit rework), within each band.
-    for (const { agent, depth } of subMinionTree(live)) {
+    // pick, cockpit rework), within each band. The live crew shows its
+    // first rows by count, with "Show all N" for the rest: the list has no
+    // scrollbar of its own (owner, 2026-12-20: "what am I scrolling?").
+    const liveRows = subMinionTree(live);
+    const crewWindow = countWindow(liveRows.length, CREW_ROWS_FOLDED, this.crewExpanded);
+    for (const { agent, depth } of liveRows.slice(0, crewWindow.shown)) {
       rail.append(
         this.agentRow(
           agent,
@@ -4083,6 +4094,9 @@ export class BoardView {
         ),
       );
     }
+    // "Show all N" / "Show fewer" closes the live band; the history and
+    // disposed bands follow behind their own toggles, as before.
+    this.appendCrewToggle(rail, agents, crewWindow, liveRows.length, crewToggleFocused);
     if (historical.length > 0) {
       const toggle = el(
         'button',
@@ -4098,6 +4112,7 @@ export class BoardView {
         this.historyExpanded = !this.historyExpanded;
         this.renderAgents(agents);
         if (this.historyExpanded) {
+          settleRail(rail);
           rail
             .querySelector<HTMLElement>('.board-agent--historical')
             ?.scrollIntoView?.({ block: 'nearest' });
@@ -4122,9 +4137,9 @@ export class BoardView {
       toggle.addEventListener('click', () => {
         this.disposedExpanded = !this.disposedExpanded;
         this.renderAgents(agents);
-        // The rail is max-height scrollable: reveal the disclosed row
-        // instead of leaving it clipped below the fold.
+        // Reveal the disclosed row instead of leaving it below the fold.
         if (this.disposedExpanded) {
+          settleRail(rail);
           rail.querySelector<HTMLElement>('.board-agent--disposed')?.scrollIntoView?.({ block: 'nearest' });
         }
       });
@@ -4133,23 +4148,18 @@ export class BoardView {
         for (const { agent, depth } of subMinionTree(disposed)) rail.append(this.agentRow(agent, 'disposed', false, false, labelById, jobs, suffixes, depth));
       }
     }
-    this.appendCrewToggle(rail, agents, crewToggleFocused);
     restoreScroll();
   }
 
-  /** The rail scrolls inside a fixed height, so a long crew ended on half a
-   * row with no sign of more (owner pick 2026-11-20). When the rows do not
-   * fit, one control pinned to the list's bottom edge shows them all, and
-   * folds them again. It appears only when there is something to show or
-   * fold; a rail that is not on screen measures nothing and gets none
-   * until the next push finds it visible. */
-  private appendCrewToggle(rail: HTMLElement, agents: readonly AgentView[], refocus: boolean): void {
-    const overflowing = rail.scrollHeight > rail.clientHeight + 4;
-    if (!this.crewExpanded && !overflowing) return;
-    const rows = rail.querySelectorAll('.board-agent').length;
-    const toggle = el('button', 'board-agent-toggle board-agents__all', this.crewExpanded ? 'Show fewer' : `Show all ${rows}`);
+  /** A long crew shows its first rows (owner pick 2026-11-20; by count, not
+   * a scrolling height, since 2026-12-20). One control under them shows all
+   * `liveRows` and folds them again; it appears only when there is
+   * something to show or fold. */
+  private appendCrewToggle(rail: HTMLElement, agents: readonly AgentView[], crewWindow: CountWindow, liveRows: number, refocus: boolean): void {
+    if (crewWindow.control === 'none') return;
+    const toggle = el('button', 'board-agent-toggle board-agents__all', crewWindow.control === 'show-fewer' ? 'Show fewer' : `Show all ${liveRows}`);
     toggle.type = 'button';
-    toggle.setAttribute('aria-expanded', String(this.crewExpanded));
+    toggle.setAttribute('aria-expanded', String(crewWindow.control === 'show-fewer'));
     toggle.setAttribute('data-section', 'crew-all');
     toggle.addEventListener('click', () => {
       this.crewExpanded = !this.crewExpanded;
@@ -4161,6 +4171,12 @@ export class BoardView {
       else {
         rail.tabIndex = -1;
         rail.focus({ preventScroll: true });
+      }
+      // Folding takes the rows above the control away, so the control may
+      // have left the window: bring it back, once the rail has settled.
+      if (!this.crewExpanded && next !== null) {
+        settleRail(rail);
+        next.scrollIntoView?.({ block: 'nearest' });
       }
     });
     rail.append(toggle);
@@ -4382,12 +4398,19 @@ export class BoardView {
     if (band === 'historical') this.historyExpanded = true;
     if (band === 'disposed') this.disposedExpanded = true;
     this.renderAgents(this.lastAgents);
-    const rows = mustGet('board-agents').querySelectorAll<HTMLElement>('.board-agent');
-    for (const row of rows) {
-      if (row.dataset.agentId === agentId) {
-        row.scrollIntoView?.({ block: 'nearest' });
-        return;
-      }
+    const rail = mustGet('board-agents');
+    const find = (): HTMLElement | undefined =>
+      [...rail.querySelectorAll<HTMLElement>('.board-agent')].find((row) => row.dataset.agentId === agentId);
+    let row = find();
+    if (row === undefined && !this.crewExpanded) {
+      // Past the folded crew's first rows: show them all.
+      this.crewExpanded = true;
+      this.renderAgents(this.lastAgents);
+      row = find();
+    }
+    if (row !== undefined) {
+      settleRail(rail);
+      row.scrollIntoView?.({ block: 'nearest' });
     }
   }
 
@@ -5117,13 +5140,12 @@ export class BoardView {
   /** The discussion action: reveal the console/chat pane and focus the
    * composer so the conversation can actually start. */
   private openChatComposer(): void {
-    // aria-expanded describes the desktop pane; it is intentionally false
-    // in overlay mode. Clicking the FAB is idempotent there and opens the
-    // sheet even when the persisted desktop preference is already expanded.
-    const openChat = document.getElementById('gru-fab');
-    if (openChat instanceof HTMLElement && openChat.getAttribute('aria-expanded') !== 'true') {
-      openChat.click();
+    if (this.openChat === null) {
+      throw new Error('BoardView: "Discuss with Gru" has no chat to open; pass ConsoleShell.openChat as the fourth constructor argument');
     }
+    // The pane in the cockpit (expanded if collapsed), the overlay sheet
+    // below it; the shell knows which.
+    this.openChat();
     const input = document.getElementById('chat-input');
     if (input instanceof HTMLElement) {
       input.scrollIntoView?.({ block: 'nearest' });

@@ -114,7 +114,7 @@ and — as the last-attached handler — terminates unclaimed upgrade paths
   the ones that need a look first, then the Gru wake chip), the
   owner-chime speaker, the notification bell, theme and
   settings — no lens toggle: chat is always docked on desktop and the FAB
-  owns mobile chat. The board column opens with the **KPI cards**:
+  owns chat under 1100px. The board column opens with the **KPI cards**:
   HEISTS (with a stage bar toward done), MEGAMINIONS (every job a minion
   commissioned), CREW (sub-minions, active and queued, folded in when
   reported), PRS, REVIEWS and VECTOR RAIDS (from the snapshot's `vector`
@@ -135,7 +135,9 @@ and — as the last-attached handler — terminates unclaimed upgrade paths
   counts reserve a two-digit slot (`tabular-nums` + a floor), so crossing
   9→10 never reflows a label. At ≥1100px it is three panes — chat (~30%, collapsible,
   resizable) | board | crew rail — with 4px drag splitters (sizes persist
-  per breakpoint; double-click resets). At 900–1099px the board + rail
+  per breakpoint; double-click resets), no Gru FAB, and one scrollbar, the
+  page's: the crew rail rides the page rather than scrolling on its own
+  (docs/UI.md, "Cockpit layout"). At 900–1099px the board + rail
   hold the page and chat overlays via the Gru FAB (right drawer, dimmed
   board behind); below 900px the rail stacks under the board and the FAB
   opens a bottom sheet.

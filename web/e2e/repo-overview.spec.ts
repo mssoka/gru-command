@@ -221,6 +221,13 @@ async function pairAndSeed(page: Page): Promise<{ push: (snapshot: BoardSnapshot
   await page.locator('#pair-token').fill(MOCK_TOKEN);
   await page.locator('#pair-submit').click();
   await expect(page.locator('#board-view')).toBeVisible();
+  // The list shows its first three rows by count, then "Show all 14"
+  // (owner, 2026-12-20: no scroll window inside the rail); open it.
+  await expect(page.locator('#board-repos .repo-row')).toHaveCount(3);
+  const all = page.locator('#board-repos [data-section="repos-all"]');
+  await expect(all).toHaveText('Show all 14');
+  await all.click();
+  await expect(all).toHaveText('Show fewer');
   await expect(page.locator('#board-repos .repo-row')).toHaveCount(14);
   // Read-only surface: nothing here ever talks to GitHub from the browser,
   // and the seed never issues a mutating API call.
@@ -344,22 +351,23 @@ test('compact rows: states, exact counts, safe links, light/dark desktop and nar
   expect(gitlabText).not.toMatch(/GitHub|Actions|PRs|pull request/u);
   await expect(page.locator('.repo-overview__sub')).toHaveText('CI = default-branch only · not deployment health');
 
-  // Independent scroll regions: the crew list and the repository list each
-  // bound and scroll on their own; the rail keeps its own overflow.
+  // No scroll regions of their own (owner, 2026-12-20: "what am I
+  // scrolling?"): the crew list, the repository list and the rail grow
+  // with the page, all fourteen rows shown.
   const scrollState = await page.evaluate(() => {
     const crew = document.getElementById('board-agents') as HTMLElement;
     const list = document.querySelector('.repo-overview__list') as HTMLElement;
-    return {
-      crewOverflow: getComputedStyle(crew).overflowY,
-      crewScrolls: crew.scrollHeight > crew.clientHeight,
-      listOverflow: getComputedStyle(list).overflowY,
-      listScrolls: list.scrollHeight > list.clientHeight,
-    };
+    const railNode = document.getElementById('agents-rail') as HTMLElement;
+    return [crew, list, railNode].map((node) => ({
+      overflowY: getComputedStyle(node).overflowY,
+      scrolls: node.scrollHeight > node.clientHeight + 1,
+    }));
   });
-  expect(scrollState.crewOverflow).toBe('auto');
-  expect(scrollState.crewScrolls).toBe(true);
-  expect(scrollState.listOverflow).toBe('auto');
-  expect(scrollState.listScrolls).toBe(true);
+  expect(scrollState).toEqual([
+    { overflowY: 'visible', scrolls: false },
+    { overflowY: 'visible', scrolls: false },
+    { overflowY: 'visible', scrolls: false },
+  ]);
 
   await assertNoHorizontalOverflow(page, ['#agents-rail', '#board-agents', '#board-repos', '.repo-overview__list']);
 
@@ -453,25 +461,21 @@ test('a snapshot without the overview (absent or null) keeps the module hidden',
   await expect(page.locator('#board-repos .repo-row')).toHaveCount(14);
 });
 
-test('a snapshot push restores focus without stealing the list scroll position', async ({ page }) => {
+test('a snapshot push restores focus without scrolling the page', async ({ page }) => {
   const seed = await pairAndSeed(page);
   await page.setViewportSize({ width: 1280, height: 900 });
-  const list = page.locator('.repo-overview__list');
   const link = page.locator('#board-repos a.repo-row__name').first();
   await link.focus();
-  // Scroll the list so the focused row is off-screen, then push a fresh
+  // Scroll the page so the focused row is off-screen, then push a fresh
   // snapshot: focus restoration must not scroll it back into view.
-  await list.evaluate((node) => {
-    node.scrollTop = 240;
-  });
-  const before = await list.evaluate((node) => node.scrollTop);
+  await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight));
+  const before = await page.evaluate(() => window.scrollY);
   expect(before).toBeGreaterThan(0);
+  await expect(link).not.toBeInViewport();
 
-  // Keep the list scrollable (the same row count) so the assertion proves
-  // the restoration, not a scroll-height clamp.
   seed.push({ ...seededSnapshot(), repoOverview: { rows: overview().rows } });
   await expect(page.locator('#board-repos .repo-row')).toHaveCount(14);
-  expect(await list.evaluate((node) => node.scrollTop)).toBe(before);
+  expect(await page.evaluate(() => window.scrollY)).toBe(before);
   const focusStayedOnLink = await page.evaluate(
     () => document.activeElement?.className?.includes('repo-row__name') ?? false,
   );
