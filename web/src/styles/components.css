@@ -7079,10 +7079,10 @@ html.gru-modal-open {
   .board-checklist__waive-reason { flex-basis: 100%; min-height: 48px; }
 }
 
-/* Crew-rail Break Room: one collapsible card below Managed repositories —
-   today's Book of Lessons line + one GIPHY minion GIF (quotes alone when
-   GIPHY is unavailable). Kept below the operational rows and hidden when
-   the snapshot carries no breakRoom block. */
+/* Crew-rail Break Room: one collapsible card under the crew list, above
+   Managed repositories — today's Book of Lessons line + one GIPHY minion
+   GIF (quotes alone when GIPHY is unavailable). Hidden when the snapshot
+   carries no breakRoom block. */
 .break-room {
   display: grid;
   gap: 7px;
