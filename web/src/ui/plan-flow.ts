@@ -45,10 +45,17 @@
  * switch survive a read. Words typed on a step Margo then takes out stay on
  * show under the heading, with the step's name, until the owner puts them away.
  * The layout is ../lib/plan-flow-layout.ts; Play is ../lib/plan-flow-play.ts.
+ *
+ * Two layers. `FlowDiagram` is the diagram with only a flow: the drawing,
+ * the large view, Play, the step's panel as a frame, the keys and the
+ * screen reader's words. It asks its layer what a step looks like, the
+ * heading, what the panel says and what goes round the road. `BlueprintFlow`
+ * is the Blueprint's layer: the plan's cards and assumptions, its versions,
+ * Margo's words and the deck. Gru's drawings (./gru-flow.ts) are the other.
  */
 
 import '../styles/plan-flow.css';
-import type { BlueprintDocument, FlowStep, FlowStepIcon } from '../../../src/plans/blueprint-doc.js';
+import type { BlueprintDocument, BlueprintFlow as Flow, FlowLane, FlowStep, FlowStepIcon } from '../../../src/plans/blueprint-doc.js';
 import { joinNames } from '../../../src/plans/build-plan.js';
 import { PLANNER_NAME, PLAN_MESSAGE_MAX_CHARS, describeAnswer } from '../lib/plan-deck.js';
 import {
@@ -195,9 +202,10 @@ export interface StepFacts {
   readonly requirements: readonly { readonly id: string; readonly text: string; readonly dropped: boolean }[];
 }
 
-function laneName(doc: BlueprintDocument, step: FlowStep): string {
+/** Who does a step, as its panel and its button say it. */
+export function laneName(lanes: readonly FlowLane[] | undefined, step: FlowStep): string {
   if (step.behind) return 'Behind the scenes';
-  return doc.flow?.lanes.find((lane) => lane.id === step.lane)?.name ?? String(step.lane);
+  return lanes?.find((lane) => lane.id === step.lane)?.name ?? String(step.lane);
 }
 
 function pickOf(question: PlanViewQuestionJson): string | null {
@@ -238,7 +246,7 @@ export function stepFacts(
   }
   return {
     id: step.id,
-    lane: laneName(doc, step),
+    lane: laneName(doc.flow?.lanes, step),
     kind: step.kind,
     behind: step.behind,
     title: step.title,
@@ -294,7 +302,13 @@ export function waysSentence(labels: readonly string[]): string {
  * and ends, its decisions, and what waits on the owner. `large`: the steps
  * follow as buttons (the large view); otherwise the button opens it. */
 export function flowSummary(planName: string, doc: BlueprintDocument, graph: FlowGraph, waiting: number, behindShown: boolean, large: boolean): string {
-  const flow = doc.flow!;
+  return roadSummary(`How ${planName} works`, doc.flow!, graph, waiting, behindShown,
+    large ? 'Each step follows as a button that opens what decided it.' : 'Expand to play it through and open each step.');
+}
+
+/** Any flow in words: `what` it shows ("How Pantry Pal works"), and `last`,
+ * what the steps' buttons open. */
+export function roadSummary(what: string, flow: Flow, graph: FlowGraph, waiting: number, behindShown: boolean, last: string): string {
   const steps = graph.order.map((id) => graph.steps.get(id)!);
   const ends = steps.filter((step) => step.kind === 'end').map((step) => `“${step.title}”`);
   const start = graph.steps.get(graph.start)!;
@@ -303,8 +317,8 @@ export function flowSummary(planName: string, doc: BlueprintDocument, graph: Flo
   const who = [people > 0 ? `one for each person` : '', flow.lanes.some((lane) => lane.app) ? 'one for the app' : ''].filter((part) => part !== '');
   const parts = [
     lanes.length === 1
-      ? `How ${planName} works, drawn as a road in one lane, ${lanes[0]!}.`
-      : `How ${planName} works, drawn as a road through ${countWord(lanes.length)} lanes, ${listed(who, 'and')}: ${listed(lanes, 'and')}.`,
+      ? `${what}, drawn as a road in one lane, ${lanes[0]!}.`
+      : `${what}, drawn as a road through ${countWord(lanes.length)} lanes, ${listed(who, 'and')}: ${listed(lanes, 'and')}.`,
     `It starts at “${start.title}” and ends at ${ends.length > 0 ? listed(ends, 'or') : 'no end'}, in ${plural(steps.length, 'step', 'steps')}.`,
     ...steps.filter((step) => step.kind === 'decision').map((step) => {
       const ways = (graph.out.get(step.id) ?? []).map((way) => `“${way.label ?? ''}” goes to “${graph.steps.get(way.to)!.title}”`);
@@ -312,7 +326,7 @@ export function flowSummary(planName: string, doc: BlueprintDocument, graph: Flo
     }),
     waiting > 0 ? `${plural(waiting, 'step waits', 'steps wait')} on your answer.` : '',
     flow.steps.some((step) => step.behind) ? (behindShown ? 'What happens behind the scenes is shown.' : 'What happens behind the scenes is hidden.') : '',
-    large ? 'Each step follows as a button that opens what decided it.' : 'Expand to play it through and open each step.',
+    last,
   ];
   return parts.filter((part) => part !== '').join(' ');
 }
@@ -372,7 +386,26 @@ interface NodeState {
   readonly laneKind: 'person' | 'app' | 'behind';
 }
 
-function drawStep(parent: SVGGElement, step: FlowStep, state: NodeState): void {
+/** How a step is drawn, as its layer says: dashed (its card waits), chosen
+ * (drawn from its answered card), the line under its title, its lane's
+ * colour, and whether an answer it rests on is newer than the drawing. */
+export interface StepState extends NodeState {
+  readonly changed: boolean;
+}
+
+/** What a step's panel shows, as its layer says. `key`: the panel is drawn
+ * again only when it changes (or another step opens); `body`: the facts,
+ * with one `.plan-flow__p-title` that takes the focus; `talk`: the box under
+ * them, made once per step, or null for none. */
+export interface PanelContent {
+  readonly key: unknown;
+  readonly lane: string;
+  readonly body: () => HTMLElement[];
+  readonly talk: (() => Talk) | null;
+}
+
+/** `badges`: the check a walked step shows and the pen of a changed one (a plan's). */
+function drawStep(parent: SVGGElement, step: FlowStep, state: NodeState, badges: boolean): void {
   const text = stepText(step, state.sub, state.dashed);
   if (step.kind === 'start') {
     sv('circle', { class: 'plan-flow__shadow', r: START_RADIUS, cx: 3, cy: 4 }, parent);
@@ -380,7 +413,7 @@ function drawStep(parent: SVGGElement, step: FlowStep, state: NodeState): void {
     icon(parent, 'flag', 0, 0, 0.8);
     sv('circle', { class: 'plan-flow__ring', r: START_RADIUS + 7 }, parent);
     sv('text', { class: 'plan-flow__cap', 'text-anchor': 'middle', y: START_CAPTION_Y }, parent).textContent = text.lines[0]!;
-    badge(parent, 'check', 14, -15);
+    if (badges) badge(parent, 'check', 14, -15);
     return;
   }
   if (step.kind === 'end') {
@@ -401,8 +434,10 @@ function drawStep(parent: SVGGElement, step: FlowStep, state: NodeState): void {
     sv('path', { class: 'plan-flow__ring', d: roundPoly([[0, -DIAMOND - 9], [DIAMOND + 9, 0], [0, DIAMOND + 9], [-DIAMOND - 9, 0]], 13) }, parent);
     icon(parent, step.icon, 0, -24, 0.62);
     textBlock(parent, text.lines, null, { y: 7, lh: 14.5, className: 'plan-flow__title plan-flow__title--sm' });
-    badge(parent, 'check', 30, -30);
-    badge(parent, 'pen', -30, -30);
+    if (badges) {
+      badge(parent, 'check', 30, -30);
+      badge(parent, 'pen', -30, -30);
+    }
     return;
   }
   const size = step.behind ? BEHIND_STEP_SIZE : STEP_SIZE;
@@ -424,6 +459,7 @@ function drawStep(parent: SVGGElement, step: FlowStep, state: NodeState): void {
     textBlock(parent, text.lines, text.sub, { y: 2 });
   }
   // A dashed step's tag fills the top edge, so its badges sit on the bottom edge.
+  if (!badges) return;
   const badgeY = state.dashed ? h / 2 : -h / 2;
   badge(parent, 'check', w / 2 - 12, badgeY);
   badge(parent, 'pen', w / 2 - 36, badgeY);
@@ -506,7 +542,8 @@ interface RoadEls {
   readonly pill: { readonly g: SVGGElement; readonly inner: SVGGElement } | null;
 }
 
-interface Talk {
+/** The box under a step's facts: the words the owner writes about it. */
+export interface Talk {
   readonly stepId: string;
   readonly wrap: HTMLElement;
   readonly box: HTMLTextAreaElement;
@@ -517,7 +554,7 @@ interface Talk {
 /** A line under the heading that stays until the owner puts it away: words
  * typed on a step Margo then took out, or a write that could not be shown
  * in its panel any more. `words`: what the owner typed, kept to copy. */
-interface Note {
+export interface Note {
   readonly lead: string;
   readonly words: string | null;
 }
@@ -532,37 +569,39 @@ const FOCUSABLE = 'button, textarea, input, select, a[href], [tabindex]';
 
 let uid = 0;
 
-class FlowDiagram implements BlueprintPartHandle {
-  private readonly id = `plan-flow-${(uid += 1)}`;
-  private readonly root = el('div', 'plan-flow');
-  private readonly heading = el('h3', 'plan-flow__heading', 'How it works');
-  private readonly headNote = el('div', 'plan-flow__head-note');
+/** The diagram with only a flow: its layer (BlueprintFlow, or Gru's in
+ * ./gru-flow.ts) gives it the flow (`drawFlow`) and says what is on it. */
+export abstract class FlowDiagram {
+  protected readonly id = `plan-flow-${(uid += 1)}`;
+  protected readonly root = el('div', 'plan-flow');
+  protected readonly heading = el('h3', 'plan-flow__heading', 'How it works');
+  protected readonly headNote = el('div', 'plan-flow__head-note');
   private readonly closeLargeButton = el('button', 'plan-flow__btn plan-flow__btn--2 plan-flow__close-large');
-  private readonly notesBox = el('div', 'plan-flow__notes');
+  protected readonly notesBox = el('div', 'plan-flow__notes');
   private readonly bar = el('div', 'plan-flow__bar');
-  private readonly playButton = el('button', 'plan-flow__btn plan-flow__play');
+  protected readonly playButton = el('button', 'plan-flow__btn plan-flow__play');
   private readonly playLabel = el('span', '', 'Play');
   private readonly playIcon: SVGPathElement;
   private readonly nextButton = el('button', 'plan-flow__btn plan-flow__btn--2', 'Next step');
   private readonly resetButton = el('button', 'plan-flow__btn plan-flow__btn--2', 'Start again');
-  private readonly switchWrap = el('label', 'plan-flow__switch');
-  private readonly behindInput = el('input', 'plan-flow__switch-input');
-  private readonly behindNote = el('span', 'pp-chip pp-chip--rev plan-flow__behind-note');
+  protected readonly switchWrap = el('label', 'plan-flow__switch');
+  protected readonly behindInput = el('input', 'plan-flow__switch-input');
+  protected readonly behindNote = el('span', 'pp-chip pp-chip--rev plan-flow__behind-note');
   private readonly frameBox = el('div', 'plan-flow__frame');
   private readonly view = el('div', 'plan-flow__view');
   private readonly moreLeft = el('button', 'plan-flow__more plan-flow__more--left');
   private readonly moreRight = el('button', 'plan-flow__more plan-flow__more--right');
-  private readonly largeButton = el('button', 'plan-flow__btn plan-flow__large');
-  private readonly alt = el('p', 'plan-flow__alt');
+  protected readonly largeButton = el('button', 'plan-flow__btn plan-flow__large');
+  protected readonly alt = el('p', 'plan-flow__alt');
   private readonly canvas = el('div', 'plan-flow__canvas');
   private readonly svg: SVGSVGElement;
   private readonly layers: Readonly<Record<'bg' | 'casing' | 'base' | 'prog' | 'dots' | 'names' | 'token' | 'labels' | 'nodes', SVGGElement>>;
   private readonly stepsGroup = el('div', 'plan-flow__steps');
-  private readonly foot = el('div', 'plan-flow__foot');
+  protected readonly foot = el('div', 'plan-flow__foot');
   private readonly caption = el('p', 'plan-flow__caption');
   private readonly branchBox = el('div', 'plan-flow__branch');
   private readonly key = el('div', 'plan-flow__key');
-  private readonly panel = el('aside', 'plan-flow__panel');
+  protected readonly panel = el('aside', 'plan-flow__panel');
   private readonly panelIn = el('div', 'plan-flow__panel-in');
   private readonly panelHead = el('div', 'plan-flow__p-head');
   private readonly panelLane = el('span', 'lbl');
@@ -584,24 +623,21 @@ class FlowDiagram implements BlueprintPartHandle {
   }>();
   private readonly nodes = new Map<string, NodeEls>();
   private readonly roads = new Map<string, RoadEls>();
-  private readonly drafts = new Map<string, string>();
+  protected readonly drafts = new Map<string, string>();
   private readonly resize: ResizeObserver | null;
   /** The chapter the diagram is in, watched for its height (chapterRoom). */
   private watchedPanel: HTMLElement | null = null;
 
-  private current: BlueprintView | null = null;
-  private doc: BlueprintDocument | null = null;
-  /** The latest version's document last drawn: words typed on a step are
-   * kept against it, not against an earlier version read meanwhile. */
-  private latestDoc: BlueprintDocument | null = null;
+  /** The flow drawn, as its layer last gave it. */
+  protected flow: Flow | null = null;
   private signature = '';
-  private layout: FlowLayout | null = null;
+  protected layout: FlowLayout | null = null;
   private frame: Frame | null = null;
   private scale = 1;
-  private behind = false;
+  protected behind = false;
   private selected: string | null = null;
   private factsSig = '';
-  private talk: Talk | null = null;
+  protected talk: Talk | null = null;
   private stepBefore: string | null = null;
   private stepAfter: string | null = null;
   /** The step button that takes the Tab stop. */
@@ -611,8 +647,8 @@ class FlowDiagram implements BlueprintPartHandle {
    * touch sends its pointerup before that focus, so the flag holds until the
    * focus comes, the click, or a key. */
   private pressing = false;
-  private notes: Note[] = [];
-  private large = false;
+  protected notes: Note[] = [];
+  protected large = false;
   private layer: HTMLElement | null = null;
   private opener: HTMLElement | null = null;
   private inertBehind: HTMLElement[] = [];
@@ -621,9 +657,11 @@ class FlowDiagram implements BlueprintPartHandle {
   private moving: { readonly raf: number; readonly finish: () => void } | null = null;
   private glideRaf: number | null = null;
   private timer: ReturnType<typeof setTimeout> | null = null;
-  private disposed = false;
+  protected disposed = false;
 
-  constructor(private readonly mount: HTMLElement) {
+  /** `badges`: whether steps carry the check Play leaves and the pen of a
+   * newer answer (the Blueprint's). */
+  constructor(private readonly mount: HTMLElement, private readonly badges = true) {
     const head = el('div', 'plan-flow__head');
     this.heading.id = `${this.id}-heading`;
     this.closeLargeButton.type = 'button';
@@ -744,23 +782,39 @@ class FlowDiagram implements BlueprintPartHandle {
     this.paintMode();
   }
 
-  // ── Reads of the plan ──
+  // ── What the layer says ──
 
-  update(view: BlueprintView): void {
-    if (this.disposed) return;
-    if (view.blueprint.format !== 2 || view.blueprint.document.flow === null) {
-      throw new FlowPartError(`the flow part was given revision ${view.blueprint.revision}, which has no flow to draw`);
-    }
-    this.current = view;
-    const doc = view.blueprint.document;
-    this.doc = doc;
-    const flow = doc.flow!;
-    // An earlier version takes nothing out: it is only read.
-    if (view.latest === undefined) {
-      this.keepWordsOfStepsTakenOut(this.latestDoc, doc);
-      this.latestDoc = doc;
-    }
-    if (view.plan.status === 'archived') this.keepWordsOfArchivedPlan();
+  /** How `step` is drawn. */
+  protected abstract stateOf(step: FlowStep): StepState;
+  /** The heading, in the column and in the large view. */
+  protected abstract headingText(): string;
+  /** Everything round the road, once the steps are painted: the chips under
+   * the heading, the key (`paintKey`) and the words for a screen reader
+   * (`alt`). `waiting`: dashed steps on the road; `changed`: any step drawn
+   * from an answer newer than it. */
+  protected abstract paintAround(waiting: number, changed: boolean): void;
+  /** Sentences a step's button adds after its lane and title, before what
+   * Play did there. */
+  protected abstract stepNotes(step: FlowStep, state: StepState): readonly string[];
+  /** What a step's panel shows. */
+  protected abstract panelContent(step: FlowStep): PanelContent;
+  /** The caption when Play reaches a step (not a decision, not an end). */
+  protected abstract playWords(step: FlowStep, state: StepState): string;
+
+  /** Where the focus goes when the large view closes and what opened it is
+   * gone or out of reach. */
+  protected homeFocus(): HTMLElement {
+    return this.largeButton;
+  }
+
+  /** A step's lane colour: a person's, the app's, or behind the scenes. */
+  protected laneKind(step: FlowStep): StepState['laneKind'] {
+    return step.behind ? 'behind' : this.flow?.lanes.find((lane) => lane.id === step.lane)?.app === true ? 'app' : 'person';
+  }
+
+  /** Draw `flow`: laid out again only when it is not the one drawn. */
+  protected drawFlow(flow: Flow): void {
+    this.flow = flow;
     const hasBehind = flow.steps.some((step) => step.behind);
     if (!hasBehind) this.behind = false;
     this.switchWrap.hidden = !hasBehind;
@@ -802,7 +856,7 @@ class FlowDiagram implements BlueprintPartHandle {
 
   // ── The large view ──
 
-  private openLarge(opener: HTMLElement | null): void {
+  protected openLarge(opener: HTMLElement | null): void {
     if (this.large || this.disposed || this.layout === null) return;
     this.opener = opener;
     const layer = el('div', 'plan-flow-layer');
@@ -835,7 +889,7 @@ class FlowDiagram implements BlueprintPartHandle {
 
   /** Put the large view away; `returnFocus`: back to what opened it (the
    * "Expand" button when that is gone, as after the deck). */
-  private closeLarge(returnFocus: boolean): void {
+  protected closeLarge(returnFocus: boolean): void {
     if (!this.large) return;
     this.pause();
     this.moving?.finish();
@@ -850,7 +904,7 @@ class FlowDiagram implements BlueprintPartHandle {
     const opener = this.opener;
     this.opener = null;
     if (!returnFocus) return;
-    const back = opener !== null && opener.isConnected && opener.closest('[inert]') === null ? opener : this.largeButton;
+    const back = opener !== null && opener.isConnected && opener.closest('[inert]') === null ? opener : this.homeFocus();
     back.focus({ preventScroll: true });
     // After the deck the page may be far from it: the focus is brought into sight.
     const { top, bottom } = back.getBoundingClientRect();
@@ -913,87 +967,12 @@ class FlowDiagram implements BlueprintPartHandle {
     this.heading.textContent = this.headingText();
   }
 
-  /** An earlier version shown, to read only: which, and the latest's number. */
-  private version(): StepFacts['version'] {
-    const view = this.current;
-    return view?.latest === undefined ? null : { shown: view.blueprint.revision, latest: view.latest };
-  }
-
-  private headingText(): string {
-    const view = this.current;
-    if (!this.large || view === null) return 'How it works';
-    const version = this.version();
-    return `How ${view.plan.name} works${version === null ? '' : ` · version ${version.shown} of ${version.latest}`}`;
-  }
-
-  // ── Words on steps Margo took out ──
-
-  /** A step Margo took out takes its typed words with it: they stay on
-   * show, with its name, so they can still be copied. */
-  private keepWordsOfStepsTakenOut(before: BlueprintDocument | null, doc: BlueprintDocument): void {
-    const steps = new Set(doc.flow!.steps.map((step) => step.id));
-    const hadFocus = this.talk !== null && this.talk.wrap.contains(document.activeElement);
-    let added = false;
-    for (const [id, words] of [...this.drafts]) {
-      if (steps.has(id)) continue;
-      this.drafts.delete(id);
-      // Its box goes with it, so no later panel holds it.
-      if (this.talk?.stepId === id) {
-        this.talk.wrap.remove();
-        this.talk = null;
-      }
-      if (words.trim() === '') continue;
-      const title = before?.flow?.steps.find((step) => step.id === id)?.title ?? id;
-      this.notes = [...this.notes, { lead: `${PLANNER_NAME} took the step “${title}” out. What you typed there:`, words }];
-      added = true;
-    }
-    if (!added) return;
-    this.paintNotes();
-    if (hadFocus) this.notesBox.querySelector<HTMLElement>('.plan-flow__note')?.focus({ preventScroll: true });
-  }
-
-  /** An archived plan takes no more changes: words typed on its steps and
-   * not sent stay on show, each with its step's name, as for a step taken
-   * out; a box closed meanwhile is no exception. */
-  private keepWordsOfArchivedPlan(): void {
-    if (this.drafts.size === 0) return;
-    const talk = this.talk;
-    const hadFocus = talk !== null && talk.wrap.contains(document.activeElement);
-    talk?.wrap.remove();
-    this.talk = null;
-    const doc = this.latestDoc ?? this.doc;
-    let added = false;
-    for (const [id, words] of [...this.drafts]) {
-      this.drafts.delete(id);
-      if (words.trim() === '') continue;
-      const title = doc?.flow?.steps.find((step) => step.id === id)?.title ?? id;
-      this.notes = [...this.notes, { lead: `The plan was archived. What you typed about “${title}”:`, words }];
-      added = true;
-    }
-    if (!added) return;
-    this.paintNotes();
-    if (hadFocus) this.notesBox.querySelector<HTMLElement>('.plan-flow__note:last-child')?.focus({ preventScroll: true });
-  }
-
-  /** The part goes (the latest version has no flow): the notes on show and
-   * the words typed on its steps and not sent, for the page to keep on
-   * show, and whether the focus was in it. */
-  letGo(): BlueprintLeftovers {
-    const active = document.activeElement;
-    const hadFocus = active instanceof Node && this.root.contains(active);
-    const doc = this.latestDoc ?? this.doc;
-    const typed = [...this.drafts]
-      .filter(([, words]) => words.trim() !== '')
-      .map(([id, words]) => ({ lead: `What you typed about “${doc?.flow?.steps.find((step) => step.id === id)?.title ?? id}”:`, words }));
-    return { notes: [...this.notes, ...typed], hadFocus };
-  }
-
-  private addNote(note: Note): void {
+  protected addNote(note: Note): void {
     this.notes = [...this.notes, note];
     this.paintNotes();
   }
 
-  private paintNotes(): void {
+  protected paintNotes(): void {
     this.notesBox.replaceChildren(...this.notes.map((note) => {
       const item = el('div', 'plan-flow__note');
       item.tabIndex = -1;
@@ -1015,8 +994,7 @@ class FlowDiagram implements BlueprintPartHandle {
   // ── Layout and drawing ──
 
   private relayout(): void {
-    const doc = this.doc!;
-    const flow = doc.flow!;
+    const flow = this.flow!;
     // A move in flight lands first, so Play keeps where it got to.
     this.moving?.finish();
     const layout = layoutFlow(flow, this.behind);
@@ -1174,8 +1152,8 @@ class FlowDiagram implements BlueprintPartHandle {
 
   /** A glide ended: steps that left the flow go. */
   private settle(): void {
-    const flow = this.doc?.flow;
-    if (flow === undefined || flow === null) return;
+    const flow = this.flow;
+    if (flow === null) return;
     const ids = new Set(flow.steps.map((step) => step.id));
     for (const [id, node] of this.nodes) {
       if (!ids.has(id)) {
@@ -1323,27 +1301,10 @@ class FlowDiagram implements BlueprintPartHandle {
 
   // ── States ──
 
-  private stateOf(step: FlowStep): NodeState & { readonly changed: boolean } {
-    const view = this.current!;
-    const card = step.unsure === null ? undefined : view.questions.find((question) => question.key === step.unsure);
-    const chosen = card !== undefined && card.status === 'answered' && card.answer !== null;
-    const laneKind = step.behind ? 'behind' : this.doc!.flow!.lanes.find((lane) => lane.id === step.lane)?.app === true ? 'app' : 'person';
-    return {
-      dashed: step.unsure !== null && !chosen,
-      chosen,
-      // The answer alone: the green chip says the owner chose it.
-      sub: chosen ? describeAnswer(card.card, card.answer!) : step.sub,
-      laneKind,
-      changed: view.latest === undefined && step.decidedBy.some((key) => view.questions.some((question) => question.key === key && question.changedSinceBlueprint)),
-    };
-  }
-
-  private paintAll(): void {
-    const view = this.current;
-    const doc = this.doc;
+  protected paintAll(): void {
+    const flow = this.flow;
     const layout = this.layout;
-    if (view === null || doc === null || layout === null) return;
-    const flow = doc.flow!;
+    if (flow === null || layout === null) return;
     let waiting = 0;
     let anyChanged = false;
     const position = new Map(layout.graph.order.map((id, index) => [id, index + 1] as const));
@@ -1356,7 +1317,7 @@ class FlowDiagram implements BlueprintPartHandle {
       const paint = JSON.stringify([step, state.dashed, state.chosen, state.sub, state.laneKind]);
       if (paint !== node.paint) {
         node.inner.replaceChildren();
-        drawStep(node.inner, step, state);
+        drawStep(node.inner, step, state, this.badges);
         node.paint = paint;
       }
       node.g.classList.toggle('is-behind', step.behind);
@@ -1373,11 +1334,7 @@ class FlowDiagram implements BlueprintPartHandle {
       const soft = road.edge.behind || this.stateOf(source).dashed;
       for (const path of this.roads.get(road.edge.key)?.paths ?? []) path.classList.toggle('is-soft', soft);
     }
-    this.paintHead(flow, waiting);
-    this.paintBehindNote(doc, view.questions);
-    this.paintKey(waiting > 0, anyChanged, flow.steps.some((step) => step.behind));
-    const version = this.version();
-    this.alt.textContent = `${version === null ? '' : `${versionWords(version)} `}${flowSummary(view.plan.name, doc, layout.graph, waiting, layout.behind, this.large)}`;
+    this.paintAround(waiting, anyChanged);
     this.heading.textContent = this.headingText();
     this.paintPlay();
     if (this.selected !== null) this.fillPanel(this.selected, false);
@@ -1387,20 +1344,18 @@ class FlowDiagram implements BlueprintPartHandle {
    * the owner did there. */
   private paintNames(): void {
     const layout = this.layout;
-    if (layout === null || this.doc === null || this.current === null) return;
+    if (layout === null || this.flow === null) return;
     layout.graph.order.forEach((id, index) => {
       const step = layout.graph.steps.get(id)!;
       this.nodes.get(id)?.button.setAttribute('aria-label', this.stepName(step, this.stateOf(step), index + 1));
     });
   }
 
-  private stepName(step: FlowStep, state: ReturnType<FlowDiagram['stateOf']>, place: number): string {
+  private stepName(step: FlowStep, state: StepState, place: number): string {
     const graph = this.layout!.graph;
     const ends = graph.order.filter((id) => graph.steps.get(id)!.kind === 'end').length;
     const what = step.kind === 'start' ? 'The start, ' : step.kind === 'end' ? (ends > 1 ? 'One of the ends, ' : 'The end, ') : '';
-    const sentences = [`${place}. ${what}${laneName(this.doc!, step)}: ${step.title}${state.sub === null || state.dashed ? '' : `, ${state.sub}`}`];
-    if (state.dashed) sentences.push(`${PLANNER_NAME} isn't sure yet`);
-    if (state.changed) sentences.push('Your answer is newer than this version');
+    const sentences = [`${place}. ${what}${laneName(this.flow!.lanes, step)}: ${step.title}${state.sub === null || state.dashed ? '' : `, ${state.sub}`}`, ...this.stepNotes(step, state)];
     const play = this.play;
     if (play.at === step.id) sentences.push(play.asking === step.id ? 'Play waits here for your pick' : 'Play is here');
     else if (play.passed.includes(step.id)) sentences.push('Play walked past it');
@@ -1413,29 +1368,9 @@ class FlowDiagram implements BlueprintPartHandle {
     return sentences.map(sentence).join(' ');
   }
 
-  private paintHead(flow: NonNullable<BlueprintDocument['flow']>, waiting: number): void {
-    // In the column a chip says which version it is; the large view's heading does.
-    const version = this.version();
-    const shown = version === null || this.large ? [] : [el('span', 'pp-chip plan-flow__version', `Version ${version.shown} of ${version.latest} · can't be changed`)];
-    const chips = flow.lanes.map((lane) => el('span', lane.app ? 'pp-chip pp-chip--rev' : 'pp-chip', lane.name));
-    // "no open questions" only when none waits, on the road or off it.
-    const anyWaits = this.current?.questions.some((question) => question.status === 'open') ?? false;
-    const open = waiting > 0 ? [el('span', 'pp-chip pp-chip--alert', `${plural(waiting, 'open question', 'open questions')}`)]
-      : anyWaits ? [] : [el('span', 'pp-chip pp-chip--done', 'no open questions')];
-    this.headNote.replaceChildren(...shown, ...chips, ...open);
-  }
-
-  private paintBehindNote(doc: BlueprintDocument, questions: readonly PlanViewQuestionJson[]): void {
-    // An earlier version says nothing of answers changed since: GC says that of the latest.
-    const count = this.version() === null ? changesBehind(doc, questions) : 0;
-    const show = count > 0 && !this.behind;
-    this.behindNote.hidden = !show;
-    this.behindNote.textContent = show ? `${plural(count, 'newer answer', 'newer answers')} behind the scenes` : '';
-    if (show) this.behindInput.setAttribute('aria-describedby', this.behindNote.id);
-    else this.behindInput.removeAttribute('aria-describedby');
-  }
-
-  private paintKey(waiting: boolean, changed: boolean, behind: boolean): void {
+  /** The key under the road: Play's marks, `extra` ([swatch class, words]),
+   * and behind the scenes when the flow has any. */
+  protected paintKey(extra: readonly (readonly [string, string])[], behind: boolean): void {
     const swatch = (className: string, words: string): HTMLElement => {
       const item = el('span', 'plan-flow__key-item');
       item.append(el('i', `plan-flow__sw ${className}`), words);
@@ -1444,14 +1379,13 @@ class FlowDiagram implements BlueprintPartHandle {
     this.key.replaceChildren(
       swatch('plan-flow__sw--here', 'Play is here'),
       swatch('plan-flow__sw--walked', 'walked'),
-      ...(waiting ? [swatch('plan-flow__sw--ask', `${PLANNER_NAME} isn't sure yet`)] : []),
-      ...(changed ? [swatch('plan-flow__sw--changed', 'your answer is newer than this version')] : []),
+      ...extra.map(([className, words]) => swatch(className, words)),
       ...(behind ? [swatch('plan-flow__sw--behind', 'behind the scenes')] : []),
     );
   }
 
   private setBehind(on: boolean): void {
-    if (on === this.behind || this.doc === null) return;
+    if (on === this.behind || this.flow === null) return;
     this.behind = on;
     this.relayout();
     this.paintAll();
@@ -1528,24 +1462,441 @@ class FlowDiagram implements BlueprintPartHandle {
   }
 
   private fillPanel(id: string, newStep: boolean): void {
-    const view = this.current!;
-    const doc = this.doc!;
-    const step = doc.flow!.steps.find((candidate) => candidate.id === id);
+    const step = this.flow?.steps.find((candidate) => candidate.id === id);
     if (step === undefined) {
       this.close(false);
       return;
     }
-    const facts = stepFacts({ plan: view.plan, questions: view.questions, document: doc, version: this.version() }, step);
-    const readOnly = facts.archived || facts.version !== null;
+    const content = this.panelContent(step);
     const graph = this.layout!.graph;
     const before = (graph.preds.get(id) ?? []).find((pred) => !graph.back.has(edgeKey(pred, id))) ?? null;
     const ways = graph.out.get(id) ?? [];
     const after = (ways.find((way) => !way.side) ?? ways[0])?.to ?? null;
-    const sig = JSON.stringify([facts, before, after]);
+    const sig = JSON.stringify([content.key, before, after]);
     if (sig === this.factsSig && !newStep) return;
     this.factsSig = sig;
-    this.panelLane.textContent = facts.lane;
+    this.panelLane.textContent = content.lane;
+    const kids = content.body();
+    // Only the facts are drawn again: the box below them, and the focus and
+    // words in it, stay where they are through a read.
+    const focused = document.activeElement;
+    const hadFocus = focused instanceof Node && this.panelBody.contains(focused);
+    this.panelBody.replaceChildren(...kids);
+    if (content.talk === null) {
+      // No box: a read-only panel (an archived plan, an earlier version).
+      this.talk?.wrap.remove();
+      this.talk = null;
+    } else if (this.talk === null || this.talk.stepId !== id) {
+      this.talk?.wrap.remove();
+      this.talk = content.talk();
+      this.panelFacts.append(this.talk.wrap);
+    }
+    if (hadFocus) this.panelBody.querySelector<HTMLElement>('.plan-flow__p-title')?.focus({ preventScroll: true });
 
+    this.stepBefore = before;
+    this.stepAfter = after;
+    this.backButton.disabled = before === null;
+    this.onButton.disabled = after === null;
+  }
+
+  /** Say how a write went: in its panel while that is shown; a failure
+   * whose panel is gone says so under the heading, with the words. */
+  protected tell(talk: Talk, words: string, elsewhere: Note | null): void {
+    talk.status.textContent = words;
+    if (elsewhere !== null && !(talk.wrap.isConnected && !this.panel.hidden)) this.addNote(elsewhere);
+  }
+
+  // ── Play ──
+
+  protected startPlaying(): void {
+    if (this.layout === null) return;
+    this.playing = true;
+    this.paintPlay();
+    if (this.moving !== null || this.play.asking !== null) return;
+    this.advance();
+  }
+
+  private pause(): void {
+    this.playing = false;
+    this.clearTimer();
+    this.paintPlay();
+  }
+
+  private stepOnce(): void {
+    this.clearTimer();
+    if (this.moving !== null) return;
+    if (this.play.asking !== null) {
+      this.branchBox.querySelector('button')?.focus();
+      return;
+    }
+    this.advance();
+  }
+
+  private resetPlay(announce: boolean): void {
+    this.stopMove();
+    this.clearTimer();
+    this.playing = false;
+    this.play = PLAY_IDLE;
+    this.paintPlay();
+    if (announce || this.caption.textContent === '') this.caption.textContent = 'Press Play to walk through it, or tap any step.';
+  }
+
+  private clearTimer(): void {
+    if (this.timer !== null) clearTimeout(this.timer);
+    this.timer = null;
+  }
+
+  /** One step on. After an end Play starts again, and a way picked ahead of
+   * time stays picked (playNext). A way picked while the marker moves, at
+   * the decision it is leaving too, is still picked when it lands. */
+  private advance(): void {
+    const layout = this.layout;
+    if (layout === null) return;
+    const { play, move } = playNext(this.play, layout.graph);
+    if (move.kind === 'move') {
+      const before = this.play.picked;
+      this.moveAlong(this.currentPath(move.edge), () => {
+        let landed = play;
+        for (const [from, to] of Object.entries(this.play.picked)) {
+          if (before[from] !== to) landed = playPick(landed, layout.graph, from, to);
+        }
+        this.arrived(landed);
+      });
+      return;
+    }
+    this.arrived(play);
+  }
+
+  private currentPath(key: string): FlowPath | null {
+    const road = this.layout!.roads.find((candidate) => candidate.edge.key === key);
+    return road === undefined || this.frame === null ? null : roadAt(road, this.frame);
+  }
+
+  private moveAlong(path: FlowPath | null, land: () => void): void {
+    if (path === null || reducedMotion()) {
+      land();
+      return;
+    }
+    const length = pathLength(path);
+    const duration = Math.max(650, Math.min(1500, 420 + length * 2.1));
+    const started = performance.now();
+    this.token.setAttribute('visibility', 'visible');
+    this.token.classList.remove('is-wait');
+    let done = false;
+    const finish = (): void => {
+      if (done) return;
+      done = true;
+      if (this.moving !== null) cancelAnimationFrame(this.moving.raf);
+      this.moving = null;
+      land();
+    };
+    const tick = (now: number): void => {
+      if (done || this.disposed) return;
+      const t = Math.min(1, (now - started) / duration);
+      const at = pointAlong(path, ease(t));
+      this.token.setAttribute('transform', `translate(${r1(at.x)} ${r1(at.y)})`);
+      if (t < 1) this.moving = { raf: requestAnimationFrame(tick), finish };
+      else finish();
+    };
+    this.moving = { raf: requestAnimationFrame(tick), finish };
+  }
+
+  private stopMove(): void {
+    if (this.moving === null) return;
+    cancelAnimationFrame(this.moving.raf);
+    this.moving = null;
+  }
+
+  private arrived(play: FlowPlay): void {
+    if (this.disposed) return;
+    this.play = play;
+    this.paintPlay();
+    const at = play.at;
+    const step = at === null ? undefined : this.layout?.graph.steps.get(at);
+    if (step === undefined) return;
+    this.ensureVisible(step.id);
+    if (this.selected !== null && this.selected !== step.id) this.select(step.id, 'play');
+    if (play.finished) {
+      this.playing = false;
+      this.paintPlay();
+      this.captionWith('✓', `${sentence(step.title)} Press Play again, or choose the other way at a decision.`);
+      return;
+    }
+    if (play.asking !== null) {
+      this.captionWith(String(play.count), `${sentence(step.title)} Pick a way to go on:`);
+      return;
+    }
+    const state = this.stateOf(step);
+    this.captionWith(String(play.count), this.playWords(step, state));
+    if (this.playing) this.timer = setTimeout(() => {
+      this.timer = null;
+      if (this.playing) this.advance();
+    }, state.dashed ? FLOW_DWELL_MS * 1.8 : FLOW_DWELL_MS);
+  }
+
+  /** The owner picks the way on at a decision. */
+  private pick(from: string, to: string): void {
+    const layout = this.layout;
+    if (layout === null || !this.large) return;
+    const waited = this.play.asking === from;
+    this.play = playPick(this.play, layout.graph, from, to);
+    const label = (layout.graph.out.get(from) ?? []).find((way) => way.to === to)?.label ?? '';
+    this.paintPlay();
+    if (waited) {
+      if (this.playing) this.advance();
+      else this.caption.textContent = `“${label}” it is. Press Next step or ${this.playLabel.textContent}.`;
+    } else {
+      this.caption.textContent = `When Play reaches “${layout.graph.steps.get(from)!.title}”, it goes “${label}”.`;
+    }
+  }
+
+  private captionWith(badgeText: string, words: string): void {
+    this.caption.replaceChildren(el('span', 'plan-flow__n', badgeText), words);
+  }
+
+  private paintPlay(): void {
+    const layout = this.layout;
+    const play = this.play;
+    // The label says what a press does; a toggle's pressed state would say it twice.
+    this.playLabel.textContent = this.playing ? 'Pause' : play.finished ? 'Play again' : play.at !== null ? 'Play on' : 'Play';
+    this.playIcon.setAttribute('d', this.playing ? 'M3 2h3v10H3zM8 2h3v10H8z' : 'M3 1.8v10.4L12 7z');
+    for (const [id, node] of this.nodes) {
+      node.g.classList.toggle('is-lit', play.at === id);
+      node.g.classList.toggle('is-walked', play.passed.includes(id) && play.at !== id);
+    }
+    for (const [key, road] of this.roads) for (const path of road.paths) path.classList.toggle('is-walked', play.walked.includes(key));
+    for (const [key, road] of this.roads) {
+      if (road.pill === null) continue;
+      const [from, to] = key.split('>') as [string, string];
+      road.pill.g.classList.toggle('is-ask', play.asking === from);
+      road.pill.g.classList.toggle('is-pick', play.picked[from] === to);
+    }
+    // At a decision: the ways on, as buttons.
+    const asking = play.asking;
+    if (asking !== null && layout !== null) {
+      this.branchBox.replaceChildren(...(layout.graph.out.get(asking) ?? []).map((way) => {
+        const button = el('button', 'plan-flow__btn plan-flow__btn--way', way.label ?? '');
+        button.type = 'button';
+        button.addEventListener('click', () => this.pick(asking, way.to));
+        return button;
+      }));
+      this.branchBox.hidden = false;
+    } else {
+      this.branchBox.replaceChildren();
+      this.branchBox.hidden = true;
+    }
+    this.paintNames();
+    if (this.moving === null) this.placeToken();
+  }
+
+  /** The marker waits on a decision until the owner picks; otherwise the
+   * step Play is on is lit and the marker is away. */
+  private placeToken(): void {
+    const at = this.play.asking;
+    const place = at === null ? undefined : this.frame?.places.get(at);
+    if (place === undefined) {
+      this.token.setAttribute('visibility', 'hidden');
+      this.token.classList.remove('is-wait');
+      return;
+    }
+    this.token.setAttribute('transform', `translate(${r1(place.x)} ${r1(place.y)})`);
+    this.token.setAttribute('visibility', 'visible');
+    this.token.classList.add('is-wait');
+  }
+
+  private stopMotion(): void {
+    this.stopMove();
+    this.clearTimer();
+    if (this.glideRaf !== null) cancelAnimationFrame(this.glideRaf);
+    this.glideRaf = null;
+  }
+}
+
+/** The Blueprint's "How it works": the plan's flow, what decided each step
+ * (its cards and assumptions), its versions, and Margo. */
+class BlueprintFlow extends FlowDiagram implements BlueprintPartHandle {
+  private current: BlueprintView | null = null;
+  private doc: BlueprintDocument | null = null;
+  /** The latest version's document last drawn: words typed on a step are
+   * kept against it, not against an earlier version read meanwhile. */
+  private latestDoc: BlueprintDocument | null = null;
+
+  // ── Reads of the plan ──
+
+  update(view: BlueprintView): void {
+    if (this.disposed) return;
+    if (view.blueprint.format !== 2 || view.blueprint.document.flow === null) {
+      throw new FlowPartError(`the flow part was given revision ${view.blueprint.revision}, which has no flow to draw`);
+    }
+    this.current = view;
+    const doc = view.blueprint.document;
+    this.doc = doc;
+    // An earlier version takes nothing out: it is only read.
+    if (view.latest === undefined) {
+      this.keepWordsOfStepsTakenOut(this.latestDoc, doc);
+      this.latestDoc = doc;
+    }
+    if (view.plan.status === 'archived') this.keepWordsOfArchivedPlan();
+    this.drawFlow(doc.flow!);
+  }
+
+  /** An earlier version shown, to read only: which, and the latest's number. */
+  private version(): StepFacts['version'] {
+    const view = this.current;
+    return view?.latest === undefined ? null : { shown: view.blueprint.revision, latest: view.latest };
+  }
+
+  protected headingText(): string {
+    const view = this.current;
+    if (!this.large || view === null) return 'How it works';
+    const version = this.version();
+    return `How ${view.plan.name} works${version === null ? '' : ` · version ${version.shown} of ${version.latest}`}`;
+  }
+
+  // ── Words on steps Margo took out ──
+
+  /** A step Margo took out takes its typed words with it: they stay on
+   * show, with its name, so they can still be copied. */
+  private keepWordsOfStepsTakenOut(before: BlueprintDocument | null, doc: BlueprintDocument): void {
+    const steps = new Set(doc.flow!.steps.map((step) => step.id));
+    const hadFocus = this.talk !== null && this.talk.wrap.contains(document.activeElement);
+    let added = false;
+    for (const [id, words] of [...this.drafts]) {
+      if (steps.has(id)) continue;
+      this.drafts.delete(id);
+      // Its box goes with it, so no later panel holds it.
+      if (this.talk?.stepId === id) {
+        this.talk.wrap.remove();
+        this.talk = null;
+      }
+      if (words.trim() === '') continue;
+      const title = before?.flow?.steps.find((step) => step.id === id)?.title ?? id;
+      this.notes = [...this.notes, { lead: `${PLANNER_NAME} took the step “${title}” out. What you typed there:`, words }];
+      added = true;
+    }
+    if (!added) return;
+    this.paintNotes();
+    if (hadFocus) this.notesBox.querySelector<HTMLElement>('.plan-flow__note')?.focus({ preventScroll: true });
+  }
+
+  /** An archived plan takes no more changes: words typed on its steps and
+   * not sent stay on show, each with its step's name, as for a step taken
+   * out; a box closed meanwhile is no exception. */
+  private keepWordsOfArchivedPlan(): void {
+    if (this.drafts.size === 0) return;
+    const talk = this.talk;
+    const hadFocus = talk !== null && talk.wrap.contains(document.activeElement);
+    talk?.wrap.remove();
+    this.talk = null;
+    const doc = this.latestDoc ?? this.doc;
+    let added = false;
+    for (const [id, words] of [...this.drafts]) {
+      this.drafts.delete(id);
+      if (words.trim() === '') continue;
+      const title = doc?.flow?.steps.find((step) => step.id === id)?.title ?? id;
+      this.notes = [...this.notes, { lead: `The plan was archived. What you typed about “${title}”:`, words }];
+      added = true;
+    }
+    if (!added) return;
+    this.paintNotes();
+    if (hadFocus) this.notesBox.querySelector<HTMLElement>('.plan-flow__note:last-child')?.focus({ preventScroll: true });
+  }
+
+  /** The part goes (the latest version has no flow): the notes on show and
+   * the words typed on its steps and not sent, for the page to keep on
+   * show, and whether the focus was in it. */
+  letGo(): BlueprintLeftovers {
+    const active = document.activeElement;
+    const hadFocus = active instanceof Node && this.root.contains(active);
+    const doc = this.latestDoc ?? this.doc;
+    const typed = [...this.drafts]
+      .filter(([, words]) => words.trim() !== '')
+      .map(([id, words]) => ({ lead: `What you typed about “${doc?.flow?.steps.find((step) => step.id === id)?.title ?? id}”:`, words }));
+    return { notes: [...this.notes, ...typed], hadFocus };
+  }
+
+  // ── States ──
+
+  protected stateOf(step: FlowStep): StepState {
+    const view = this.current!;
+    const card = step.unsure === null ? undefined : view.questions.find((question) => question.key === step.unsure);
+    const chosen = card !== undefined && card.status === 'answered' && card.answer !== null;
+    return {
+      dashed: step.unsure !== null && !chosen,
+      chosen,
+      // The answer alone: the green chip says the owner chose it.
+      sub: chosen ? describeAnswer(card.card, card.answer!) : step.sub,
+      laneKind: this.laneKind(step),
+      changed: view.latest === undefined && step.decidedBy.some((key) => view.questions.some((question) => question.key === key && question.changedSinceBlueprint)),
+    };
+  }
+
+  protected stepNotes(_step: FlowStep, state: StepState): readonly string[] {
+    return [...(state.dashed ? [`${PLANNER_NAME} isn't sure yet`] : []), ...(state.changed ? ['Your answer is newer than this version'] : [])];
+  }
+
+  protected playWords(step: FlowStep, state: StepState): string {
+    return state.dashed
+      ? `${PLANNER_NAME} isn't sure what happens here yet. It waits on your answer: tap the step to answer it.`
+      : sentence(`${step.title}${state.sub === null ? '' : ` (${state.sub})`}`);
+  }
+
+  protected paintAround(waiting: number, changed: boolean): void {
+    const view = this.current!;
+    const doc = this.doc!;
+    const flow = doc.flow!;
+    const layout = this.layout!;
+    this.paintHead(flow, waiting);
+    this.paintBehindNote(doc, view.questions);
+    this.paintKey([
+      ...(waiting > 0 ? [['plan-flow__sw--ask', `${PLANNER_NAME} isn't sure yet`] as const] : []),
+      ...(changed ? [['plan-flow__sw--changed', 'your answer is newer than this version'] as const] : []),
+    ], flow.steps.some((step) => step.behind));
+    const version = this.version();
+    this.alt.textContent = `${version === null ? '' : `${versionWords(version)} `}${flowSummary(view.plan.name, doc, layout.graph, waiting, layout.behind, this.large)}`;
+  }
+
+  private paintHead(flow: NonNullable<BlueprintDocument['flow']>, waiting: number): void {
+    // In the column a chip says which version it is; the large view's heading does.
+    const version = this.version();
+    const shown = version === null || this.large ? [] : [el('span', 'pp-chip plan-flow__version', `Version ${version.shown} of ${version.latest} · can't be changed`)];
+    const chips = flow.lanes.map((lane) => el('span', lane.app ? 'pp-chip pp-chip--rev' : 'pp-chip', lane.name));
+    // "no open questions" only when none waits, on the road or off it.
+    const anyWaits = this.current?.questions.some((question) => question.status === 'open') ?? false;
+    const open = waiting > 0 ? [el('span', 'pp-chip pp-chip--alert', `${plural(waiting, 'open question', 'open questions')}`)]
+      : anyWaits ? [] : [el('span', 'pp-chip pp-chip--done', 'no open questions')];
+    this.headNote.replaceChildren(...shown, ...chips, ...open);
+  }
+
+  private paintBehindNote(doc: BlueprintDocument, questions: readonly PlanViewQuestionJson[]): void {
+    // An earlier version says nothing of answers changed since: GC says that of the latest.
+    const count = this.version() === null ? changesBehind(doc, questions) : 0;
+    const show = count > 0 && !this.behind;
+    this.behindNote.hidden = !show;
+    this.behindNote.textContent = show ? `${plural(count, 'newer answer', 'newer answers')} behind the scenes` : '';
+    if (show) this.behindInput.setAttribute('aria-describedby', this.behindNote.id);
+    else this.behindInput.removeAttribute('aria-describedby');
+  }
+
+  // ── The step's panel ──
+
+  protected panelContent(step: FlowStep): PanelContent {
+    const view = this.current!;
+    const facts = stepFacts({ plan: view.plan, questions: view.questions, document: this.doc!, version: this.version() }, step);
+    const readOnly = facts.archived || facts.version !== null;
+    return {
+      key: facts,
+      lane: facts.lane,
+      body: () => this.factsOf(facts, readOnly),
+      // No box: an archived plan's words are notes by now (`keepWordsOfArchivedPlan`);
+      // an earlier version's stay in `drafts` for the latest, and show above.
+      talk: readOnly ? null : () => this.talkBox(facts),
+    };
+  }
+
+  /** The facts in a step's panel: what decided it, and the ways to the deck,
+   * to What Margo assumed and to her. */
+  private factsOf(facts: StepFacts, readOnly: boolean): HTMLElement[] {
     const kids: HTMLElement[] = [];
     const chips = el('div', 'plan-flow__p-chips');
     if (facts.waiting !== null) chips.append(el('span', 'pp-chip pp-chip--alert', `${PLANNER_NAME} isn't sure yet`));
@@ -1594,30 +1945,10 @@ class FlowDiagram implements BlueprintPartHandle {
     else if (facts.version !== null) {
       kids.push(el('p', 'plan-flow__p-hint', `You're reading ${versionWords(facts.version, false)}`));
       // The box is the latest's: what was typed in it shows here, kept for it.
-      const typed = this.drafts.get(id) ?? '';
+      const typed = this.drafts.get(facts.id) ?? '';
       if (typed.trim() !== '') kids.push(el('p', 'plan-flow__p-note', 'What you typed here on the latest version, kept there for you:'), el('blockquote', 'plan-flow__note-words', typed));
     }
-    // Only the facts are drawn again: the box below them, and the focus and
-    // words in it, stay where they are through a read.
-    const focused = document.activeElement;
-    const hadFocus = focused instanceof Node && this.panelBody.contains(focused);
-    this.panelBody.replaceChildren(...kids);
-    if (readOnly) {
-      // No box: an archived plan's words are notes by now (`keepWordsOfArchivedPlan`);
-      // an earlier version's stay in `drafts` for the latest, and show above.
-      this.talk?.wrap.remove();
-      this.talk = null;
-    } else if (this.talk === null || this.talk.stepId !== id) {
-      this.talk?.wrap.remove();
-      this.talk = this.talkBox(facts);
-      this.panelFacts.append(this.talk.wrap);
-    }
-    if (hadFocus) title.focus({ preventScroll: true });
-
-    this.stepBefore = before;
-    this.stepAfter = after;
-    this.backButton.disabled = before === null;
-    this.onButton.disabled = after === null;
+    return kids;
   }
 
   private answerRow(key: string, question: string, answer: string, by: 'owner' | 'planner', archived: boolean): HTMLElement {
@@ -1750,220 +2081,6 @@ class FlowDiagram implements BlueprintPartHandle {
       for (const button of talk.buttons) button.disabled = false;
     }
   }
-
-  /** Say how a write went: in its panel while that is shown; a failure
-   * whose panel is gone says so under the heading, with the words. */
-  private tell(talk: Talk, words: string, elsewhere: Note | null): void {
-    talk.status.textContent = words;
-    if (elsewhere !== null && !(talk.wrap.isConnected && !this.panel.hidden)) this.addNote(elsewhere);
-  }
-
-  // ── Play ──
-
-  private startPlaying(): void {
-    if (this.layout === null) return;
-    this.playing = true;
-    this.paintPlay();
-    if (this.moving !== null || this.play.asking !== null) return;
-    this.advance();
-  }
-
-  private pause(): void {
-    this.playing = false;
-    this.clearTimer();
-    this.paintPlay();
-  }
-
-  private stepOnce(): void {
-    this.clearTimer();
-    if (this.moving !== null) return;
-    if (this.play.asking !== null) {
-      this.branchBox.querySelector('button')?.focus();
-      return;
-    }
-    this.advance();
-  }
-
-  private resetPlay(announce: boolean): void {
-    this.stopMove();
-    this.clearTimer();
-    this.playing = false;
-    this.play = PLAY_IDLE;
-    this.paintPlay();
-    if (announce || this.caption.textContent === '') this.caption.textContent = 'Press Play to walk through it, or tap any step.';
-  }
-
-  private clearTimer(): void {
-    if (this.timer !== null) clearTimeout(this.timer);
-    this.timer = null;
-  }
-
-  /** One step on. After an end Play starts again, and a way picked ahead of
-   * time stays picked (playNext). A way picked while the marker moves, at
-   * the decision it is leaving too, is still picked when it lands. */
-  private advance(): void {
-    const layout = this.layout;
-    if (layout === null) return;
-    const { play, move } = playNext(this.play, layout.graph);
-    if (move.kind === 'move') {
-      const before = this.play.picked;
-      this.moveAlong(this.currentPath(move.edge), () => {
-        let landed = play;
-        for (const [from, to] of Object.entries(this.play.picked)) {
-          if (before[from] !== to) landed = playPick(landed, layout.graph, from, to);
-        }
-        this.arrived(landed);
-      });
-      return;
-    }
-    this.arrived(play);
-  }
-
-  private currentPath(key: string): FlowPath | null {
-    const road = this.layout!.roads.find((candidate) => candidate.edge.key === key);
-    return road === undefined || this.frame === null ? null : roadAt(road, this.frame);
-  }
-
-  private moveAlong(path: FlowPath | null, land: () => void): void {
-    if (path === null || reducedMotion()) {
-      land();
-      return;
-    }
-    const length = pathLength(path);
-    const duration = Math.max(650, Math.min(1500, 420 + length * 2.1));
-    const started = performance.now();
-    this.token.setAttribute('visibility', 'visible');
-    this.token.classList.remove('is-wait');
-    let done = false;
-    const finish = (): void => {
-      if (done) return;
-      done = true;
-      if (this.moving !== null) cancelAnimationFrame(this.moving.raf);
-      this.moving = null;
-      land();
-    };
-    const tick = (now: number): void => {
-      if (done || this.disposed) return;
-      const t = Math.min(1, (now - started) / duration);
-      const at = pointAlong(path, ease(t));
-      this.token.setAttribute('transform', `translate(${r1(at.x)} ${r1(at.y)})`);
-      if (t < 1) this.moving = { raf: requestAnimationFrame(tick), finish };
-      else finish();
-    };
-    this.moving = { raf: requestAnimationFrame(tick), finish };
-  }
-
-  private stopMove(): void {
-    if (this.moving === null) return;
-    cancelAnimationFrame(this.moving.raf);
-    this.moving = null;
-  }
-
-  private arrived(play: FlowPlay): void {
-    if (this.disposed) return;
-    this.play = play;
-    this.paintPlay();
-    const at = play.at;
-    const step = at === null ? undefined : this.layout?.graph.steps.get(at);
-    if (step === undefined) return;
-    this.ensureVisible(step.id);
-    if (this.selected !== null && this.selected !== step.id) this.select(step.id, 'play');
-    if (play.finished) {
-      this.playing = false;
-      this.paintPlay();
-      this.captionWith('✓', `${sentence(step.title)} Press Play again, or choose the other way at a decision.`);
-      return;
-    }
-    if (play.asking !== null) {
-      this.captionWith(String(play.count), `${sentence(step.title)} Pick a way to go on:`);
-      return;
-    }
-    const state = this.stateOf(step);
-    this.captionWith(String(play.count), state.dashed
-      ? `${PLANNER_NAME} isn't sure what happens here yet. It waits on your answer: tap the step to answer it.`
-      : sentence(`${step.title}${state.sub === null ? '' : ` (${state.sub})`}`));
-    if (this.playing) this.timer = setTimeout(() => {
-      this.timer = null;
-      if (this.playing) this.advance();
-    }, state.dashed ? FLOW_DWELL_MS * 1.8 : FLOW_DWELL_MS);
-  }
-
-  /** The owner picks the way on at a decision. */
-  private pick(from: string, to: string): void {
-    const layout = this.layout;
-    if (layout === null || !this.large) return;
-    const waited = this.play.asking === from;
-    this.play = playPick(this.play, layout.graph, from, to);
-    const label = (layout.graph.out.get(from) ?? []).find((way) => way.to === to)?.label ?? '';
-    this.paintPlay();
-    if (waited) {
-      if (this.playing) this.advance();
-      else this.caption.textContent = `“${label}” it is. Press Next step or ${this.playLabel.textContent}.`;
-    } else {
-      this.caption.textContent = `When Play reaches “${layout.graph.steps.get(from)!.title}”, it goes “${label}”.`;
-    }
-  }
-
-  private captionWith(badgeText: string, words: string): void {
-    this.caption.replaceChildren(el('span', 'plan-flow__n', badgeText), words);
-  }
-
-  private paintPlay(): void {
-    const layout = this.layout;
-    const play = this.play;
-    // The label says what a press does; a toggle's pressed state would say it twice.
-    this.playLabel.textContent = this.playing ? 'Pause' : play.finished ? 'Play again' : play.at !== null ? 'Play on' : 'Play';
-    this.playIcon.setAttribute('d', this.playing ? 'M3 2h3v10H3zM8 2h3v10H8z' : 'M3 1.8v10.4L12 7z');
-    for (const [id, node] of this.nodes) {
-      node.g.classList.toggle('is-lit', play.at === id);
-      node.g.classList.toggle('is-walked', play.passed.includes(id) && play.at !== id);
-    }
-    for (const [key, road] of this.roads) for (const path of road.paths) path.classList.toggle('is-walked', play.walked.includes(key));
-    for (const [key, road] of this.roads) {
-      if (road.pill === null) continue;
-      const [from, to] = key.split('>') as [string, string];
-      road.pill.g.classList.toggle('is-ask', play.asking === from);
-      road.pill.g.classList.toggle('is-pick', play.picked[from] === to);
-    }
-    // At a decision: the ways on, as buttons.
-    const asking = play.asking;
-    if (asking !== null && layout !== null) {
-      this.branchBox.replaceChildren(...(layout.graph.out.get(asking) ?? []).map((way) => {
-        const button = el('button', 'plan-flow__btn plan-flow__btn--way', way.label ?? '');
-        button.type = 'button';
-        button.addEventListener('click', () => this.pick(asking, way.to));
-        return button;
-      }));
-      this.branchBox.hidden = false;
-    } else {
-      this.branchBox.replaceChildren();
-      this.branchBox.hidden = true;
-    }
-    this.paintNames();
-    if (this.moving === null) this.placeToken();
-  }
-
-  /** The marker waits on a decision until the owner picks; otherwise the
-   * step Play is on is lit and the marker is away. */
-  private placeToken(): void {
-    const at = this.play.asking;
-    const place = at === null ? undefined : this.frame?.places.get(at);
-    if (place === undefined) {
-      this.token.setAttribute('visibility', 'hidden');
-      this.token.classList.remove('is-wait');
-      return;
-    }
-    this.token.setAttribute('transform', `translate(${r1(place.x)} ${r1(place.y)})`);
-    this.token.setAttribute('visibility', 'visible');
-    this.token.classList.add('is-wait');
-  }
-
-  private stopMotion(): void {
-    this.stopMove();
-    this.clearTimer();
-    if (this.glideRaf !== null) cancelAnimationFrame(this.glideRaf);
-    this.glideRaf = null;
-  }
 }
 
 /** A sentence ends once: "Signal in the shop?" keeps its question mark. */
@@ -1987,5 +2104,5 @@ function reducedMotion(): boolean {
 }
 
 /** "How it works": the flow diagram, as the Blueprint's `flow` part. */
-export const flowPart: BlueprintPart = (mount) => new FlowDiagram(mount);
+export const flowPart: BlueprintPart = (mount) => new BlueprintFlow(mount);
 
