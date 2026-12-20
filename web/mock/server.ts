@@ -21,6 +21,7 @@ import { DEFAULT_MOCK_TOKEN, resolveMockExposure } from './safety.js';
 import { mockCaptureBytes, mockCaptures } from './captures.js';
 import { MockBuildStateError, handleMockJobPlanConflict, handlePlanRequest, listPlanJobs, listPlanOwnerPrs, listPlanSummaries, onPlanChange, planControl, planRepoFailure, resetPlans } from './plans.js';
 import { resolveChatAbout, type AboutNotificationRow, type AboutPrRow } from '../../src/chat/about.js';
+import { MOCK_EXPLAINER_ID, asksHowItWorks, mockExplainer, mockExplainerFrame } from './explainers.js';
 import { producerFollowsDecisionThrough } from '../../src/notifications/attention.js';
 import {
   parseClientFrame,
@@ -69,6 +70,17 @@ let turnGeneration = 0;
 let stressTool: string | null = null;
 let stressError: string | null = null;
 const deferredUsers: Array<{ socket: WebSocket; frame: UserFrame }> = [];
+/** How GET /api/explainers/:id answers (tests and screenshots only): as GC
+ * does, with a failure, or held until the mode changes (the card's
+ * "Drawing the road…"). POST /__explainer-reads sets it; /__reset restores. */
+let explainerReads: 'ok' | 'fail' | 'hold' = 'ok';
+const heldExplainerReads: Array<() => void> = [];
+
+function setExplainerReads(mode: typeof explainerReads): void {
+  explainerReads = mode;
+  if (mode === 'hold') return;
+  for (const answer of heldExplainerReads.splice(0)) answer();
+}
 const chatClients = new Map<WebSocket, { writer: boolean }>();
 
 function nextSeq(): number {
@@ -127,17 +139,19 @@ function sendError(socket: WebSocket, message: string, fatal: boolean): void {
 }
 
 /** Deterministic scripted Gru reply: turn → tool activity → deltas → end. */
-function scriptedReply(socket: WebSocket, userText: string, attachments?: readonly AttachmentChip[]): void {
+function scriptedReply(socket: WebSocket, userText: string, attachments?: readonly AttachmentChip[], draws = false): void {
   const generation = turnGeneration;
   controlState = 'busy';
   broadcastContext();
   // Attach chips echo as PATH lines (SPEC ruling 19 parity: the mock is
   // the executable spec — paths, never pasted bytes).
   const chipLines = (attachments ?? []).map((chip) => `📎 ${chip.name} → ${chip.path}`).join(' ');
-  const reply =
-    `Mock Gru here, boss! You said: "${userText}". ` +
-    (chipLines === '' ? '' : `${chipLines}. `) +
-    'The real brain plugs in when E4 lands — until then I echo with pride. 🪐';
+  // A "how does … work" question gets Gru's drawing after his words.
+  const reply = draws
+    ? 'Here is the road, boss. Open it to walk through it, or press Play. '
+    : `Mock Gru here, boss! You said: "${userText}". ` +
+      (chipLines === '' ? '' : `${chipLines}. `) +
+      'The real brain plugs in when E4 lands — until then I echo with pride. 🪐';
   const toolName = stressTool ?? 'mock-echo';
   stressTool = null;
   const toolError = stressError;
@@ -206,6 +220,7 @@ function scriptedReply(socket: WebSocket, userText: string, attachments?: readon
       toolEnded = true;
       emit({ type: 'tool', name: toolName, state: 'end', seq: nextSeq() });
     }
+    if (draws) emit({ ...mockExplainerFrame(MOCK_EXPLAINER_ID), seq: nextSeq() });
     emit({ type: 'turn', state: 'end', seq: nextSeq() });
     controlState = 'idle';
     broadcastContext();
@@ -951,6 +966,28 @@ const httpServer = createServer((req: IncomingMessage, res: ServerResponse) => {
     res.end(JSON.stringify({ ...(status === 409 ? { error: 'roll_in_progress' } : {}), ...(status === 202 ? { status: 'accepted' } : {}), roll: mockRollRecord() }) + '\n');
     return;
   }
+  // One of Gru's "How it works" drawings, as GC serves it.
+  const explainer = /^\/api\/explainers\/([^/]+)$/u.exec(url.pathname);
+  if (req.method === 'GET' && explainer !== null) {
+    if (req.headers.authorization !== `Bearer ${TOKEN}`) {
+      res.writeHead(401, { 'content-type': 'application/json' });
+      res.end('{"error":"unauthorized"}\n');
+      return;
+    }
+    const answer = (): void => {
+      if (explainerReads === 'fail') {
+        res.writeHead(503, { 'content-type': 'application/json' });
+        res.end('{"error":"explainer_unavailable"}\n');
+        return;
+      }
+      const drawing = mockExplainer(decodeURIComponent(explainer[1]!));
+      res.writeHead(drawing === null ? 404 : 200, { 'content-type': 'application/json' });
+      res.end(`${JSON.stringify(drawing ?? { error: 'explainer_not_found' })}\n`);
+    };
+    if (explainerReads === 'hold') heldExplainerReads.push(answer);
+    else answer();
+    return;
+  }
   if (req.method === 'GET' && url.pathname === '/api/board') {
     if (req.headers.authorization !== `Bearer ${TOKEN}`) {
       res.writeHead(401, { 'content-type': 'application/json' });
@@ -1270,6 +1307,51 @@ const httpServer = createServer((req: IncomingMessage, res: ServerResponse) => {
     });
     return;
   }
+  // Gru's drawings (tests, screenshots, clicking through): POST /__explainer
+  // puts a drawing's card in the chat, as GC does once Gru posts it ({id}
+  // picks one; the default is the heist's road, `exp-0000000000ff` one GC
+  // does not have); POST /__explainer-reads {mode: ok|fail|hold} sets how
+  // the drawing route answers.
+  if (req.method === 'POST' && (req.url === '/__explainer' || req.url === '/__explainer-reads')) {
+    if (req.headers.authorization !== `Bearer ${TOKEN}`) {
+      req.resume();
+      res.writeHead(401, { 'content-type': 'application/json' });
+      res.end('{"error":"unauthorized"}\n');
+      return;
+    }
+    const control = req.url;
+    let body = '';
+    req.on('data', (chunk: Buffer) => {
+      body += chunk.toString('utf-8');
+    });
+    req.on('end', () => {
+      let parsed: { id?: unknown; mode?: unknown } = {};
+      try {
+        parsed = body.trim() === '' ? {} : (JSON.parse(body) as typeof parsed);
+      } catch {
+        res.writeHead(400, { 'content-type': 'application/json' });
+        res.end('{"error":"bad body"}\n');
+        return;
+      }
+      if (control === '/__explainer-reads') {
+        if (parsed.mode !== 'ok' && parsed.mode !== 'fail' && parsed.mode !== 'hold') {
+          res.writeHead(400, { 'content-type': 'application/json' });
+          res.end('{"error":"mode must be ok|fail|hold"}\n');
+          return;
+        }
+        setExplainerReads(parsed.mode);
+        res.writeHead(200, { 'content-type': 'application/json' });
+        res.end('{"ok":true}\n');
+        return;
+      }
+      const id = typeof parsed.id === 'string' ? parsed.id : MOCK_EXPLAINER_ID;
+      const frame = record({ ...mockExplainerFrame(id), seq: nextSeq() });
+      broadcastFrame(frame);
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(`${JSON.stringify(frame)}\n`);
+    });
+    return;
+  }
   if (req.method === 'POST' && req.url === '/__reset') {
     if (req.headers.authorization !== `Bearer ${TOKEN}`) {
       res.writeHead(401, { 'content-type': 'application/json' });
@@ -1297,6 +1379,7 @@ const httpServer = createServer((req: IncomingMessage, res: ServerResponse) => {
     turnGeneration += 1;
     deferredUsers.length = 0;
     planPushHeld = false;
+    setExplainerReads('ok');
     resetPlans();
     res.writeHead(200, { 'content-type': 'application/json' });
     res.end('{"ok":true}\n');
@@ -1650,6 +1733,7 @@ function handleUserFrame(socket: WebSocket, frame: UserFrame): boolean {
     const resolution = resolveChatAbout(frame.about, {
       notification: mockNotificationRecord,
       ownerPrs: () => ((sampleSnapshot() as BoardSnapshot).ownerPrs ?? []) as readonly AboutPrRow[],
+      explainer: mockExplainer,
     });
     if (!resolution.ok) {
       send(socket, { type: 'refused', client_msg_id: frame.client_msg_id, code: resolution.code, message: resolution.message });
@@ -1668,7 +1752,7 @@ function handleUserFrame(socket: WebSocket, frame: UserFrame): boolean {
   });
   broadcastFrame(loggedUser, socket);
   send(socket, record({ type: 'ack', client_msg_id: frame.client_msg_id, seq: nextSeq() }));
-  scriptedReply(socket, frame.text, frame.attachments);
+  scriptedReply(socket, frame.text, frame.attachments, about === undefined && asksHowItWorks(frame.text));
   return true;
 }
 
