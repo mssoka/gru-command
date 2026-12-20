@@ -244,7 +244,7 @@ export class GruFlow extends FlowDiagram {
     try {
       settled = this.hooks.ask(text, step);
     } catch (error) {
-      this.tell(talk, `Not sent: ${askFailure(error)}`, { lead: `Your question about “${step.title}” was not sent: ${askFailure(error)}`, words: text });
+      this.tell(talk, `Not sent: ${askFailure(error)} Your words are still here.`, { lead: `Your question about “${step.title}” was not sent: ${askFailure(error)}`, words: text });
       return;
     }
     for (const button of talk.buttons) button.disabled = true;

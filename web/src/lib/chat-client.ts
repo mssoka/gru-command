@@ -432,7 +432,7 @@ export class ChatClient {
     if (trimmed.length > MAX_MESSAGE_CHARS) {
       throw new ChatUnavailableError(`Your question is ${trimmed.length.toLocaleString('en-GB')} characters; a chat message holds up to ${MAX_MESSAGE_CHARS.toLocaleString('en-GB')}, so nothing was sent.`);
     }
-    if (!aboutValid(about)) throw new Error('invalid about (bad kind, id or title)');
+    if (!aboutValid(about)) throw new Error('invalid about (bad kind, id, step or title)');
     const unavailable = this.askUnavailable();
     if (unavailable !== null) throw new ChatUnavailableError(unavailable);
     const message: ChatMessage = { client_msg_id: this.id(), text: trimmed, about, status: 'queued' };
