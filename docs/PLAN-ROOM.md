@@ -573,7 +573,8 @@ open, and to change a step.
   1440×800. A road wider than the view (the drawing
   never shrinks below its floor) scrolls sideways: **‹** and **›** under
   it are buttons ("Back along the road", "On along the road") that move it
-  by most of a view and are off at their ends, and a step comes into view
+  by most of a view and are off at their ends (one pressed to its end
+  hands the focus to the other), and a step comes into view
   when its panel opens or Play reaches it; the mouse wheel stays the
   page's. On a phone the large view fills the screen, the road swipes
   sideways and the panel rises from the bottom. Reads of the plan reach
@@ -622,7 +623,11 @@ open, and to change a step.
   'step', key, intent, revision}`), which starts her turn; "Sent" says
   she answers in the conversation, and to close the view to read it.
   Changing an answer from a step wakes Margo like any other card answer.
-  While it sends, both buttons wait; words
+  While it sends, both buttons wait: they read as off and a second press
+  sends nothing, but they are not disabled, so the one pressed keeps the
+  focus and Escape still closes the step, then the view (a disabled
+  button drops the focus to the page, where no key reaches either); the
+  status line under them says how it went. Words
   typed meanwhile stay, and the draft is let go only if it still holds
   what was sent. A read of the plan never takes the focus out of the box.
   A failure says why in the panel, or, with the panel gone, in a note
@@ -649,7 +654,11 @@ open, and to change a step.
   ahead of time. A way picked ahead is kept to the end of the walk, through
   a move (also one leaving that decision), across a read while it is still
   a way on, and across the switch, before Play starts or when it starts
-  over.
+  over. A way picked from the keyboard hands the focus to Next step (to
+  Pause while Play walks), as the caption says; the focus never falls to
+  the page, where Escape would reach neither the step nor the view. So
+  too when a new version takes out the step whose panel holds the focus
+  (Play takes it) or whose button does (the steps' Tab stop takes it).
 - **One page with the Blueprint.** The diagram shows the version the
   sections below show (they tell the host, `BLUEPRINT_READING_EVENT`).
   An earlier version draws that version's own flow, to read only: a chip

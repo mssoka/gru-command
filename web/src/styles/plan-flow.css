@@ -169,8 +169,11 @@ body.plan-flow-open { overflow: hidden; }
 .plan-flow__btn:hover { transform: translate(-1px, -1px); }
 .plan-flow__btn:active { transform: translate(2px, 2px); box-shadow: var(--shadow-btn-pressed); }
 .plan-flow__btn:focus-visible { outline: 3px solid var(--ink); outline-offset: 3px; }
-/* Disabled keeps a solid fill: a faded yellow reads as khaki on dark. */
-.plan-flow__btn:disabled { background: var(--soft); color: var(--muted); box-shadow: none; cursor: not-allowed; transform: none; }
+/* Disabled keeps a solid fill: a faded yellow reads as khaki on dark. A
+   button resting while its write goes (aria-disabled, plan-flow.ts
+   holdTalk) looks the same and keeps the focus. */
+.plan-flow__btn:disabled,
+.plan-flow__btn[aria-disabled='true'] { background: var(--soft); color: var(--muted); box-shadow: none; cursor: not-allowed; transform: none; }
 .plan-flow__btn--2 { background: var(--card); color: var(--ink); }
 .plan-flow__btn--sm { font-size: 12px; padding: 5px 10px; border-radius: 10px; box-shadow: none; }
 .plan-flow__btn--way { background: var(--work); color: var(--on-state); }

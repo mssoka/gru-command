@@ -840,3 +840,77 @@ test('in a short window (1440 by 900 at 200%) the drawing stops at the floor and
   await panel(page).evaluate((node) => { node.scrollTop = node.scrollHeight; });
   await expect(panel(page).getByRole('button', { name: 'Step after →' })).toBeInViewport({ ratio: 1 });
 });
+
+// ── The focus stays in the large view: Escape after a send, a pick, an end
+// of the road (owner 2026-12-20: "yes, fix it") ──
+
+test('after Change this step or Ask Margo about this step, by keyboard, the focus stays on the pressed button while the words go and after, sent, refused or with the connection lost; Escape closes the step, then the view', async ({ page }) => {
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  await planWithFlow(page);
+  const flow = page.locator('#plan-flow');
+  let outcome: 'sent' | 'refused' | 'lost' = 'sent';
+  let release: () => void = () => undefined;
+  await page.route(/\/api\/plans\/plan-[0-9a-f]{12}\/messages$/u, async (route) => {
+    if (route.request().method() !== 'POST') return route.fallback();
+    await new Promise<void>((resolve) => { release = resolve; });
+    if (outcome === 'refused') return route.fulfill({ status: 409, json: { error: 'The plan changed meanwhile.' } });
+    if (outcome === 'lost') return route.abort('internetdisconnected');
+    return route.fallback();
+  });
+  const rounds = [
+    ['Change this step', 'sent', /^Sent\. Margo changes the step/u],
+    ['Ask Margo about this step', 'sent', /^Sent\. Margo answers/u],
+    ['Change this step', 'refused', /^Not sent: /u],
+    ['Ask Margo about this step', 'lost', /^Not sent: /u],
+  ] as const;
+  for (const [name, comes, says] of rounds) {
+    outcome = comes;
+    await flow.getByRole('button', { name: 'Expand' }).click();
+    await step(page, 'see').click();
+    await panel(page).locator('.plan-flow__talk-box').fill('Make it instant.');
+    const button = panel(page).getByRole('button', { name });
+    await button.focus();
+    await page.keyboard.press('Enter');
+    const status = panel(page).locator('.plan-flow__talk-status');
+    await expect(status, `${name}, ${comes}`).toHaveText('Sending…');
+    await expect(button, `${name}, ${comes}: while it goes`).toBeFocused();
+    await expect(button).toHaveAttribute('aria-disabled', 'true');
+    release();
+    await expect(status, `${name}, ${comes}`).toHaveText(says);
+    await expect(button, `${name}, ${comes}: after`).toBeFocused();
+    await expect(button).not.toHaveAttribute('aria-disabled');
+    await page.keyboard.press('Escape');
+    await expect(panel(page), `${name}, ${comes}: Escape closes the step`).toBeHidden();
+    await expect(step(page, 'see')).toBeFocused();
+    await page.keyboard.press('Escape');
+    await expect(large(page), `${name}, ${comes}: Escape closes the view`).toHaveCount(0);
+    await expect(flow.getByRole('button', { name: 'Expand' })).toBeFocused();
+  }
+});
+
+test('a way picked by keyboard hands the focus to Next step, and › at the end of the road to ‹: Escape still closes the view', async ({ page }) => {
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  await page.setViewportSize({ width: 1024, height: 768 });
+  await planWithFlow(page);
+  await openLarge(page);
+  // Next step to the decision, and once more to its ways.
+  const next = bar(page).getByRole('button', { name: 'Next step' });
+  const ways = large(page).locator('.plan-flow__branch button');
+  for (let press = 0; press < 12 && !(await ways.first().isVisible()); press += 1) await next.click();
+  await next.focus();
+  await page.keyboard.press('Enter');
+  await expect(ways.first()).toBeFocused();
+  await page.keyboard.press('Enter');
+  await expect(large(page).locator('.plan-flow__caption')).toHaveText('“Yes” it is. Press Next step or Play on.');
+  await expect(next).toBeFocused();
+  // › pressed to the end of the road: ‹ takes the focus as › goes off.
+  const on = page.getByRole('button', { name: 'On along the road' });
+  const back = page.getByRole('button', { name: 'Back along the road' });
+  await large(page).locator('.plan-flow__view').evaluate((element) => { element.scrollLeft = 0; });
+  await on.focus();
+  for (let press = 0; press < 8 && !(await on.isDisabled()); press += 1) await page.keyboard.press('Enter');
+  await expect(on).toBeDisabled();
+  await expect(back).toBeFocused();
+  await page.keyboard.press('Escape');
+  await expect(large(page)).toHaveCount(0);
+});
