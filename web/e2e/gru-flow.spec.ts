@@ -218,12 +218,46 @@ test.describe("Gru's How it works", () => {
     await expect(open).toBeFocused();
   });
 
-  test('a question typed in the chat gets the road', async ({ page }) => {
+  test('drawn in the middle of Gru’s turn (his curl running), the card sits between his words, live and after a reload', async ({ page }) => {
     await ready(page);
     await page.locator('#chat-input').fill('how does a heist get merged?');
     await page.locator('#chat-input').press('Enter');
-    await expect(page.locator('#chat-log .msg--gru', { hasText: 'Here is the road, boss.' })).toBeVisible();
+    await expect(page.locator('#chat-log .msg--gru', { hasText: 'Ask me about any step.' })).toBeVisible();
+    const order = (): Promise<string[]> => page.locator('#chat-log').evaluate((log) => [...log.children]
+      .filter((node) => node.matches('.msg, .service-band, .gru-card'))
+      .map((node) => node.matches('.gru-card') ? `card ${(node as HTMLElement).dataset.explainer}`
+        : node.matches('.service-band') ? `band ${[...node.querySelectorAll<HTMLElement>('.tool-line')].map((line) => line.dataset.toolName).join(',')}`
+          : `${node.matches('.msg--user') ? 'you' : 'gru'}: ${node.querySelector('.msg__body')?.textContent?.trim() ?? node.textContent?.trim()}`));
+    const expected = [
+      'you: how does a heist get merged?',
+      'gru: Let me draw that road for you, boss.',
+      'band Bash',
+      `card ${ID}`,
+      'gru: Here it is: open it to walk through it, or press Play. Ask me about any step.',
+    ];
+    await expect.poll(order).toEqual(expected);
     await expect(page.locator(`${CARD} .plan-flow__svg`)).toBeVisible();
+    await expect(page.locator('#chat-log .msg--streaming, #chat-log .tool-line--active')).toHaveCount(0);
+    await shot(page, 'card-mid-turn-1440-light');
+    await page.reload();
+    await expect(page.locator('#chat-new')).toBeEnabled();
+    await expect.poll(order).toEqual(expected);
+    await expect(page.locator(`${CARD} .plan-flow__svg`)).toBeVisible();
+  });
+
+  test('drawn with no turn running, the card stands on its own and the next reply starts below it', async ({ page }) => {
+    await ready(page);
+    await post(page, '/__explainer');
+    await expect(page.locator(CARD)).toBeVisible();
+    await page.locator('#chat-input').fill('thanks');
+    await page.locator('#chat-input').press('Enter');
+    const reply = page.locator('#chat-log .msg--gru', { hasText: 'You said: "thanks"' });
+    await expect(reply).toBeVisible();
+    expect(await page.locator(CARD).evaluate((card) => {
+      const after = [...card.parentElement!.children].slice([...card.parentElement!.children].indexOf(card) + 1);
+      return after.some((node) => node.matches('.msg--gru') && node.textContent!.includes('You said: "thanks"'));
+    })).toBe(true);
+    expect(await page.locator(CARD).locator('.msg').count()).toBe(0);
   });
 
   test('on a phone the card fits the chat sheet, the view fills the screen and a step opens as a sheet', async ({ page }) => {
@@ -243,6 +277,42 @@ test.describe("Gru's How it works", () => {
     const sheet = await panel.boundingBox();
     expect(sheet!.y + sheet!.height).toBeCloseTo(844, 0);
     await shot(page, 'step-panel-390-light');
+    // Escape closes the step, then the view; the chat sheet stays open
+    // with the focus back on Open.
+    await page.keyboard.press('Escape');
+    await page.keyboard.press('Escape');
+    await expect(page.locator(LAYER)).toHaveCount(0);
+    await expect(page.locator('#chat-sheet')).toHaveAttribute('data-open', 'true');
+    await expect(card.getByRole('button', { name: `Open ${TITLE}` })).toBeFocused();
+  });
+
+  test('the card fits the chat at its narrowest and widest: the pane dragged both ways, and a 320 px phone', async ({ page }) => {
+    await ready(page);
+    const card = await cardDrawn(page);
+    const handle = page.locator('#splitter-chat');
+    const chat = page.locator('#chat-view');
+    // Each Arrow press moves the boundary 16 px; at the pane's limit it
+    // stops (the page may be zoomed, so the limit is read, not assumed).
+    const width = async (): Promise<number> => Math.round((await chat.boundingBox())!.width);
+    const pressToLimit = async (key: string): Promise<number> => {
+      await handle.focus();
+      for (let press = 0; press < 40; press += 1) await page.keyboard.press(key);
+      const limit = await width();
+      await page.keyboard.press(key);
+      expect(await width()).toBe(limit);
+      return limit;
+    };
+    const narrowest = await pressToLimit('ArrowLeft');
+    await fitsTheChat(card);
+    // The widest pane needs room for the board beside it.
+    await page.setViewportSize({ width: 1920, height: 1080 });
+    expect(await pressToLimit('ArrowRight')).toBeGreaterThan(narrowest);
+    await fitsTheChat(card);
+    await page.setViewportSize({ width: 320, height: 640 });
+    await page.locator('#gru-fab').click();
+    await expect(page.locator('#chat-sheet')).toHaveAttribute('data-open', 'true');
+    await fitsTheChat(card);
+    await expect(card.getByRole('button', { name: `Play ${TITLE}` })).toBeInViewport();
   });
 
   test('dark: the card, the view and a step read on the dark theme', async ({ page }) => {
