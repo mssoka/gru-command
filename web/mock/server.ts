@@ -146,9 +146,13 @@ function scriptedReply(socket: WebSocket, userText: string, attachments?: readon
   // Attach chips echo as PATH lines (SPEC ruling 19 parity: the mock is
   // the executable spec — paths, never pasted bytes).
   const chipLines = (attachments ?? []).map((chip) => `📎 ${chip.name} → ${chip.path}`).join(' ');
-  // A "how does … work" question gets Gru's drawing after his words.
+  // A "how does … work" question gets Gru's drawing IN THE MIDDLE of his
+  // turn, as GC logs it: his first words, then he posts the drawing with
+  // curl (a tool run; the card is logged while it runs), then his closing
+  // words. Cut short before the curl, there is no drawing.
+  const opening = 'Let me draw that road for you, boss. ';
   const reply = draws
-    ? 'Here is the road, boss. Open it to walk through it, or press Play. '
+    ? `${opening}Here it is: open it to walk through it, or press Play. Ask me about any step.`
     : `Mock Gru here, boss! You said: "${userText}". ` +
       (chipLines === '' ? '' : `${chipLines}. `) +
       'The real brain plugs in when E4 lands — until then I echo with pride. 🪐';
@@ -157,12 +161,14 @@ function scriptedReply(socket: WebSocket, userText: string, attachments?: readon
   const toolError = stressError;
   stressError = null;
   const tokens = reply.split(/(?<=\s)/); // word-sized chunks, spaces kept
+  const drawAt = draws ? opening.split(/(?<=\s)/).length : -1;
 
   emit({ type: 'turn', state: 'start', seq: nextSeq() });
-  emit({ type: 'tool', name: toolName, state: 'start', seq: nextSeq() });
+  if (!draws) emit({ type: 'tool', name: toolName, state: 'start', seq: nextSeq() });
 
   let index = 0;
-  let toolEnded = false;
+  let toolEnded = draws;
+  let curl: 'before' | 'running' | 'done' = draws ? 'before' : 'done';
   let settled = false;
   const timer = setInterval(() => {
     if (generation !== turnGeneration) {
@@ -177,6 +183,17 @@ function scriptedReply(socket: WebSocket, userText: string, attachments?: readon
       toolEnded = true;
       emit({ type: 'tool', name: toolName, state: 'end', seq: nextSeq() });
       if (toolError !== null) emit({ type: 'error', message: toolError, seq: nextSeq() });
+    }
+    // The curl runs over a tick: the card lands while the tool is running.
+    if (index === drawAt && curl === 'before') {
+      curl = 'running';
+      emit({ type: 'tool', name: 'Bash', state: 'start', seq: nextSeq() });
+      emit({ ...mockExplainerFrame(MOCK_EXPLAINER_ID), seq: nextSeq() });
+      return;
+    }
+    if (curl === 'running') {
+      curl = 'done';
+      emit({ type: 'tool', name: 'Bash', state: 'end', seq: nextSeq() });
     }
     const chunk = tokens[index];
     if (chunk === undefined) {
@@ -220,7 +237,10 @@ function scriptedReply(socket: WebSocket, userText: string, attachments?: readon
       toolEnded = true;
       emit({ type: 'tool', name: toolName, state: 'end', seq: nextSeq() });
     }
-    if (draws) emit({ ...mockExplainerFrame(MOCK_EXPLAINER_ID), seq: nextSeq() });
+    if (curl === 'running') {
+      curl = 'done';
+      emit({ type: 'tool', name: 'Bash', state: 'end', seq: nextSeq() });
+    }
     emit({ type: 'turn', state: 'end', seq: nextSeq() });
     controlState = 'idle';
     broadcastContext();

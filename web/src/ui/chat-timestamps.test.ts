@@ -600,6 +600,70 @@ describe("Gru's How it works card in the stream", () => {
     expect(log().querySelectorAll('.gru-card')).toHaveLength(1);
   });
 
+  /** The lead's main case: Gru says a word, posts the drawing with curl (a
+   * tool run; GC logs the card at once, while the tool runs), and his
+   * closing words stream after it. */
+  function drawnMidTurn(view: ChatView, live: boolean): void {
+    view.addFrame(user('how does a heist get merged?', local(3, 14, 5)), live);
+    view.addFrame(turn('start', local(3, 14, 5, 1)), live);
+    view.addFrame(delta('Let me draw that road for you, boss.'), live);
+    view.addFrame(tool('start', local(3, 14, 5, 10), 'Bash'), live);
+    view.addFrame(drawing(local(3, 14, 5, 12)), live);
+    view.addFrame(tool('end', local(3, 14, 5, 13), 'Bash'), live);
+    view.addFrame(delta('Here it is: open it, or press Play.'), live);
+    view.addFrame(turn('end', local(3, 14, 6)), live);
+  }
+
+  it('arriving while Gru’s curl runs, it sits between his words without merging or breaking them, live and on replay', () => {
+    const view = new ChatView(() => true);
+    view.reset();
+    drawnMidTurn(view, true);
+    const expected = [
+      '-- Today --',
+      'user: how does a heist get merged?',
+      `user time ${formatClock(local(3, 14, 5))}`,
+      'gru: Let me draw that road for you, boss.',
+      `gru time ${formatClock(local(3, 14, 5, 12))}`,
+      'service band',
+      'gru-card is-failed',
+      `gru time ${formatClock(local(3, 14, 5, 12))}`,
+      'gru: Here it is: open it, or press Play.',
+      `gru time ${formatClock(local(3, 14, 6))} · 54 min ago`,
+    ];
+    expect(outline()).toEqual(expected);
+    // The tool's line settles in its own band above the card.
+    expect(log().querySelector('.service-band')!.textContent).toContain('⚙️ Bash · done');
+    expect(log().querySelectorAll('.tool-line--active')).toHaveLength(0);
+    // Each bubble holds only its own words; none is left streaming.
+    const bubbles = [...log().querySelectorAll('.msg--gru')];
+    expect(bubbles.map((node) => node.textContent)).toEqual(['Let me draw that road for you, boss.', 'Here it is: open it, or press Play.']);
+    expect(log().querySelectorAll('.msg--streaming')).toHaveLength(0);
+    view.reset();
+    drawnMidTurn(view, false);
+    expect(outline()).toEqual(expected);
+    expect(log().querySelectorAll('.gru-card')).toHaveLength(1);
+  });
+
+  it('arriving with no turn running, it stands on its own after the last reply, and the next turn starts below it', () => {
+    const view = new ChatView(() => true);
+    view.reset();
+    view.addFrame(user('show me the heist road later', local(3, 14, 0)), false);
+    reply(view, 'Will do.', local(3, 14, 0, 1), local(3, 14, 0, 2));
+    view.addFrame(drawing(local(3, 14, 5)), false);
+    reply(view, 'There it is.', local(3, 14, 5, 1), local(3, 14, 6));
+    expect(outline()).toEqual([
+      '-- Today --',
+      'user: show me the heist road later',
+      `user time ${formatClock(local(3, 14, 0))}`,
+      'gru: Will do.',
+      `gru time ${formatClock(local(3, 14, 0, 2))}`,
+      'gru-card is-failed',
+      `gru time ${formatClock(local(3, 14, 5))}`,
+      'gru: There it is.',
+      `gru time ${formatClock(local(3, 14, 6))} · 54 min ago`,
+    ]);
+  });
+
   it('a live card counts as unread while the chat is away', () => {
     const view = new ChatView(() => true);
     view.reset();
