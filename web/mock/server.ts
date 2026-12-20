@@ -230,8 +230,10 @@ const LENSES = ['blind', 'edge', 'acceptance', 'security', 'architecture', 'code
  * GET /api/media/<id>, for the capture viewer; or the default board with
  * a Break Room block, its daily card and a placeholder GIPHY key, for a
  * spec that routes GIPHY itself (the default board carries none, so no
- * other spec ever calls GIPHY). /__reset restores. */
-const BOARD_MODES = ['default', 'clear-needs-you', 'captures', 'break-room'] as const;
+ * other spec ever calls GIPHY); or a busy install's crew rail: a crew of
+ * 24, three repositories and the Break Room (BUILD's one scrollbar).
+ * /__reset restores. */
+const BOARD_MODES = ['default', 'clear-needs-you', 'captures', 'break-room', 'busy-rail'] as const;
 type BoardMode = (typeof BOARD_MODES)[number];
 let boardMode: BoardMode = 'default';
 
@@ -255,7 +257,8 @@ function sampleSnapshot(): unknown {
     boardMode === 'clear-needs-you' ? clearNeedsYouVariant(snapshot)
       : boardMode === 'captures' ? capturesVariant(snapshot)
         : boardMode === 'break-room' ? breakRoomVariant(snapshot)
-          : snapshot
+          : boardMode === 'busy-rail' ? busyRailVariant(snapshot)
+            : snapshot
   ) as BoardSnapshot;
   // The plans' heists' jobs, in the first repo, so "See it on BUILD" finds them.
   const repo = base.repos[0]?.name ?? 'demo-api';
@@ -349,6 +352,38 @@ function breakRoomVariant(snapshot: BoardSnapshot): BoardSnapshot {
         gif: ['oops', 'waiting'],
       },
     },
+  };
+}
+
+/** The crew rail of a busy install, like the owner's (2026-12-20): a crew
+ * of 24 (Perkins lenses streaming, minions idle), three repositories and
+ * the Break Room's daily card at the rail's foot. */
+function busyRailVariant(snapshot: BoardSnapshot): BoardSnapshot {
+  const withBreakRoom = breakRoomVariant(snapshot);
+  const counted = snapshot.agents.filter((agent) => agent.runtime === 'current').length;
+  const lenses = ['correctness', 'input', 'lead', 'security', 'edge', 'docs', 'tests', 'style'];
+  const extra = Array.from({ length: 24 - counted }, (_, index): BoardSnapshot['agents'][number] => {
+    const lens = index < lenses.length;
+    const at = new Date(Date.now() - (9 + index) * 1_000).toISOString();
+    return {
+      id: `mock-busy-${index + 1}`,
+      role: lens ? 'perkins' : 'minion',
+      label: lens ? lenses[index]! : `nefario pass ${index + 1}`,
+      state: lens ? 'streaming' : 'idle',
+      status: lens ? 'streaming' : 'idle',
+      runtime: 'current',
+      lastActivity: at,
+      createdAt: at,
+      sessionFile: null,
+      jobId: null,
+      roundId: lens ? 'demo-api-payment-fix-r2' : null,
+      supervision: null,
+    };
+  });
+  return {
+    ...withBreakRoom,
+    agents: [...snapshot.agents, ...extra],
+    repoOverview: { rows: (withBreakRoom.repoOverview?.rows ?? []).slice(0, 3) },
   };
 }
 

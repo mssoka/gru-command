@@ -8,7 +8,9 @@
 
 import type { TranscriptInfo, TranscriptPage, TranscriptSearchResult } from '../lib/board-protocol.js';
 import type { BoardClient } from '../lib/board-client.js';
+import { TRANSCRIPT_ROWS_FOLDED, countWindow } from '../lib/count-window.js';
 import { el, mustGet } from './dom.js';
+import { settleRail } from './rail-stick.js';
 
 const PAGE_SIZE = 50;
 
@@ -26,6 +28,9 @@ export class TranscriptView {
   /** Disposed sessions collapse behind a toggle (same convention as the
    * agent rail); the toggle state survives list refreshes. */
   private disposedExpanded = false;
+  /** The list shows its first rows by count; "Show all N" opens the rest
+   * (owner, 2026-12-20: no scroll window inside the rail). */
+  private allExpanded = false;
   private lastInfos: readonly TranscriptInfo[] = [];
   private lastDisposed: ReadonlySet<string> = new Set();
 
@@ -73,7 +78,32 @@ export class TranscriptView {
       info.agentId !== null && disposedAgentIds.has(info.agentId);
     const visible = infos.filter((info) => !isDisposed(info));
     const disposed = infos.filter(isDisposed);
-    for (const info of visible) this.listMount.append(this.transcriptRow(info));
+    const shown = countWindow(visible.length, TRANSCRIPT_ROWS_FOLDED, this.allExpanded);
+    for (const info of visible.slice(0, shown.shown)) this.listMount.append(this.transcriptRow(info));
+    if (shown.control !== 'none') {
+      const toggle = el('button', 'board-agent-toggle board-agents__all', shown.control === 'show-fewer' ? 'Show fewer' : `Show all ${visible.length}`);
+      toggle.type = 'button';
+      toggle.setAttribute('aria-expanded', String(shown.control === 'show-fewer'));
+      toggle.dataset.section = 'transcripts-all';
+      toggle.addEventListener('click', () => {
+        this.allExpanded = !this.allExpanded;
+        this.renderList(this.lastInfos, this.lastDisposed);
+        const next = this.listMount.querySelector<HTMLElement>('[data-section="transcripts-all"]');
+        if (next === null) {
+          // The list fits now: focus stays in the list, never on <body>.
+          this.listMount.tabIndex = -1;
+          this.listMount.focus({ preventScroll: true });
+          return;
+        }
+        next.focus({ preventScroll: true });
+        if (!this.allExpanded) {
+          settleRail(this.listMount);
+          next.scrollIntoView?.({ block: 'nearest' });
+        }
+      });
+      this.listMount.append(toggle);
+    }
+    // The disposed band follows behind its own toggle.
     if (disposed.length > 0) {
       const toggle = el(
         'button',
@@ -85,9 +115,9 @@ export class TranscriptView {
       toggle.addEventListener('click', () => {
         this.disposedExpanded = !this.disposedExpanded;
         this.renderList(this.lastInfos, this.lastDisposed);
-        // The list is max-height scrollable: reveal the disclosed row
-        // instead of leaving it clipped below the fold.
+        // Reveal the disclosed row instead of leaving it below the fold.
         if (this.disposedExpanded) {
+          settleRail(this.listMount);
           this.listMount.querySelector<HTMLElement>('.board-agent--disposed')?.scrollIntoView?.({ block: 'nearest' });
         }
       });

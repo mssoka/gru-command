@@ -23,7 +23,8 @@ import { clearBanner, showBanner } from './ui/banner.js';
 import { ChatView, renderConnectionDot } from './ui/chat.js';
 import { BoardView } from './ui/board.js';
 import { CommandBar, renderChatOnline } from './ui/command-bar.js';
-import { ConsoleShell, type ChatPaneHandle } from './ui/console.js';
+import { CONSOLE_QUERY, ConsoleShell, type ChatPaneHandle } from './ui/console.js';
+import { RailStick } from './ui/rail-stick.js';
 import { RailTabs } from './ui/rail-tabs.js';
 import { SplitterController } from './ui/splitters.js';
 import { ToastStack } from './ui/toast.js';
@@ -157,6 +158,22 @@ const splitterController = new SplitterController({
 // The agents rail's CREW / TRANSCRIPTS tabs (v6).
 new RailTabs(mustGet('agents-rail'));
 
+// The crew rail rides the page in the cockpit, no scroll window of its own:
+// held at its foot going down, at its top going up (owner, 2026-12-20).
+const appMain = mustGet('app-main');
+new RailStick({
+  rail: mustGet('agents-rail'),
+  area: mustGet('console'),
+  panes: [mustGet('board-view'), mustGet('chat-main-mount'), mustGet('chat-rail')],
+  view: window,
+  active: window.matchMedia(CONSOLE_QUERY),
+  // Where the sticky panes rest under the command bar (the stylesheet's
+  // calc(var(--chrome-h) + 12px)).
+  topGap: () => mustGet('command-bar').offsetHeight + 12,
+  // The page's own foot gap: the rail's foot rests where the page ends.
+  footGap: () => Number.parseFloat(getComputedStyle(appMain).paddingBottom),
+});
+
 /** Keep the splitter bounds and the sticky offsets in step with the
  * viewport (the shell's matchMedia owns the FAB contract). */
 function syncCockpit(): void {
@@ -187,7 +204,7 @@ const chatPaneHandle: ChatPaneHandle = {
 
 // The shell owns the FAB/rail/collapse gestures itself; main only
 // constructs it (the chat view is handed over through the handle above).
-new ConsoleShell({
+const consoleShell = new ConsoleShell({
   root: mustGet('console'),
   fab: mustGet<HTMLButtonElement>('gru-fab'),
   rail: mustGet<HTMLButtonElement>('chat-rail'),
@@ -339,6 +356,7 @@ function startBoard(token: string): void {
     },
     null, // the client is bound below — one source of truth, rebound per pair
     storage, // card disclosure persists per job (safeStorage-wrapped localStorage)
+    () => consoleShell.openChat(), // "Discuss with Gru"
   );
   boardClient?.stop();
   // The stop above reports `offline` while the old client is still current:
