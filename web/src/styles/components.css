@@ -504,6 +504,17 @@ body {
   }
 }
 
+/* From 1100px, on row 1 the two-line pill takes 2px of the bar's 8px
+   padding above and below rather than making BUILD's bar 4px taller than
+   its tabs: the bar is then the tabs' row, as PLAN's is (it has no pill),
+   so the panes under both bars start at one height (owner 2026-12-20, "1
+   cohesive app"). A pill on a row of its own keeps its room. */
+@media (min-width: 1100px) {
+  .command-bar[data-health-row='shared'][data-health-lines='2'] > .command-health {
+    margin-block: -2px;
+  }
+}
+
 /* One calm line (owner pick 2026-11-20): readings that need no look fold
    behind "details"; a reading that needs a look always shows. With nothing
    to show, the list gives up its reserved room too. */
@@ -1209,14 +1220,33 @@ body {
     align-self: stretch;
   }
 
+  /* No banner, no row: an empty stack still took a grid row, and the
+     page's 16px gap after it put the panes 16px under where they hold
+     (BUILD's chat started 32px under the bar, PLAN's Margo 16px). A
+     banner showing takes its row above the console as before and pushes
+     the panes down. */
+  .app-main > .banner-stack:not(:has(> *)) {
+    display: none;
+  }
+
+  /* While one shows, the chat pane is that much (and the gap after it)
+     shorter, so its composer stays above the window's foot at the top of
+     the page (--banners-h: chrome-height.ts). */
+  .app-main:has(> .banner-stack > *) .console__chat {
+    height: calc(100vh - var(--chrome-h, 100px) - 32px - var(--banners-h, 0px) - 16px);
+  }
+
   /* Chat pane: full height and pinned — the board scrolls, chat does not
      leave the corner of the eye. --chrome-h is the measured command bar
-     height (main.ts), 100px until measured. */
+     height (main.ts), 100px until measured. 16px under the bar and 16px
+     above the window's foot, the page's own padding, so it starts where it
+     holds and never moves: the same box as PLAN's Margo pane (owner
+     2026-12-20, "1 cohesive app"; plan-room.css). */
   .console__chat {
     min-width: 0;
     position: sticky;
-    top: calc(var(--chrome-h, 100px) + 12px);
-    height: calc(100vh - var(--chrome-h, 100px) - 24px);
+    top: calc(var(--chrome-h, 100px) + 16px);
+    height: calc(100vh - var(--chrome-h, 100px) - 32px);
   }
 
   .console--chat-collapsed .console__chat {
@@ -1225,7 +1255,7 @@ body {
 
   .console__rail {
     position: sticky;
-    top: calc(var(--chrome-h, 100px) + 12px);
+    top: calc(var(--chrome-h, 100px) + 16px);
   }
 
   .console--chat-collapsed .console__rail {
@@ -1249,7 +1279,7 @@ body {
      and the page must not scroll to follow it. */
   .console .agents-rail {
     position: sticky;
-    top: calc(var(--chrome-h, 100px) + 12px);
+    top: calc(var(--chrome-h, 100px) + 16px);
     grid-auto-rows: max-content;
     overflow-anchor: none;
   }

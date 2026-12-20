@@ -21,10 +21,10 @@ export function watchChromeHeight(bar: HTMLElement, root: HTMLElement): () => vo
 /**
  * The banners' height above the console (`#banners`: "Connecting to Gru…",
  * "Reconnecting…", "Connection lost…", "Board unavailable…"). They push the
- * console, and the sticky crew rail with it, down the page while it is at
- * its top, so the rail's window is that much shorter and its foot still
- * ends above the Gru button. `--banners-h` on the root carries it, 0px when
- * none shows; the stack's own size drives the re-measure, as a banner comes,
+ * console down the page while it is at its top, so the pinned chat pane is
+ * that much shorter and its composer stays above the window's foot
+ * (components.css). `--banners-h` on the root carries it, 0px when none
+ * shows; the stack's own size drives the re-measure, as a banner comes,
  * goes or wraps.
  */
 export function watchBannerHeight(stack: HTMLElement, root: HTMLElement): void {

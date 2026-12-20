@@ -139,7 +139,8 @@ test.describe('BUILD has one scrollbar', () => {
         // notches more: the CREW tabs are whole in view again while the page
         // is still far from its top.
         const bar = await boxIn(page, '#command-bar');
-        const overhang = Math.ceil(bar.bottom + 12 - railAtEnd.top);
+        // The rail's top rests 16px under the bar (components.css).
+        const overhang = Math.ceil(bar.bottom + 16 - railAtEnd.top);
         expect(overhang, `the rail is taller than the window (${theme})`).toBeGreaterThan(0);
         await page.mouse.move(Math.round(rail.left) - 200, Math.round(height / 2));
         for (let moved = 0; moved < overhang + 240; moved += 120) {

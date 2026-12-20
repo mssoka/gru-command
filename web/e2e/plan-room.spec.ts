@@ -441,6 +441,9 @@ test('a wide desktop window: the room takes the whole window, Margo\'s pane is B
   for (const [width, height, margo, rows] of [[2000, 1240, 588, 2], [2560, 1300, 640, 1]] as const) {
     await page.setViewportSize({ width, height });
     await page.locator('#plan-tab-idea').click();
+    // Margo's width follows the window from the boundary's resize handler,
+    // a moment after the resize.
+    await expect.poll(async () => (await room()).margo, `${width}px`).toBe(margo);
     const idea = await room();
     expect([idea.left, idea.right, idea.margo, idea.blueprintRight], `${width}px`).toEqual([20, 20, margo, 20]);
     expect(idea.blueprint, `${width}px`).toBe(width - 40 - margo - 4);

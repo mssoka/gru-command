@@ -168,8 +168,8 @@ new RailStick({
   view: window,
   active: window.matchMedia(CONSOLE_QUERY),
   // Where the sticky panes rest under the command bar (the stylesheet's
-  // calc(var(--chrome-h) + 12px)).
-  topGap: () => mustGet('command-bar').offsetHeight + 12,
+  // calc(var(--chrome-h) + 16px), the same gap as PLAN's Margo pane).
+  topGap: () => mustGet('command-bar').offsetHeight + 16,
   // The page's own foot gap: the rail's foot rests where the page ends.
   footGap: () => Number.parseFloat(getComputedStyle(appMain).paddingBottom),
 });
