@@ -604,9 +604,36 @@ describe('how a plan\'s build stands, from the records a heist leaves as it goes
       h.ledger.setJobStatus(job, 'merged');
     }
     const status = await h.read(planId);
-    expect(status.summary).toEqual({ total: 5, merged: 5, ready: 0, failed: 0, held: 0, started: true, unreadable: false, approvable: false });
+    // Dated by its last merge, the newest last change of the merged jobs
+    // (BUILD's bands read a merged job by the same time).
+    const lastMerge = ALL.map((key) => h.ledger.getJob(h.jobOf(key))!.updatedAt).sort().at(-1)!;
+    expect(status.summary).toEqual({ total: 5, merged: 5, ready: 0, failed: 0, held: 0, started: true, unreadable: false, approvable: false, doneAt: lastMerge });
     expect(status.lines).toEqual(['All 5 heists merged.']);
     expect(status.requirements.every((part) => part.state === 'merged')).toBe(true);
+  });
+
+  it('dates a build only once every heist of the newest version is merged, by its last merge, and never guesses a time it does not have', () => {
+    const raw = independentDocument() as { readonly flow?: { readonly steps?: readonly Record<string, unknown>[] } };
+    const document = {
+      ...raw,
+      flow: { ...raw.flow, steps: (raw.flow?.steps ?? []).map((step) => ({ ...step, requirements: Array.isArray(step['requirements']) ? step['requirements'] : [] })) },
+    } as unknown as BlueprintDocument;
+    const times = ['2026-12-18T09:00:00.000Z', '2026-12-19T16:30:00.000Z', '2026-12-17T08:00:00.000Z', '2026-12-19T11:00:00.000Z', '2026-12-18T20:00:00.000Z'];
+    const read = (jobOf: (key: string, index: number) => (Pick<JobSummary, 'id' | 'status' | 'prUrl'> & { readonly updatedAt?: string }) | null): BuildSummary => buildStatus({
+      revision: 1, document, identities: new Map(ALL.map((key) => [key, `${key}-identity`])),
+      handedOver: ALL.map((key) => ({ key, title: key, covers: [], entryId: key, revision: 1, approvalId: 'v1', identity: `${key}-identity`, unmanaged: null, unreadable: null })),
+      entries: new Map(ALL.map((key) => [key, { id: key, state: 'admitted', holdReason: null, failureReason: null, deferReason: null, prerequisites: [], jobId: key } satisfies PipelineEntryStatus])),
+      jobs: new Map(ALL.flatMap((key, index) => { const job = jobOf(key, index); return job === null ? [] : [[key, job] as const]; })),
+      holds: new Map(), review: new Map(),
+    })!.summary;
+    const merged = (key: string, index: number): Pick<JobSummary, 'id' | 'status' | 'prUrl'> & { readonly updatedAt?: string } => ({ id: key, status: 'merged', prUrl: `https://github.com/example/pantry/pull/${index}`, updatedAt: times[index]! });
+    expect(read(merged)).toMatchObject({ total: 5, merged: 5, doneAt: '2026-12-19T16:30:00.000Z' });
+    // One still with Perkins: not done, no time.
+    expect(read((key, index) => (index === 1 ? { ...merged(key, index), status: 'in-review' } : merged(key, index))).doneAt).toBeUndefined();
+    // A merged job whose time is not given, or not a time: none is made up.
+    expect(read((key, index) => (index === 3 ? { id: key, status: 'merged', prUrl: null } : merged(key, index))).doneAt).toBeUndefined();
+    expect(read((key, index) => (index === 3 ? { ...merged(key, index), updatedAt: 'soon' } : merged(key, index))).doneAt).toBeUndefined();
+    expect(Object.keys(read((key, index) => (index === 0 ? { ...merged(key, index), status: 'working' } : merged(key, index))))).not.toContain('doneAt');
   });
 });
 
