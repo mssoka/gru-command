@@ -75,7 +75,7 @@ test.describe('FOR YOU: Add context or ask', () => {
     await expect(bubble.locator('.about-chip')).toHaveText('🔔About: Merge the payment retry fix?');
     // Gru's turn starts as for a typed message.
     await expect(page.locator('#chat-log .msg--gru', { hasText: 'Is the retry path covered by tests?' })).toBeVisible();
-    // Asking is not answering: the options are live and the card says when.
+    // The question does not answer the card: the options are live and the card says when.
     await expect(page.locator(`${CARD} [data-action-id="notif:mock-n3:option:approve"]`)).toBeEnabled();
     await expect(page.locator(`${CARD} .board-ask__status`)).toHaveText(/^You asked Gru at \d{1,2}:\d{2}.*\. The answer is in the chat\.$/u);
     await expect(page.locator(`${CARD} .board-ask__toggle`)).toHaveText('💬 Add context or ask');

@@ -91,12 +91,23 @@ Gru's prompt leads with a service block — `[FOR YOU card the owner is
 asking about · service context — not typed by the owner]`, the card's id,
 title, question, context, recommendation, options (Gru's pick marked),
 the do-nothing line and whether it is answered (with its note) — closed by
-the rule that asking is not answering: record no option and carry nothing
-out because of this message. The owner's words follow under the usual
+`ABOUT_BLOCK_RULE`: the card stays open and this message does not answer
+it, so Gru records none of its options for the owner; otherwise the words
+are the owner's own, to answer or act on like any message, and when the
+owner wants something the options do not offer, Gru agrees it in chat and,
+where the card allows it, attaches the agreed options to the card. A
+message whose `about` would be refused is refused before anything starts
+(Gru's session is not spawned for it), and a row read that fails is
+`about_unreadable`, never a closed socket. The owner's words follow under the usual
 owner label (the mid-turn label while a turn is live). Card text is
 redacted and bounded like every row text that rides a turn. The logged
 frame keeps `about` with the resolved title, so a replay draws the chip; the
-facts themselves are never logged.
+facts themselves are never logged. The board gives an unconfirmed ask 20
+seconds, then says Gru has not confirmed it and keeps the words; the
+message stays in the outbox, and a late ack settles the card. An unacked
+ask still in the outbox when the page reloads is resent with the other
+queued messages, but the card no longer knows it asked: its box comes back
+empty and the answer is only in the chat.
 
 ## Attachments (SPEC ruling 19 — the ONE attach flow)
 

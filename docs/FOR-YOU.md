@@ -27,7 +27,9 @@ Save my choices (see LESSONS.md); its notice still has to read plainly.
 
 On BUILD every open card also carries the owner's own box (owner
 2026-12-20, BOARD.md "Add context or ask"): words that go with a question
-card's answer as its note, or a question for Gru about any card. That is
+card's answer as its note, or a question for Gru about any card. A card
+GC's own code carries out as pressed takes the question only (a note there
+would reach nobody). That is
 the owner writing, not the card: the standard here binds what producers
 write, never the owner's note.
 
