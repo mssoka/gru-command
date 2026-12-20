@@ -1,0 +1,82 @@
+/* Gru's "How it works" (web/src/ui/gru-flow.ts, gru-flow-card.ts): the card
+   in his chat, and what the large view adds to the Blueprint's diagram
+   (plan-flow.css). The card sits on Gru's side of the chat, as wide as the
+   column allows; its picture is the diagram's own, drawn small and still. */
+
+.gru-card {
+  align-self: flex-end;
+  box-sizing: border-box;
+  width: min(100%, 460px);
+  display: grid;
+  gap: 8px;
+  padding: 10px 12px 12px;
+  border: var(--outline-thin);
+  border-radius: var(--radius-md);
+  border-bottom-right-radius: 6px;
+  background: var(--card);
+  color: var(--ink);
+  animation: msg-in 0.22s var(--ease-pop);
+}
+.gru-card > * { min-width: 0; }
+
+.gru-card__head {
+  margin: 0;
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  column-gap: 6px;
+  font-size: 14px;
+  font-weight: 800;
+  line-height: 1.3;
+}
+.gru-card__icon { flex: none; }
+.gru-card__title { min-width: 0; overflow-wrap: anywhere; }
+.gru-card__count { flex: none; color: var(--muted); font-size: 12.5px; font-weight: 700; white-space: nowrap; }
+
+/* The picture: the diagram in its column place, its heading and Expand left
+   out (the card's head and Open say them). A tap on it opens the large view. */
+.gru-card__picture { min-height: 72px; display: grid; }
+.gru-card .plan-flow:not(.is-large) { margin: 0; padding: 0; border: 0; gap: 6px; }
+.gru-card .plan-flow:not(.is-large) > .plan-flow__head,
+.gru-card .plan-flow:not(.is-large) > .plan-flow__large { display: none; }
+.gru-card .plan-flow:not(.is-large) .plan-flow__view { background: var(--paper); }
+.gru-card .plan-flow__away { min-height: 72px; }
+
+/* Before the drawing comes, and when it cannot: words, never an empty box. */
+.gru-card__wait,
+.gru-card__failed {
+  margin: 0;
+  box-sizing: border-box;
+  min-height: 72px;
+  padding: 10px 12px;
+  border: 2.5px dashed var(--line);
+  border-radius: var(--radius-md);
+  background: var(--soft);
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--muted);
+}
+.gru-card__wait { display: grid; place-items: center; }
+.gru-card__failed { display: grid; gap: 8px; justify-items: start; align-content: center; color: var(--ink); }
+.gru-card__why { margin: 0; }
+
+.gru-card__acts { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; }
+.gru-card__glyph { display: inline-block; font-size: 11px; }
+
+/* ── The large view: what Gru's drawing adds ── */
+
+/* What Gru read to draw it, and when: quiet, at the foot. */
+.gru-flow__from {
+  flex: 1 1 100%;
+  margin: 0;
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.gru-flow__facts { margin: 0; display: grid; gap: 4px; }
+.gru-flow__facts dt { margin-top: 4px; }
+.gru-flow__facts dd { margin: 0; font-size: 14px; font-weight: 600; overflow-wrap: anywhere; }
+.gru-flow__ways { margin: 4px 0 0; padding-left: 18px; display: grid; gap: 2px; }
+.gru-flow__to-chat[hidden] { display: none; }
