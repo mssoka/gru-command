@@ -1,6 +1,8 @@
 /**
  * Crew-rail Break Room: today's Book of Lessons entry plus one daily
- * minion GIF from GIPHY. The card lives below Managed repositories, hides
+ * minion GIF from GIPHY. The card lives right under the crew list, above
+ * Managed repositories (owner, 2026-12-20: below a long repository list it
+ * was out of sight until the page was scrolled), hides
  * when the snapshot carries no breakRoom block (older servers / lessons
  * off), and fallback to the lesson alone when no key is configured or
  * GIPHY cannot answer.

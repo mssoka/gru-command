@@ -420,7 +420,7 @@ test('the overview follows the CREW tab and never leaks into TRANSCRIPTS', async
   await expect(repos).toBeVisible();
   // The module is part of the CREW tab's accessibility contract, exactly
   // like the crew panel it sits under.
-  await expect(page.locator('#rail-tab-agents')).toHaveAttribute('aria-controls', 'board-agents board-repos board-break-room');
+  await expect(page.locator('#rail-tab-agents')).toHaveAttribute('aria-controls', 'board-agents board-break-room board-repos');
   await expect(repos).toHaveAttribute('role', 'tabpanel');
   await expect(repos).toHaveAttribute('aria-labelledby', 'rail-tab-agents');
   await page.locator('#rail-tab-transcripts').click();

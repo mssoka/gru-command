@@ -8,9 +8,12 @@
  * show a control as tall as the row saves nothing.
  */
 
-/** Crew rows shown before "Show all": about the height the list had as a
- * 420px scroll window (rows are 48–64px with their gaps). */
-export const CREW_ROWS_FOLDED = 7;
+/** Crew rows shown before "Show all" (rows are 48–64px with their gaps).
+ * Four (owner, 2026-12-20: "we don't need to display that many. maybe 4 or
+ * 5"): with the Break Room right under the crew, four rows leave the day's
+ * lesson and its GIF whole on a laptop window without a scroll; five cut
+ * the GIF's foot there. */
+export const CREW_ROWS_FOLDED = 4;
 /** Managed repository rows shown before "Show all": about the 460px the
  * list had as a scroll window (rows are 130–180px). */
 export const REPO_ROWS_FOLDED = 3;

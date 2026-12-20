@@ -80,8 +80,8 @@ test.describe('BUILD has one scrollbar', () => {
       await page.setViewportSize({ width, height });
       await expect(page.locator('#rail-tab-agents')).toHaveAttribute('aria-selected', 'true');
       expect(await innerScrollers(page), `inner scrollbars at ${width}x${height}`).toEqual([]);
-      // The crew shows its first seven rows and "Show all 24".
-      await expect(page.locator('#board-agents .board-agent')).toHaveCount(7);
+      // The crew shows its first four rows and "Show all 24".
+      await expect(page.locator('#board-agents .board-agent')).toHaveCount(4);
       await expect(crewAll).toHaveText('Show all 24');
       expect(await page.evaluate(() => document.documentElement.scrollHeight > document.documentElement.clientHeight), 'the page scrolls').toBe(true);
       await crewAll.click();
@@ -96,7 +96,10 @@ test.describe('BUILD has one scrollbar', () => {
     }
   });
 
-  for (const [width, height] of [[1440, 900], [2000, 1243]] as const) {
+  // The wide case is 1000px tall: with the crew folded to four rows the rail
+  // fits a 1243px window at 2000 wide, where it stays pinned under the bar
+  // and has nothing to ride.
+  for (const [width, height] of [[1440, 900], [2000, 1000]] as const) {
     test(`at ${width}x${height} the page's own scroll brings the Break Room's GIF and credit whole into view, and back up the CREW tabs, light and dark`, async ({ page }, testInfo) => {
       await fakeGiphy(page);
       await page.setViewportSize({ width, height });
@@ -105,10 +108,10 @@ test.describe('BUILD has one scrollbar', () => {
       await expect(card.locator('.break-room__credit')).toHaveText('Waiting Minions GIF · Fake Studio');
       // A long board, so the rail rides a page much taller than itself.
       await page.locator('.board-band--settled .board-band__more').click();
-      // At 2000x1243 the folded rail is only a few dozen pixels taller than
-      // the window (a font away from fitting): open the history and disposed
-      // bands, so it is well taller there too.
-      if (height > 1000) {
+      // At 2000 wide the folded rail is the shortest (its rows wrap least):
+      // open the history and disposed bands, so it is well taller than the
+      // window whatever the font (about 220px with CI's, 340px here).
+      if (width >= 2000) {
         for (const band of ['history', 'disposed']) {
           const toggle = page.locator(`#board-agents [data-section="${band}"]`);
           await toggle.click();

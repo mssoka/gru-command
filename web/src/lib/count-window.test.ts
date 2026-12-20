@@ -24,9 +24,9 @@ describe('countWindow: the rows a rail list shows before "Show all"', () => {
     expect(countWindow(24, 7, true)).toEqual({ shown: 24, control: 'show-fewer' });
   });
 
-  it('the rail\'s lists fold at about the height their scroll windows had', () => {
-    // Crew rows are 48–64px: seven are about the old 420px window.
-    expect(CREW_ROWS_FOLDED).toBe(7);
+  it('the rail\'s lists fold short: four crew rows, so the Break Room under them needs no scroll', () => {
+    // Crew rows are 48–64px: four leave the day's lesson and GIF on screen.
+    expect(CREW_ROWS_FOLDED).toBe(4);
     // Repository rows are 130–180px: three are about the old 460px window.
     expect(REPO_ROWS_FOLDED).toBe(3);
     expect(TRANSCRIPT_ROWS_FOLDED).toBe(10);

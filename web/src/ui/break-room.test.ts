@@ -483,3 +483,14 @@ describe('Break Room panel', () => {
     expect(rule).not.toContain('cover');
   });
 });
+
+describe('where the Break Room sits in the crew rail', () => {
+  it('index.html: right under the crew list and above Managed repositories, so a long repository list never hides it', () => {
+    const doc = new DOMParser().parseFromString(readFileSync('index.html', 'utf8'), 'text/html');
+    const rail = doc.getElementById('agents-rail');
+    if (rail === null) throw new Error('index.html: no #agents-rail');
+    const panels = [...rail.children].map((child) => child.id).filter((id) => id !== '');
+    expect(panels).toEqual(['board-agents', 'board-break-room', 'board-repos', 'board-transcripts']);
+    expect(doc.getElementById('rail-tab-agents')?.getAttribute('aria-controls')).toBe('board-agents board-break-room board-repos');
+  });
+});

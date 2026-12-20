@@ -538,8 +538,9 @@ pass):
 - **Crew rail.** The line under a name is ordinary case at 11px and wraps
   rather than cutting the role, and no chip on it is wider than the rail;
   the name gets the room before the ID code, which keeps four characters;
-  a crew longer than seven live rows shows its first seven and a
-  `Show all N` control under them (2026-12-20: no scrollbar of its own).
+  a crew longer than five live rows shows its first four and a
+  `Show all N` control under them (2026-12-20: no scrollbar of its own;
+  four, so the Break Room under the crew needs no scroll).
 - **FOR GRU.** Its counts use real singular and plural forms.
 - **Chat replies.** The parts of a reply used to run together across tool
   calls. Text that resumes after tool work is now joined by a rule
@@ -644,8 +645,9 @@ Two section-truth rules keep the bands honest (2026-09-29):
   speaker enables/mutes the `needs-owner` owner chime (see
   [BOARD.md](./BOARD.md)). **Phone:** board-first (SPEC ruling 11) — the
   landing view, with chat one FAB tap away.
-- **Break Room (crew rail)** — below Managed repositories in the CREW
-  tab: a collapsible card with today's deterministic Book of Lessons
+- **Break Room (crew rail)** — right under the crew list in the CREW
+  tab, above Managed repositories (so a long repository list never pushes
+  it out of sight): a collapsible card with today's deterministic Book of Lessons
   entry (picked per UTC day; the Book is read again when a chapter is
   written, and the day's lesson stays, with its current text, while it is
   in the Book; a Book that cannot be read is read again at most once a
