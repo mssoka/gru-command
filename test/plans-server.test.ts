@@ -9,10 +9,11 @@ import { EventBus } from '../src/events/bus.js';
 import { createJobTokenAuthority, jobTokenRouteGate } from '../src/job-token.js';
 import { LedgerApi } from '../src/ledger/api.js';
 import { LedgerDb } from '../src/ledger/db.js';
+import { IntakeError } from '../src/intake/types.js';
 import { PLAN_BLUEPRINT_MAX_CHARS, PlanError } from '../src/ledger/plans.js';
 import { BLUEPRINT_SECTION_MAX_CHARS } from '../src/plans/blueprint-doc.js';
 import { createPlanner } from '../src/plans/planner.js';
-import { createPlanServer, PLAN_MAX_BODY_BYTES, PLAN_MESSAGE_BODY_MAX_BYTES, PLAN_STREAM_PING_MS, type PlanServerLedger } from '../src/plans/server.js';
+import { createPlanServer, PLAN_MAX_BODY_BYTES, PLAN_MESSAGE_BODY_MAX_BYTES, PLAN_STREAM_PING_MS, type PlanServerLedger, type PlanServerOptions } from '../src/plans/server.js';
 import { planKey, planOwnerMediaDir } from '../src/plans/picture-store.js';
 import { minimalPng, minimalWebm } from './helpers/images.js';
 import type { AgentHandle, PromptTurnVerdict, RuntimeEventListener } from '../src/runtime/types.js';
@@ -115,7 +116,7 @@ function withoutComments(source: string): string {
   return kept + source.slice(at);
 }
 
-async function fixture(options: { token?: string; ledger?: (real: LedgerApi) => PlanServerLedger; gate?: boolean; fenced?: boolean } = {}) {
+async function fixture(options: { token?: string; ledger?: (real: LedgerApi) => PlanServerLedger; gate?: boolean; fenced?: boolean; build?: PlanServerOptions['build'] } = {}) {
   const token = options.token ?? TOKEN;
   /** Every content type this fixture's replies carried. */
   const contentTypes = new Set<string | null>();
@@ -186,6 +187,7 @@ async function fixture(options: { token?: string; ledger?: (real: LedgerApi) => 
       archived: () => {},
     },
     streamPingMs: 20,
+    ...(options.build === undefined ? {} : { build: options.build }),
     log: (level, msg, fields) => { logs.push({ level, msg, fields: fields ?? {} }); },
   });
   const gate = jobTokenRouteGate({ instanceToken: token, log: () => {} });
@@ -646,6 +648,45 @@ describe('plan routes', () => {
       level: 'error', msg: 'plan api request failed',
       fields: { method: 'GET', path: '/api/plans', status: 500, error: 'SQLITE_CONSTRAINT: plans.secret_column' },
     }]);
+  });
+
+  /** A hand-off whose limits fail as GC's own fault until told not to,
+   * whose build view meets intake's refusal of a dashed step, and whose
+   * approval meets one of intake's own failures (#787). */
+  const DASHED = 'the step "Their phone keeps the tick" still waits on the owner\'s answer, so no heist that builds it can be handed over';
+  const failingBuild = (limits: { fail: boolean }): PlanServerOptions['build'] => ({
+    view: () => { throw new IntakeError('intake_invalid_plan', DASHED, 409); },
+    approve: () => { throw new IntakeError('intake_storage_error', 'the plan\'s capture has no part step-hold', 500); },
+    limits: () => { if (limits.fail) throw new Error('the limits could not be measured'); return []; },
+    repository: () => { throw new Error('no repository in this test'); },
+  });
+
+  it('answers a recorded Blueprint with 200 when its build limits fail, leaving them out and logging it once (#787)', async () => {
+    const limits = { fail: true };
+    const { call, newPlan, logs, ledger } = await fixture({ build: failingBuild(limits) });
+    const id = await newPlan();
+    logs.splice(0);
+    const saved = await call('POST', `/api/plans/${id}/blueprint`, { document: doc('one') });
+    // The version is recorded, so the reply says so: no buildLimits, one line in the log.
+    expect(saved.status, JSON.stringify(saved.body)).toBe(200);
+    expect([(saved.body['blueprint'] as { revision: number }).revision, Object.hasOwn(saved.body, 'buildLimits')]).toEqual([1, false]);
+    expect(ledger.getPlanView(id).blueprint?.revision).toBe(1);
+    expect(logs).toEqual([{ level: 'error', msg: 'plan build limits could not be worked out', fields: { plan_id: id, error: 'Error: the limits could not be measured' } }]);
+    limits.fail = false;
+    expect(await call('POST', `/api/plans/${id}/blueprint`, { document: doc('two') })).toMatchObject({ status: 200, body: { blueprint: { revision: 2 }, buildLimits: [] } });
+  });
+
+  it('answers intake\'s refusal on a plan route with its own status and code, its words to the caller only; intake\'s own failure stays plan_failed (#787)', async () => {
+    const { call, newPlan, logs } = await fixture({ build: failingBuild({ fail: false }) });
+    const id = await newPlan();
+    logs.splice(0);
+    expect(await call('GET', `/api/plans/${id}/build`)).toEqual({ status: 409, body: { error: 'intake_invalid_plan', detail: DASHED } });
+    expect(logs).toEqual([{ level: 'info', msg: 'plan api request refused', fields: { method: 'GET', path: `/api/plans/${id}/build`, status: 409, error: 'intake_invalid_plan' } }]);
+    logs.splice(0);
+    expect(await call('POST', `/api/plans/${id}/build/approve`, {})).toEqual({
+      status: 500, body: { error: 'plan_failed', detail: 'the plan request failed inside GC; the service log has the cause' },
+    });
+    expect(logs).toEqual([{ level: 'error', msg: 'plan api request failed', fields: { method: 'POST', path: `/api/plans/${id}/build/approve`, status: 500, error: 'the plan\'s capture has no part step-hold' } }]);
   });
 
   it('carries the conversation: the owner says something, the planner replies, and a failed turn can be retried', async () => {

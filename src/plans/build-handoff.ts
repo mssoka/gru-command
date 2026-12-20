@@ -16,7 +16,7 @@ import { takeOutHeistId, takenOutKey, type BuildApproved, type BuildDropped, typ
 import { NewRepoError, suggestRepoName, type NewRepoCheck, type NewRepoService, type NewRepoStep } from './new-repo.js';
 
 import { noteOnName, type PlanNote } from './notes.js';
-import { buildHolds, joinNames, type BuildHold } from './build-plan.js';
+import { buildHolds, dashedHeistSteps, joinNames, type BuildHold } from './build-plan.js';
 import {
   alreadyWords,
   approvalEffect,
@@ -364,6 +364,17 @@ function refuseHeld(doc: BlueprintDocument, questions: readonly PlanViewQuestion
   }
 }
 
+/** Refuses by name a heist going that a dashed step holds, should no
+ * card's hold have named it (`buildHolds` holds every one): it has no
+ * identity and no slice, and intake would refuse its briefing anyway
+ * (#787). Before intake reads anything. */
+function refuseDashed(doc: BlueprintDocument, going: ReadonlySet<string>, titles: ReadonlyMap<string, string>): void {
+  const dashed = dashedHeistSteps(doc);
+  const held = [...titles.keys()].filter((key) => going.has(key) && dashed.has(key));
+  if (held.length === 0) return;
+  throw new BuildHandoffError('build_held', BUILD_REFUSAL_WORDS.dashed(held.map((key) => ({ title: titles.get(key) ?? key, steps: dashed.get(key)!.map((step) => step.title) }))), { heists: held });
+}
+
 /** Together, more than intake takes in one approval. */
 const APPROVAL_TOO_LARGE = BUILD_REFUSAL_WORDS.approvalTooLarge();
 
@@ -418,9 +429,13 @@ export function approvalLimits(source: PlanBuildSource, measure: Measure, contex
   return setUp === null ? size : [setUp, ...size];
 }
 
-/** What is too large to hand over in a version, the answers counted. */
+/** What is too large to hand over in a version, the answers counted. A
+ * heist a dashed step holds (a draft's, while its card waits) is not
+ * measured: no slice is made for it, the card that holds it says why
+ * (`buildHolds`), and it is measured once its step is drawn. */
 function sizeLimitsOf(source: PlanBuildSource, measure: Measure, context: LimitContext = {}): readonly BuildLimit[] {
   const capture = planBuildCapture(source);
+  const dashed = dashedHeistSteps(source.document);
   const keys = (source.document.build?.heists ?? []).map((heist) => heist.key);
   const answers = 'The answers are too long for a minion to read whole: fold them into the Blueprint.';
   const plain = capture.snapshots.filter((snapshot) => !snapshot.id.startsWith('decision-'));
@@ -447,6 +462,7 @@ function sizeLimitsOf(source: PlanBuildSource, measure: Measure, context: LimitC
   const byAnswers: string[] = [];
   const fit: string[] = [];
   for (const heist of plan.heists) {
+    if (dashed.has(heist.id)) continue;
     const size = bytes(capture.snapshots, heist);
     if (size <= PLAN_BRIEFING_MAX_BYTES) {
       fit.push(heist.id);
@@ -698,10 +714,13 @@ export function createBuildHandoff(options: BuildHandoffOptions): BuildHandoff {
     const capture = planBuildCapture(source);
     const plan = planBuildIntakePlan(source, capture);
     const workflow = options.intake.workflow();
+    const dashed = dashedHeistSteps(source.document);
     const out = new Map<string, readonly BuildHeistChange[]>();
     for (const heist of build.heists) {
       const current = state.current.get(heist.key);
-      if (current === undefined || sameHeistIdentity(identities, heist.key, current.identity)) {
+      // A heist a dashed step holds has no slice to compare yet: the card
+      // that holds it says why, and its change is listed once it is drawn.
+      if (current === undefined || dashed.has(heist.key) || sameHeistIdentity(identities, heist.key, current.identity)) {
         out.set(heist.key, []);
         continue;
       }
@@ -1155,6 +1174,7 @@ export function createBuildHandoff(options: BuildHandoffOptions): BuildHandoff {
     if (boardDecisionInput !== undefined) requireReleasedTicks(boardDecisionInput, previewQuestions, build, plannedFacts, ticked, refuseTitles);
     const going = new Set([...planned.ticked, ...planned.moved, ...planned.takeOuts.map(takeOutHeistId)]);
     refuseHeld(doc, previewQuestions, limits, going, refuseTitles, planned.copy);
+    refuseDashed(doc, going, refuseTitles);
     // In a repository GC creates, the copy of the Blueprint waits on the set-up too.
     const setUp = setUpHeistKey(source);
     if (planned.copy && setUp !== null && !going.has(setUp) && handover(setUp) !== 'handed-over') {

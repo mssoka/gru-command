@@ -1227,7 +1227,28 @@ server share.
   it, or one that does names no requirement, nothing says what it decides,
   so it holds every heist. Since an `agreed` Blueprint has no waiting card
   and no dashed step, a step Margo is unsure of never reaches a minion as if
-  it were settled.
+  it were settled. A draft has them while cards wait (#787): a heist whose
+  slice would hold a dashed step (`dashedHeistSteps`, the slice's own rule:
+  a step that names a requirement it covers) gets no slice and no identity,
+  so the build view, its limits, Margo's `buildLimits` and the status read
+  it as held by the card, never fail. Every other heist's identity is the
+  one its hand-over records, byte for byte. A heist handed over before
+  reads `changed`, never as handed over as it is, and its status says
+  "version 3 changes it: “Their phone keeps the tick” waits on your
+  answer" beside its state; FOR YOU names no conflict change of it until
+  the step is drawn. An agreed version can dash a step too, on a decision
+  board or a heist's conflict card (neither keeps a Blueprint from being
+  agreed). Whatever the card and however it stands, a step dashed on it
+  holds the heists that build it: an open board holds them beside the
+  heists it releases, a conflict card beside those of its part (its
+  `wholePlan` still says only whether that part is the whole plan's), and
+  the hold names the step ("Margo isn't sure yet how “It goes on the
+  shared list” works, so she draws it again once you do."). An answered
+  board, a withdrawn card and an answer the version was drawn from hold
+  them as a newer answer does, until Margo draws the step. The approval
+  refuses such a heist by name (`build_held`) before intake reads
+  anything, even one no card's hold named; only the hand-over itself
+  would otherwise meet a dashed step, and it refuses one.
 - **On the page** the build plan is the last block, "Build plan": "A
   draft: Margo can still change it until you agree the Blueprint." while
   the Blueprint is drafting, then the order, the sentence under it, and each
@@ -3528,7 +3549,7 @@ but for a picture's or a message with an owner attachment (14 MiB).
 | `POST /api/plans` | page | `{name, repo?, game?}` | `201 {plan}`; a name is one line of at most 80 characters with a visible character (a name of only zero-width, format or combining characters is `400 plan_invalid`, as a heist's display name is); `game: true` is the owner's "This is a game" switch, only without `repo` (with one it is `400 plan_invalid`: a repository's mode is `[game_dev] repos`), and the plan comes back with `game` and `gameDev` (docs/GAME-DEV.md) |
 | `GET /api/plans/:id` | both | | `{plan, blueprint, questions, waitingConflicts?, marks, notes, unreadableNotes, helpers, unreadableHelpers, research, unreadableResearch, researchSearch, films?, unreadableFilms?, pictures}`; `pictures` is every version, oldest first; `films` lists GC's camera runs for Research when there are any; `blueprint` is null until one is written; `questions` in asking order, each with `changedSinceBlueprint`; `waitingConflicts` names conflict reports waiting for a deck place when there are any; `notes` oldest first; `researchSearch` says whether this GC can search the web for Research (Claude Code) or only read pages the owner or it can name (Pi). The planner adds `?for=planner`: during her turn, what it shows becomes her turn's read, and it leaves out the notes in the tray, the Challenge runs (`helpers`), the Research runs (`research`) and films (`films`); any other `for` is `400 plan_invalid` |
 | `POST /api/plans/:id/archive` | page | | `{plan}` |
-| `POST /api/plans/:id/blueprint` | planner | `{document}` | `{blueprint, buildLimits}`; `buildLimits` is what GC can't hand to the minions as written ("Limits"); a refused document answers `plan_invalid` with `problems` |
+| `POST /api/plans/:id/blueprint` | planner | `{document}` | `{blueprint, buildLimits}`; `buildLimits` is what GC can't hand to the minions as written ("Limits"); the version is recorded before they are worked out, so a failure to work them out is logged and leaves `buildLimits` out of a 200, never fails the write; a refused document answers `plan_invalid` with `problems` |
 | `GET /api/plans/:id/blueprint/revisions` | page | | `{revisions: [{revision, createdAt, format}]}`, oldest first |
 | `GET /api/plans/:id/blueprint/:n` | page | | `{blueprint}`, revision `n` as it was written |
 | `POST /api/plans/:id/assumptions/:key/keep` | page | `{revision}` | `{mark}`; no turn; `blueprint_changed` when the assumption was reworded or taken back after `revision` |
@@ -3667,7 +3688,9 @@ for notes, Challenge and Research, `note_not_found`, `helper_not_found`,
 those: `unauthorized` (401) and `not_configured` (503, no token set) before
 anything is read, `method_not_allowed` (405), `not_found` (404) for a path
 that is not a route, and `plan_failed` (500) for a fault inside GC, whose
-cause is in the service log.
+cause is in the service log. Intake's own refusal, met on a build route,
+keeps its code and status (`intake_invalid_plan`, 409, for one); its words
+go to the caller only, as every refusal's do.
 
 ## Storage
 

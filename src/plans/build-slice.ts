@@ -7,6 +7,7 @@ import { BLUEPRINT_FILE_HEIST, BLUEPRINT_FILE_TITLE, HeistIdentities, takeOutHei
 export { BLUEPRINT_FILE_HEIST, BLUEPRINT_FILE_TITLE, HeistIdentities, sameHeistIdentity, TAKE_OUT_HEIST_PREFIX, takenOutKey, takeOutHeistId } from './build-status-types.js';
 import { findPicture, pictureWords, type PlanPictureWords } from './pictures.js';
 import { boardReleasesOf, isBoardCard } from './board.js';
+import { dashedHeistSteps } from './build-plan.js';
 
 /**
  * A plan's build handed to intake (#693 phase 3, docs/PLAN-ROOM.md, "From
@@ -437,8 +438,10 @@ function sliceOf(proposal: Pick<Proposal, 'snapshots'>, heistId: string): { read
   const allSteps = proposal.snapshots.filter((snapshot) => snapshot.id.startsWith('step-')).map((snapshot) => ({ snapshot, step: parsed<StepPart>(snapshot) }));
   const steps = allSteps.filter(({ step }) => step.requirements.some((id) => covers.has(id)));
   for (const { snapshot, step } of steps) {
-    // A dashed step is never handed over as if it were settled; an agreed
-    // version has none, so this is a broken capture.
+    // A dashed step is never handed over as if it were settled. An agreed
+    // version has none; a draft's holds its heist, and the readers of a
+    // draft make no slice for that heist (`dashedHeistSteps`), so only a
+    // hand-over or its briefing gets here with one, and is refused.
     if (step.unsure !== null) throw new IntakeError('intake_invalid_plan', `the step "${step.title}" still waits on the owner's answer, so no heist that builds it can be handed over`, 409);
     used.add(snapshot);
   }
@@ -710,12 +713,18 @@ export function planEntryIdentity(briefing: string): string {
 
 /** Every heist's identity in a version (GC's Blueprint heist too, under
  * BLUEPRINT_FILE_HEIST), from the version alone: no ledger, no repository.
- * "Already handed over" means the same identity. */
+ * "Already handed over" means the same identity. A heist a dashed step
+ * holds (`dashedHeistSteps`: a draft's, while its card waits) has none: no
+ * slice is made for it, so it never reads as handed over as it is, and the
+ * card that holds it says why (`buildHolds`). Every other heist's identity
+ * is the one its hand-over records. */
 export function planVersionIdentities(source: PlanBuildSource): HeistIdentities {
   const capture = planBuildCapture(source);
   const plan = planBuildIntakePlan(source, capture);
+  const dashed = dashedHeistSteps(source.document);
   const identities = new HeistIdentities();
   for (const heist of plan.heists) {
+    if (dashed.has(heist.id)) continue;
     const slice = sliceOf(capture, heist.id).slice;
     identities.set(heist.id, identityOf(heist, slice));
     const before = identityWithProfileOf(heist, slice);

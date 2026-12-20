@@ -608,6 +608,14 @@ export const BUILD_REFUSAL_WORDS = {
   alreadyTakingOut: (titles: readonly string[]): string => `${joinNames(titles)} ${titles.length === 1 ? 'is' : 'are'} already being taken out: read the plan again, then approve what is left.`,
   /** The copy of the Blueprint is too long, after what else holds the approval. */
   copyHeld: (words: string): string => `${words} Untick the copy to approve without it.`,
+  /** Heists a dashed step holds that no card's hold named (#787): what
+   * each builds that waits on an answer. Never handed over as settled. */
+  dashed: (heists: readonly { readonly title: string; readonly steps: readonly string[] }[]): string => {
+    const one = heists.length === 1;
+    const said = heists.map((heist) => `${heist.title} builds ${joinNames(heist.steps.map((step) => `“${step}”`))}, which Margo isn't sure of yet.`).join(' ');
+    const steps = heists.reduce((count, heist) => count + heist.steps.length, 0);
+    return `${said} Untick ${one ? 'it' : 'them'}, or ask Margo to draw ${steps === 1 ? 'that step' : 'those steps'} first.`;
+  },
   overtaken: (planName: string): string => `Another approval of ${planName} went through a moment ago: read the plan again, then approve what is left.`,
   interrupted: (): string => 'GC was interrupted while handing the heists over, and nothing changed: approve again.',
   starting: (titles: readonly string[]): string => `GC is starting ${joinNames(titles)} right now: look again in a moment.`,
