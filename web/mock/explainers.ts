@@ -37,7 +37,7 @@ const HEIST_ROAD: ExplainerDocument = {
         { id: 'review', lane: 'perkins', kind: 'decision', icon: 'eye', title: 'Does Perkins pass it?', what: 'Perkins reviews the change against the heist and the review policy.', branches: [{ label: 'Passes', to: 'pr' }, { label: 'Needs work', to: 'build', side: true }] },
         { id: 'pr', lane: 'github', kind: 'step', icon: 'message', title: 'A pull request opens', sub: 'with what changed', what: 'GC opens a pull request with the change, Perkins\'s review and the pictures.', next: 'ci' },
         { id: 'ci', behind: true, kind: 'step', icon: 'sync', title: 'CI checks it', sub: 'on GitHub', next: 'merge' },
-        { id: 'merge', lane: 'you', kind: 'step', icon: 'check', title: 'You merge it', sub: 'one press on FOR YOU', what: 'The pull request waits on FOR YOU until you merge it.', next: 'done' },
+        { id: 'merge', lane: 'you', kind: 'step', icon: 'check', title: 'You merge it', sub: 'on FOR YOU', what: 'The pull request waits on FOR YOU until you merge it.', next: 'done' },
         { id: 'done', lane: 'github', kind: 'end', icon: 'done', title: 'In main', what: 'The change is in your main branch.' },
       ],
     },

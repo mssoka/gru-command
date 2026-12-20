@@ -14,6 +14,7 @@ web/test-results/
 web/test-results-crew/
 web/e2e-artifacts/
 web/test-results-repo-overview/
+web/test-results-gru-flow/
 # Logs
 *.log
 # Local env — never commit secrets
