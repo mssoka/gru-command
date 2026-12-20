@@ -650,19 +650,20 @@ describe('plan routes', () => {
     }]);
   });
 
-  it('answers a recorded Blueprint with 200 when its build limits fail, and an intake refusal with its own status and code (#787)', async () => {
-    // A hand-off whose limits fail as GC's own fault, and whose build view
-    // meets intake's refusal of a dashed step.
-    const dashed = 'the step "Their phone keeps the tick" still waits on the owner\'s answer, so no heist that builds it can be handed over';
+  /** A hand-off whose limits fail as GC's own fault until told not to,
+   * whose build view meets intake's refusal of a dashed step, and whose
+   * approval meets one of intake's own failures (#787). */
+  const DASHED = 'the step "Their phone keeps the tick" still waits on the owner\'s answer, so no heist that builds it can be handed over';
+  const failingBuild = (limits: { fail: boolean }): PlanServerOptions['build'] => ({
+    view: () => { throw new IntakeError('intake_invalid_plan', DASHED, 409); },
+    approve: () => { throw new IntakeError('intake_storage_error', 'the plan\'s capture has no part step-hold', 500); },
+    limits: () => { if (limits.fail) throw new Error('the limits could not be measured'); return []; },
+    repository: () => { throw new Error('no repository in this test'); },
+  });
+
+  it('answers a recorded Blueprint with 200 when its build limits fail, leaving them out and logging it once (#787)', async () => {
     const limits = { fail: true };
-    const { call, newPlan, logs, ledger } = await fixture({
-      build: {
-        view: () => { throw new IntakeError('intake_invalid_plan', dashed, 409); },
-        approve: () => { throw new IntakeError('intake_storage_error', 'the plan\'s capture has no part step-hold', 500); },
-        limits: () => { if (limits.fail) throw new Error('the limits could not be measured'); return []; },
-        repository: () => { throw new Error('no repository in this test'); },
-      },
-    });
+    const { call, newPlan, logs, ledger } = await fixture({ build: failingBuild(limits) });
     const id = await newPlan();
     logs.splice(0);
     const saved = await call('POST', `/api/plans/${id}/blueprint`, { document: doc('one') });
@@ -673,13 +674,14 @@ describe('plan routes', () => {
     expect(logs).toEqual([{ level: 'error', msg: 'plan build limits could not be worked out', fields: { plan_id: id, error: 'Error: the limits could not be measured' } }]);
     limits.fail = false;
     expect(await call('POST', `/api/plans/${id}/blueprint`, { document: doc('two') })).toMatchObject({ status: 200, body: { blueprint: { revision: 2 }, buildLimits: [] } });
+  });
 
-    // Intake's refusal keeps its status and code; its words, which name the
-    // plan's text, go to the caller only.
+  it('answers intake\'s refusal on a plan route with its own status and code, its words to the caller only; intake\'s own failure stays plan_failed (#787)', async () => {
+    const { call, newPlan, logs } = await fixture({ build: failingBuild({ fail: false }) });
+    const id = await newPlan();
     logs.splice(0);
-    expect(await call('GET', `/api/plans/${id}/build`)).toEqual({ status: 409, body: { error: 'intake_invalid_plan', detail: dashed } });
+    expect(await call('GET', `/api/plans/${id}/build`)).toEqual({ status: 409, body: { error: 'intake_invalid_plan', detail: DASHED } });
     expect(logs).toEqual([{ level: 'info', msg: 'plan api request refused', fields: { method: 'GET', path: `/api/plans/${id}/build`, status: 409, error: 'intake_invalid_plan' } }]);
-    // One of intake's own failures is GC's: a 500 that names no cause.
     logs.splice(0);
     expect(await call('POST', `/api/plans/${id}/build/approve`, {})).toEqual({
       status: 500, body: { error: 'plan_failed', detail: 'the plan request failed inside GC; the service log has the cause' },
