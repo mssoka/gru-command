@@ -552,7 +552,25 @@ open, and to change a step.
   page behind inert, the focus held inside, and Escape or **✕ Close** puts
   it back, with the focus on whatever opened it. Play, the switch and the
   panel live there; the panel opens beside the road (340 px) without
-  moving the road or the bar. A road wider than the view (the drawing
+  moving the bar. On a desktop the large view shows the whole drawing in
+  the window when it can, the same rule as Gru's "How it works" (owner
+  2026-12-20: "do the same for the plan page"; "we don't want users to
+  learn 2 layouts"): a road taller than the window leaves is drawn
+  smaller, down to the floor (three quarters of full size), so the
+  heading, the notes when shown, the bar, the whole road, the caption
+  with a decision's ways, the key and the foot fit with no scroll; past
+  the floor the view scrolls and nothing is cut off. It fits again when
+  the window is resized, when "Show what happens behind the scenes" adds
+  steps, when a decision's ways take a second row, when a note comes
+  under the heading, and when a step opens or closes (beside a panel the
+  road may need ‹ and › under it, and is drawn as much smaller as they
+  take). A drawing that fits is drawn exactly as before. The panel is as
+  tall as what it says, at most down to the window's foot, and scrolls
+  inside itself when longer (a step whose card waits is the longest), so
+  it never makes the view scroll. The mock's six-lane plan
+  (`/__plan-flow-tall`) fits 1440×900 at about 0.84 of full size (0.80
+  beside a step, 0.81 at the decision) and stops at the floor at
+  1440×800. A road wider than the view (the drawing
   never shrinks below its floor) scrolls sideways: **‹** and **›** under
   it are buttons ("Back along the road", "On along the road") that move it
   by most of a view and are off at their ends, and a step comes into view
@@ -663,7 +681,9 @@ open, and to change a step.
   the text box its one yellow ring.
 - **Size.** In the large view the diagram is drawn full size where it
   fits and down to three quarters (four fifths on a phone), then scrolls
-  sideways, with a small hint under the road where more of it is. A title
+  sideways, with a small hint under the road where more of it is; on a
+  desktop it is also drawn small enough for the window's height when it
+  can (see "Two places, one diagram"), never below three quarters. A title
   cut to fit the drawing (two lines at most) is whole in the panel and in
   the step's name. The layout is the same every time for the same flow.
 - **For a screen reader** the drawing is hidden and a description stands

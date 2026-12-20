@@ -744,16 +744,16 @@ learn).
   badges, no versions or "changed since", no cards or assumptions behind
   a step, no "Change this step", no notes or deck links. The foot reads
   "Drawn from: <every source> · Gru drew it on <date> at <time>". On a
-  desktop the whole view fits the window when it can: the road is drawn
-  smaller, down to the Blueprint's large-view floor (three quarters of
-  full size), until the bar, the road, the caption with a decision's
-  ways, the key and the foot fit without scrolling (`wholeInWindow` in
-  `plan-flow.ts`, turned on by Gru's layer only; the Blueprint's large
-  view still fits the width alone). An open step's panel takes the road's
-  and the foot's rows and scrolls inside itself when longer; a resize
-  draws the road again. The heist fixture fits at 1440×900 (about 0.91 of
-  full size) and 1440×800 (0.77); below about 790px tall it stays at the
-  floor and the view scrolls.
+  desktop the whole view fits the window when it can, as the Plan page's
+  large view does (one rule for both, `windowRoom` in `plan-flow.ts`;
+  [PLAN-ROOM.md](./PLAN-ROOM.md), "How it works"): the road is drawn
+  smaller, down to the large-view floor (three quarters of full size),
+  until the bar, the road, the caption with a decision's ways, the key and
+  the foot fit without scrolling. An open step's panel sits beside the
+  road at its own height, at most down to the window's foot, and scrolls
+  inside itself when longer; a resize draws the road again. The heist
+  fixture fits at 1440×900 (about 0.91 of full size) and 1440×800 (0.77);
+  below about 790px tall it stays at the floor and the view scrolls.
 - **A step's panel** says what happens there, **Who does it** (the lane;
   for a step behind the scenes "<the app lane's name>, behind the scenes",
   or "Behind the scenes" when the drawing has no app lane, since a drawing
