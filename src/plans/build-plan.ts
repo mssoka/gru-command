@@ -273,7 +273,8 @@ export interface BuildHold {
   readonly key: string;
   readonly reason: BuildHoldReason;
   /** The steps resting on it (dashed on it while it waits; drawn from it
-   * once answered), in the flow's order. */
+   * once answered), in the flow's order; for a board or a conflict card,
+   * and one that holds only by a dashed step, the steps dashed on it. */
   readonly steps: readonly Pick<FlowStep, 'id' | 'title'>[];
   /** True when nothing says what it decides: no step rests on it, or one
    * that does names no requirement. Then it holds every heist. */
@@ -306,13 +307,16 @@ function quotedTitles(titles: readonly string[]): string {
 export function holdWords(hold: BuildHold, question: string, titles: ReadonlyMap<string, string>): { readonly lead: string; readonly why: string } {
   const steps = hold.steps.map((step) => step.title);
   const held = hold.wholePlan ? 'every heist' : joinNames(hold.heists.map((key) => titles.get(key) ?? key));
+  // A step dashed on a board or a conflict card: Margo draws it once the
+  // owner decides (#787).
+  const unsure = steps.length === 0 ? '' : ` Margo isn't sure yet how ${quotedTitles(steps)} ${steps.length === 1 ? 'works' : 'work'}, so she draws ${steps.length === 1 ? 'it' : 'them'} again once you do.`;
   if (hold.conflict === true) {
     return hold.reason === 'waiting'
-      ? { lead: `“${question}” waits for your answer.`, why: `The plan and the code disagree about one part of it, so it holds ${held} until you decide it on the Plan page.` }
+      ? { lead: `“${question}” waits for your answer.`, why: `The plan and the code disagree about one part of it, so it holds ${held} until you decide it on the Plan page.${unsure}` }
       : { lead: `Your answer to “${question}” is newer than this version.`, why: `It holds ${held} until Margo redraws it with your answer.` };
   }
   if (hold.board === true) {
-    return { lead: `“${question}” waits for your choice.`, why: `Choose an option on the board to release ${held}.` };
+    return { lead: `“${question}” waits for your choice.`, why: `Choose an option on the board to release ${held}.${unsure}` };
   }
   if (hold.reason === 'waiting') {
     const why = steps.length === 0
@@ -338,8 +342,12 @@ export function holdWords(hold: BuildHold, question: string, titles: ReadonlyMap
  * - nothing says what it decides: no step rests on it, or one that does
  *   names no requirement. Then it holds every heist.
  *
- * A withdrawn card, and an answered one whose answer the version was drawn
- * from, hold nothing. Empty without a build plan.
+ * A decision board holds the heists it releases, and a heist's conflict
+ * card the heists of the part it is about, instead. A withdrawn card, an
+ * answered board, and an answered one whose answer the version was drawn
+ * from, hold nothing. Whatever the card, a step still dashed on it holds
+ * the heists that build a requirement it names (#787): a dashed step is
+ * never handed over. Empty without a build plan.
  */
 /** The heists whose slice holds a part of the plan, by the part id the
  * briefing's provenance names (`requirement-R3`, `step-add-item`,
@@ -386,25 +394,42 @@ export function buildHolds(doc: BlueprintDocument, cards: readonly BuildCardRef[
   const steps = doc.flow?.steps ?? [];
   const holds: BuildHold[] = [];
   for (const card of cards) {
+    // A step dashed on the card (`unsure`) holds the heists whose slice
+    // holds it (`dashedHeistSteps`: those that build a requirement it
+    // names), whatever kind of card it is and however it stands, until
+    // Margo draws it: a dashed step is never handed over (#787).
+    const dashedOn = steps.filter((step) => step.unsure === card.key);
+    const dashedRequirements = new Set(dashedOn.flatMap((step) => step.requirements));
+    const dashed = heists.filter((heist) => heist.covers.some((id) => dashedRequirements.has(id))).map((heist) => heist.key);
+    const dashedSteps = dashedOn.map(({ id, title }) => ({ id, title }));
+    const since = card.status === 'answered' && card.changedSinceBlueprint;
     // A decision board holds only its released heists while it waits; once
     // answered its choice is recorded in the plan's decisions, never a redraw
     // of a flow step, so `changedSinceBlueprint` does not hold heists (#745).
-    if (card.card?.board !== undefined && card.status === 'answered') continue;
-    const since = card.status === 'answered' && card.changedSinceBlueprint;
-    if (card.status !== 'open' && !since) continue;
+    // A withdrawn card, and an answer the version was drawn from, hold
+    // nothing either. A step still dashed on any of them holds its heists
+    // as a newer answer does, until Margo draws it.
+    if ((card.card?.board !== undefined && card.status === 'answered') || (card.status !== 'open' && !since)) {
+      if (dashed.length > 0) holds.push({ key: card.key, reason: 'newer', steps: dashedSteps, wholePlan: false, heists: dashed });
+      continue;
+    }
     const reason: BuildHoldReason = since ? 'newer' : 'waiting';
     if (card.card?.board !== undefined) {
       const keys = heists.map((heist) => heist.key);
       const released = (card.card.board.releases ?? []).filter((key) => keys.includes(key));
-      if (released.length === 0) continue;
-      holds.push({ key: card.key, reason, steps: [], wholePlan: false, heists: released, board: true });
+      const held = [...released, ...dashed.filter((key) => !released.includes(key))];
+      if (held.length === 0) continue;
+      holds.push({ key: card.key, reason, steps: dashedSteps, wholePlan: false, heists: held, board: true });
       continue;
     }
     if (card.card?.kind === 'conflict') {
       const part = card.card.conflict?.part;
-      const keys = part === undefined ? heists.map((heist) => heist.key) : conflictPartHeists(doc, part);
+      const about = part === undefined ? heists.map((heist) => heist.key) : conflictPartHeists(doc, part);
+      const keys = heists.map((heist) => heist.key).filter((key) => about.includes(key) || dashed.includes(key));
       if (keys.length === 0) continue;
-      holds.push({ key: card.key, reason, steps: [], wholePlan: keys.length === heists.length, heists: keys, conflict: true });
+      // `wholePlan` says what the card is about: its part is the whole
+      // plan's. A dashed step adds only the heists that build it.
+      holds.push({ key: card.key, reason, steps: dashedSteps, wholePlan: about.length === heists.length, heists: keys, conflict: true });
       continue;
     }
     const resting = steps.filter((step) => step.unsure === card.key || step.decidedBy.includes(card.key));

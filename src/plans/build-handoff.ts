@@ -364,6 +364,17 @@ function refuseHeld(doc: BlueprintDocument, questions: readonly PlanViewQuestion
   }
 }
 
+/** Refuses by name a heist going that a dashed step holds, should no
+ * card's hold have named it (`buildHolds` holds every one): it has no
+ * identity and no slice, and intake would refuse its briefing anyway
+ * (#787). Before intake reads anything. */
+function refuseDashed(doc: BlueprintDocument, going: ReadonlySet<string>, titles: ReadonlyMap<string, string>): void {
+  const dashed = dashedHeistSteps(doc);
+  const held = [...titles.keys()].filter((key) => going.has(key) && dashed.has(key));
+  if (held.length === 0) return;
+  throw new BuildHandoffError('build_held', BUILD_REFUSAL_WORDS.dashed(held.map((key) => ({ title: titles.get(key) ?? key, steps: dashed.get(key)!.map((step) => step.title) }))), { heists: held });
+}
+
 /** Together, more than intake takes in one approval. */
 const APPROVAL_TOO_LARGE = BUILD_REFUSAL_WORDS.approvalTooLarge();
 
@@ -1163,6 +1174,7 @@ export function createBuildHandoff(options: BuildHandoffOptions): BuildHandoff {
     if (boardDecisionInput !== undefined) requireReleasedTicks(boardDecisionInput, previewQuestions, build, plannedFacts, ticked, refuseTitles);
     const going = new Set([...planned.ticked, ...planned.moved, ...planned.takeOuts.map(takeOutHeistId)]);
     refuseHeld(doc, previewQuestions, limits, going, refuseTitles, planned.copy);
+    refuseDashed(doc, going, refuseTitles);
     // In a repository GC creates, the copy of the Blueprint waits on the set-up too.
     const setUp = setUpHeistKey(source);
     if (planned.copy && setUp !== null && !going.has(setUp) && handover(setUp) !== 'handed-over') {
