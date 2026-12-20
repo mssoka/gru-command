@@ -19,9 +19,14 @@ import {
 /** Leads the facts block: service context, never the owner's own words. */
 export const ABOUT_BLOCK_HEADER = '[FOR YOU card the owner is asking about · service context — not typed by the owner]';
 
-/** Closes the facts block: a question about a card is not an answer to it. */
+/** Closes the facts block: the card's own answer stays the owner's, while
+ * the words are an ordinary owner message ("none of these fits, do X
+ * instead" is a real request; owner 2026-12-20). */
 export const ABOUT_BLOCK_RULE =
-  'The owner is asking about this card in chat. Asking is not answering: record no option and carry nothing out because of this message; reply to the owner here.';
+  'The owner wrote this in chat about the card above. The card stays open and this message does not answer it: ' +
+  'do not record one of its options for the owner. Otherwise these are the owner’s own words, to answer or act on ' +
+  'like any message from them. If they want something the options do not offer, agree it in chat and, where the ' +
+  'card allows it, attach the agreed options to the card.';
 
 export type ChatAboutResolution =
   | { readonly ok: true; readonly about: ChatAbout; readonly facts: string }
@@ -126,7 +131,14 @@ function prFacts(pr: AboutPrRow): string {
  * nor resolved; a pull request must be on the board's ready list now. */
 export function resolveChatAbout(ref: ChatAboutRef, sources: ChatAboutSources): ChatAboutResolution {
   if (ref.kind === 'notification') {
-    const row = sources.notification(ref.id);
+    // A read that throws is refused by name, never thrown: a throw closes the
+    // socket, and the outbox would resend the message for ever.
+    let row: AboutNotificationRow | null;
+    try {
+      row = sources.notification(ref.id);
+    } catch (error) {
+      return refused('about_unreadable', `GC could not read the card just now (${error instanceof Error ? error.message : String(error)}), so nothing was sent`);
+    }
     if (row === null) return refused('about_not_found', 'GC has no such card any more, so nothing was sent');
     if (row.routing !== 'needs-owner') {
       return refused('about_not_open', 'This is not a FOR YOU card, so nothing was sent');

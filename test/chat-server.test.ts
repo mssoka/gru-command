@@ -2397,6 +2397,16 @@ describe('chat server — a message about a FOR YOU row (FOR YOU "Ask Gru")', ()
     }
   });
 
+  it("tells Gru the card stays open and its options are the owner's, while the words are the owner's to answer or act on", () => {
+    // Owner 2026-12-20: "none of the options fits, do X instead" is a real
+    // request. The rule keeps the card's own answer with the owner.
+    expect(ABOUT_BLOCK_RULE).toContain('does not answer it');
+    expect(ABOUT_BLOCK_RULE).toContain('do not record one of its options for the owner');
+    expect(ABOUT_BLOCK_RULE).toContain('answer or act on');
+    expect(ABOUT_BLOCK_RULE).toContain('attach the agreed options to the card');
+    expect(ABOUT_BLOCK_RULE).not.toContain('carry nothing out');
+  });
+
   it('refuses an unknown or closed row to the sender alone: nothing logged, acked or delivered', async () => {
     const h = await makeHarness({ resolveAbout });
     const bare = await makeHarness();
@@ -2415,6 +2425,8 @@ describe('chat server — a message about a FOR YOU row (FOR YOU "Ask Gru")', ()
       expect(client.frames.some((frame) => frame.type === 'ack')).toBe(false);
       expect(h.frameLog.highWaterSeq).toBe(0);
       expect(h.handle.calls).toEqual([]);
+      // Refused before anything starts: no Gru session was spawned for them.
+      expect(h.spawnCalls).toEqual([]);
       // A chat that cannot look rows up refuses too, never delivering a
       // message without its card.
       const other = await authedClient(bare.port);
@@ -2457,6 +2469,10 @@ describe('resolveChatAbout — rows resolve from their id alone', () => {
       .toMatchObject({ ok: false, code: 'about_not_open' });
     expect(resolveChatAbout({ kind: 'pr', id: pr.id }, { ...sources, ownerPrs: () => { throw new Error('ledger busy'); } }))
       .toMatchObject({ ok: false, code: 'about_unreadable', message: expect.stringContaining('ledger busy') });
+    // A notification read that throws is refused the same way, never thrown
+    // (a throw closes the socket and the outbox resends it for ever).
+    expect(resolveChatAbout({ kind: 'notification', id: notice.id }, { ...sources, notification: () => { throw new Error('database is locked'); } }))
+      .toMatchObject({ ok: false, code: 'about_unreadable', message: expect.stringContaining('database is locked') });
     // A long title is shortened for the chip, within the frame's bound.
     const long = resolveChatAbout({ kind: 'pr', id: pr.id }, { ...sources, ownerPrs: () => [{ ...pr, jobTitle: 't'.repeat(400) }] });
     expect(long.ok && long.about.title.length).toBe(300);

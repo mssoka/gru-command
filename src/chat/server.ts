@@ -1977,6 +1977,9 @@ export function createChatServer(options: ChatServerOptions): ChatServer {
         repairingMissingBoundary ||= boundarySessionMissing;
       }
       if (handle === null) {
+        // A message about a FOR YOU row that would be refused is refused
+        // before anything starts: Gru's session is not spawned for it.
+        if (refusesAbout(client, frame)) return;
         pendingDeliveries += 1;
         broadcastContext();
         try {
@@ -2045,6 +2048,24 @@ export function createChatServer(options: ChatServerOptions): ChatServer {
       });
   }
 
+  /** Resolve a frame's `about` and refuse it to the sender when it names no
+   * open FOR YOU row (true: refused, nothing else happens). A frame GC has
+   * already accepted is never refused here: its resend is acked as before. */
+  function refusesAbout(client: Client, frame: UserFrame): boolean {
+    if (frame.about === undefined || frame.epoch !== epoch) return false;
+    if (frameLog.hasSeenUserId(frame.client_msg_id, frame.epoch, replayFloorSeq)) return false;
+    const resolved = resolveAbout(frame.about);
+    if (resolved.ok) return false;
+    log('info', 'chat message about a FOR YOU row refused', { kind: frame.about.kind, id: frame.about.id, code: resolved.code });
+    send(client, { type: 'refused', client_msg_id: frame.client_msg_id, code: resolved.code, message: resolved.message });
+    return true;
+  }
+
+  function resolveAbout(ref: NonNullable<UserFrame['about']>): ChatAboutResolution {
+    return options.resolveAbout?.(ref) ??
+      { ok: false as const, code: 'about_unreadable' as const, message: 'This chat cannot look up FOR YOU cards, so nothing was sent' };
+  }
+
   /** Dedup by epoch + client_msg_id. The server, not the official browser,
    * enforces that stale old-epoch resends never enter a fresh conversation. */
   function handleUserFrame(client: Client, frame: UserFrame): void {
@@ -2063,8 +2084,7 @@ export function createChatServer(options: ChatServerOptions): ChatServer {
     // the card keeps them; nothing reaches the log, the chat or Gru.
     let about: Extract<ChatAboutResolution, { ok: true }> | null = null;
     if (frame.about !== undefined) {
-      const resolved = options.resolveAbout?.(frame.about) ??
-        { ok: false as const, code: 'about_unreadable' as const, message: 'This chat cannot look up FOR YOU cards, so nothing was sent' };
+      const resolved = resolveAbout(frame.about);
       if (!resolved.ok) {
         log('info', 'chat message about a FOR YOU row refused', { kind: frame.about.kind, id: frame.about.id, code: resolved.code });
         send(client, { type: 'refused', client_msg_id: frame.client_msg_id, code: resolved.code, message: resolved.message });
