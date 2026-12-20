@@ -1181,7 +1181,19 @@ server share.
   reads `changed`, never as handed over as it is, and its status says
   "version 3 changes it: “Their phone keeps the tick” waits on your
   answer" beside its state; FOR YOU names no conflict change of it until
-  the step is drawn. Only the hand-over itself refuses a dashed step.
+  the step is drawn. An agreed version can dash a step too, on a decision
+  board or a heist's conflict card (neither keeps a Blueprint from being
+  agreed). Whatever the card and however it stands, a step dashed on it
+  holds the heists that build it: an open board holds them beside the
+  heists it releases, a conflict card beside those of its part (its
+  `wholePlan` still says only whether that part is the whole plan's), and
+  the hold names the step ("Margo isn't sure yet how “It goes on the
+  shared list” works, so she draws it again once you do."). An answered
+  board, a withdrawn card and an answer the version was drawn from hold
+  them as a newer answer does, until Margo draws the step. The approval
+  refuses such a heist by name (`build_held`) before intake reads
+  anything, even one no card's hold named; only the hand-over itself
+  would otherwise meet a dashed step, and it refuses one.
 - **On the page** the build plan is the last block, "Build plan": "A
   draft: Margo can still change it until you agree the Blueprint." while
   the Blueprint is drafting, then the order, the sentence under it, and each
