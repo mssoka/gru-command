@@ -6578,6 +6578,7 @@ describe('R1: shared decision submissions, read-only gating and focus', () => {
   it('#791: a push puts the FOR YOU focus back without scrolling the page, on the same control or on its card (band and bell)', () => {
     // happy-dom has no layout: the proof is that every focus() a push makes
     // asks not to scroll (the browser check is e2e/for-you-focus-scroll).
+    mountBoardDom(); // this describe mounts none of its own
     const row = notification('focus-scroll', {
       routing: 'needs-owner',
       kind: 'gru.owner-escalation',
