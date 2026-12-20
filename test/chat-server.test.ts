@@ -27,6 +27,8 @@ import {
 } from '../src/chat/server.js';
 import { SupervisedSlotStoppedError } from '../src/supervision/supervisor.js';
 import { AWARENESS_WAKE_INSTRUCTION, type AwarenessInjection, type GruAwarenessPort } from '../src/chat/awareness.js';
+import { ABOUT_BLOCK_HEADER, ABOUT_BLOCK_RULE, resolveChatAbout } from '../src/chat/about.js';
+import type { NotificationRecord } from '../src/ledger/api.js';
 import { GruSessionPointer, SESSION_STATE_NAME } from '../src/chat/session-state.js';
 import { CorruptSessionTreeError } from '../src/runtime/session-tree.js';
 import { configPathFor, loadConfig, type GruCommandConfig } from '../src/config.js';
@@ -325,6 +327,8 @@ async function makeHarness(options: {
   readonly gruStop?: ChatServerOptions['gruStop'];
   readonly siblingUpgradePaths?: readonly string[];
   readonly awareness?: GruAwarenessPort;
+  /** FOR YOU "Ask Gru": how `about` resolves (absent: refused by name). */
+  readonly resolveAbout?: ChatServerOptions['resolveAbout'];
   /** Spawn-retry gate overrides: 0 disables the gate (default here so the
    * legacy single-failure tests keep retrying immediately). */
   readonly spawnBackoffBaseMs?: number;
@@ -456,6 +460,7 @@ async function makeHarness(options: {
     ...(options.canWakeGru !== undefined ? { canWakeGru: options.canWakeGru } : {}),
     ...(options.gruStop !== undefined ? { gruStop: options.gruStop } : {}),
     ...(options.awareness !== undefined ? { awareness: options.awareness } : {}),
+    ...(options.resolveAbout !== undefined ? { resolveAbout: options.resolveAbout } : {}),
     authDeadlineMs: options.authDeadlineMs,
     heartbeatMs: options.heartbeatMs ?? 0, // off by default; the heartbeat test opts in
     controlTimeoutMs: options.controlTimeoutMs,
@@ -2336,6 +2341,144 @@ describe('chat server — supervision integration (E7)', () => {
 // SPEC ruling 19 — the ONE attach flow: chips on the wire, PATHS to the
 // agent, graceful vision decline (this lane).
 // ---------------------------------------------------------------------------
+
+describe('chat server — a message about a FOR YOU row (FOR YOU "Ask Gru")', () => {
+  const card = {
+    id: 'notif-ask-1', ts: '2026-12-20T09:00:00.000Z', kind: 'gru.owner-escalation', routing: 'needs-owner', severity: 'error',
+    title: 'Merge #42?', detail: 'evidence', agentId: null, shownAt: null, shownBy: null, ackedAt: null, ackedBy: null,
+    resolvedAt: null, resolvedBy: null, resolutionDetail: null,
+    decision: {
+      question: 'Merge the ready pull request?', context: 'Perkins passed it.', recommendation: 'Merge it.',
+      recommendedOption: 'merge', ifNothing: 'If you do nothing, nothing merges.', reservedClass: 'merge',
+      whyNotDelegable: 'Every merge is the owner’s call.', discussion: false,
+      options: [
+        { id: 'merge', label: 'Merge the PR', consequence: 'It merges.' },
+        { id: 'hold', label: 'Hold the PR', consequence: 'Nothing merges.' },
+      ],
+    },
+    decidedAt: null, decidedBy: null, decidedOption: null, decidedNote: null,
+  } as const satisfies NotificationRecord;
+  const rows = new Map<string, NotificationRecord>([[card.id, card], ['notif-closed', { ...card, id: 'notif-closed', resolvedAt: '2026-12-20T09:30:00.000Z' }]]);
+  const resolveAbout: ChatServerOptions['resolveAbout'] = (ref) => resolveChatAbout(ref, {
+    notification: (id) => rows.get(id) ?? null,
+    ownerPrs: () => [],
+  });
+
+  it("logs the row's server-resolved title, acks, and Gru reads the card's facts before the owner's words", async () => {
+    const h = await makeHarness({ resolveAbout });
+    try {
+      const client = await authedClient(h.port);
+      // The browser sends the row by id only; a title it adds is ignored.
+      client.sendRaw({ type: 'user', text: 'Is the demo branch in this one?', client_msg_id: 'ask-1', epoch: 0, about: { kind: 'notification', id: card.id, title: 'forged' } });
+      await client.waitFor((frame) => frame.type === 'ack', 'ack');
+      await pollUntil(() => h.handle.calls.length === 1, 'prompt delivered');
+      const prompt = h.handle.calls[0]!.text;
+      expect(prompt.indexOf(ABOUT_BLOCK_HEADER)).toBe(0);
+      expect(prompt).toContain(`card: [${card.id}] title="Merge #42?"`);
+      expect(prompt).toContain('question: "Merge the ready pull request?"');
+      expect(prompt).toContain('- "Merge the PR" (option "merge") (Gru’s pick) — "It merges."');
+      expect(prompt).toContain('not answered yet');
+      expect(prompt).toContain(ABOUT_BLOCK_RULE);
+      expect(prompt).toContain(`${OWNER_MESSAGE_LABEL}\nIs the demo branch in this one?`);
+      expect(prompt.indexOf(ABOUT_BLOCK_RULE)).toBeLessThan(prompt.indexOf(OWNER_MESSAGE_LABEL));
+      expect(prompt).not.toContain('forged');
+      expect(h.frameLog.history.find((frame) => frame.type === 'user')).toMatchObject({
+        type: 'user', text: 'Is the demo branch in this one?', client_msg_id: 'ask-1',
+        about: { kind: 'notification', id: card.id, title: 'Merge #42?' },
+      });
+      // A fresh page replays the bubble with its chip (web-valid frame).
+      const fresh = await authedClient(h.port);
+      await fresh.waitFor((frame) => frame.type === 'user', 'replayed user');
+      expect(fresh.frames.find((frame) => frame.type === 'user')).toMatchObject({ about: { kind: 'notification', id: card.id, title: 'Merge #42?' } });
+      await fresh.close();
+      await client.close();
+    } finally {
+      await h.close();
+    }
+  });
+
+  it("tells Gru the card stays open and its options are the owner's, while the words are the owner's to answer or act on", () => {
+    // Owner 2026-12-20: "none of the options fits, do X instead" is a real
+    // request. The rule keeps the card's own answer with the owner.
+    expect(ABOUT_BLOCK_RULE).toContain('does not answer it');
+    expect(ABOUT_BLOCK_RULE).toContain('do not record one of its options for the owner');
+    expect(ABOUT_BLOCK_RULE).toContain('answer or act on');
+    expect(ABOUT_BLOCK_RULE).toContain('attach the agreed options to the card');
+    expect(ABOUT_BLOCK_RULE).not.toContain('carry nothing out');
+  });
+
+  it('refuses an unknown or closed row to the sender alone: nothing logged, acked or delivered', async () => {
+    const h = await makeHarness({ resolveAbout });
+    const bare = await makeHarness();
+    try {
+      const client = await authedClient(h.port);
+      client.sendRaw({ type: 'user', text: 'Why?', client_msg_id: 'ask-gone', epoch: 0, about: { kind: 'notification', id: 'notif-nope' } });
+      client.sendRaw({ type: 'user', text: 'Why?', client_msg_id: 'ask-closed', epoch: 0, about: { kind: 'notification', id: 'notif-closed' } });
+      client.sendRaw({ type: 'user', text: 'Why?', client_msg_id: 'ask-pr', epoch: 0, about: { kind: 'pr', id: 'owner-pr:j-1' } });
+      await client.waitFor(() => client.frames.filter((frame) => frame.type === 'refused').length === 3, 'three refusals');
+      const refusals = client.frames.filter((frame) => frame.type === 'refused');
+      expect(refusals).toEqual([
+        { type: 'refused', client_msg_id: 'ask-gone', code: 'about_not_found', message: 'GC has no such card any more, so nothing was sent' },
+        { type: 'refused', client_msg_id: 'ask-closed', code: 'about_not_open', message: 'This card is closed, so nothing was sent' },
+        { type: 'refused', client_msg_id: 'ask-pr', code: 'about_not_open', message: 'This pull request no longer waits for you, so nothing was sent' },
+      ]);
+      expect(client.frames.some((frame) => frame.type === 'ack')).toBe(false);
+      expect(h.frameLog.highWaterSeq).toBe(0);
+      expect(h.handle.calls).toEqual([]);
+      // Refused before anything starts: no Gru session was spawned for them.
+      expect(h.spawnCalls).toEqual([]);
+      // A chat that cannot look rows up refuses too, never delivering a
+      // message without its card.
+      const other = await authedClient(bare.port);
+      other.sendRaw({ type: 'user', text: 'Why?', client_msg_id: 'ask-bare', epoch: 0, about: { kind: 'notification', id: card.id } });
+      expect(await other.waitFor((frame) => frame.type === 'refused', 'refusal')).toMatchObject({ code: 'about_unreadable' });
+      expect(bare.frameLog.highWaterSeq).toBe(0);
+      await other.close();
+      await client.close();
+    } finally {
+      await h.close();
+      await bare.close();
+    }
+  });
+});
+
+describe('resolveChatAbout — rows resolve from their id alone', () => {
+  it('a ready pull request, a notice, and a board that cannot be read', () => {
+    const pr = {
+      id: 'owner-pr:j-7', jobId: 'j-7', jobTitle: 'Fix the login', repo: 'acme/app', prUrl: 'https://github.com/acme/app/pull/7',
+      sha: 'a'.repeat(40), checkedAt: '2026-12-20T09:00:00.000Z', provider: 'github', autoMergeNote: 'The branch waits to be updated.',
+    } as const;
+    const notice = {
+      id: 'notif-notice', ts: '2026-12-20T09:00:00.000Z', kind: 'port-squat', routing: 'needs-owner', severity: 'error',
+      title: 'Port 8787 is taken', detail: 'pid 4242 holds it', agentId: null, shownAt: null, shownBy: null, ackedAt: null, ackedBy: null,
+      resolvedAt: null, resolvedBy: null, resolutionDetail: null, decision: null, decidedAt: null, decidedBy: null, decidedOption: null, decidedNote: null,
+    } as const satisfies NotificationRecord;
+    const sources = { notification: (id: string) => (id === notice.id ? notice : null), ownerPrs: () => [pr] };
+    const found = resolveChatAbout({ kind: 'pr', id: pr.id }, sources);
+    expect(found).toMatchObject({ ok: true, about: { kind: 'pr', id: pr.id, title: 'Fix the login' } });
+    const facts = found.ok ? found.facts : '';
+    expect(facts).toContain('https://github.com/acme/app/pull/7');
+    expect(facts).toContain('why GC did not merge it: "The branch waits to be updated."');
+    expect(resolveChatAbout({ kind: 'notification', id: notice.id }, sources)).toMatchObject({
+      ok: true, about: { title: 'Port 8787 is taken' }, facts: expect.stringContaining('detail: "pid 4242 holds it"'),
+    });
+    // An acknowledged notice and a machine row are not open FOR YOU rows.
+    expect(resolveChatAbout({ kind: 'notification', id: notice.id }, { ...sources, notification: () => ({ ...notice, ackedAt: '2026-12-20T10:00:00.000Z' }) }))
+      .toMatchObject({ ok: false, code: 'about_not_open' });
+    expect(resolveChatAbout({ kind: 'notification', id: notice.id }, { ...sources, notification: () => ({ ...notice, routing: 'action-required' }) }))
+      .toMatchObject({ ok: false, code: 'about_not_open' });
+    expect(resolveChatAbout({ kind: 'pr', id: pr.id }, { ...sources, ownerPrs: () => { throw new Error('ledger busy'); } }))
+      .toMatchObject({ ok: false, code: 'about_unreadable', message: expect.stringContaining('ledger busy') });
+    // A notification read that throws is refused the same way, never thrown
+    // (a throw closes the socket and the outbox resends it for ever).
+    expect(resolveChatAbout({ kind: 'notification', id: notice.id }, { ...sources, notification: () => { throw new Error('database is locked'); } }))
+      .toMatchObject({ ok: false, code: 'about_unreadable', message: expect.stringContaining('database is locked') });
+    // A long title is shortened for the chip, within the frame's bound.
+    const long = resolveChatAbout({ kind: 'pr', id: pr.id }, { ...sources, ownerPrs: () => [{ ...pr, jobTitle: 't'.repeat(400) }] });
+    expect(long.ok && long.about.title.length).toBe(300);
+    expect(long.ok && long.about.title.endsWith('…')).toBe(true);
+  });
+});
 
 describe('chat server — attach flow (SPEC ruling 19)', () => {
   it('chips ride the logged user frame and the delivered prompt is a PATH manifest (no bytes)', async () => {

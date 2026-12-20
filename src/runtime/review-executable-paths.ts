@@ -2421,6 +2421,7 @@ export const PUBLIC_REVIEW_EXECUTABLE_PATHS: ReadonlySet<string> = new Set([
   "dist/briefing-review/types.js",
   "dist/build-info.js",
   "dist/build-rev.json",
+  "dist/chat/about.js",
   "dist/chat/awareness.js",
   "dist/chat/frame-log.js",
   "dist/chat/frames.js",

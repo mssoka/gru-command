@@ -1,12 +1,13 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { WebSocket, WebSocketServer } from 'ws';
-import { ChatClient, type ChatMessage, type ConnectionState } from './chat-client.js';
+import { ChatClient, ChatRefusedError, ChatUnavailableError, ChatUnconfirmedError, type ChatMessage, type ConnectionState } from './chat-client.js';
 import {
   parseClientFrame,
   type ContextFrame,
   type ControlResultFrame,
   type LoggedFrame,
   type ServerFrame,
+  type UserFrame,
 } from './protocol.js';
 import type { StorageLike } from '../theme.js';
 
@@ -38,6 +39,12 @@ class TestServer {
   sockets = new Set<WebSocket>();
   /** When set, user frames and acks carry this log stamp (`at`). */
   stampAt: string | undefined = undefined;
+  /** Every user frame as it arrived on the wire. */
+  userFrames: UserFrame[] = [];
+  /** FOR YOU rows this server refuses an `about` for (closed). */
+  closedRows = new Set<string>();
+  /** When set, user frames are taken and never answered. */
+  silentUsers = false;
 
   async start(): Promise<void> {
     this.wss = new WebSocketServer({ port: 0, path: '/ws' });
@@ -133,6 +140,12 @@ class TestServer {
           return;
         }
         if (frame.type !== 'user') return;
+        this.userFrames.push(frame);
+        if (this.silentUsers) return;
+        if (frame.about !== undefined && this.closedRows.has(frame.about.id)) {
+          this.send(socket, { type: 'refused', client_msg_id: frame.client_msg_id, code: 'about_not_open', message: 'This card is closed, so nothing was sent' });
+          return;
+        }
         if (
           frame.epoch !== this.epoch ||
           this.log.some(
@@ -148,6 +161,8 @@ class TestServer {
           client_msg_id: frame.client_msg_id,
           epoch: frame.epoch,
           ...(frame.attachments !== undefined ? { attachments: frame.attachments } : {}),
+          // The server names the row from its id (never the browser's title).
+          ...(frame.about !== undefined ? { about: { ...frame.about, title: `Server title of ${frame.about.id}` } } : {}),
           seq: ++this.seq,
           ...(this.stampAt !== undefined ? { at: this.stampAt } : {}),
         });
@@ -1077,5 +1092,105 @@ describe('attachments ride the outbox (SPEC ruling 19)', () => {
     expect(message.text).toBe('');
     await waitFor(() => h.statuses.some((m) => m.client_msg_id === message.client_msg_id && m.status === 'acked'));
     expect(() => h.client.send('   ')).toThrow(/empty message/);
+  });
+});
+
+describe('FOR YOU "Ask Gru": a message about a row (ChatClient.ask)', () => {
+  let server: TestServer;
+  let clients: ChatClient[];
+
+  beforeEach(async () => {
+    server = new TestServer();
+    await server.start();
+    clients = [];
+  });
+
+  afterEach(async () => {
+    for (const client of clients) client.stop();
+    await server.stop();
+  });
+
+  const about = { kind: 'notification', id: 'n-7', title: 'Merge the payment retry fix?' } as const;
+
+  async function connected(storage = memStorage()): Promise<Harness> {
+    const h = makeClient(server, storage);
+    clients.push(h.client);
+    h.client.connect();
+    await waitFor(() => h.client.getState() === 'open' && h.replayEnds === 1);
+    return h;
+  }
+
+  it('goes out on the ordinary path with the row by id only, resolves on its ack, and the replay names the row by the server', async () => {
+    server.stampAt = '2026-12-20T09:41:00.000Z';
+    const h = await connected();
+    const outcome = await h.client.ask('  Is the retry path covered?  ', about);
+    expect(outcome).toEqual({ at: '2026-12-20T09:41:00.000Z' });
+    expect(server.userFrames).toHaveLength(1);
+    expect(server.userFrames[0]).toMatchObject({ type: 'user', text: 'Is the retry path covered?', about: { kind: 'notification', id: 'n-7' } });
+    expect(server.userFrames[0]!.about).toEqual({ kind: 'notification', id: 'n-7' });
+    // A typed message's bubble: queued → sent → acked, the chip on each.
+    const own = h.statuses.filter((m) => m.text === 'Is the retry path covered?');
+    expect(own.map((m) => m.status)).toEqual(['queued', 'sent', 'acked']);
+    expect(own.every((m) => m.about?.title === 'Merge the payment retry fix?')).toBe(true);
+    // Gru's turn starts as for a typed message.
+    await waitFor(() => h.frames.some((f) => f.type === 'delta' && f.text === 'echo:Is the retry path covered?'));
+    // Another page replays the logged frame with the server's title.
+    const other = await connected();
+    const replayed = other.frames.find((f) => f.type === 'user');
+    expect(replayed).toMatchObject({ type: 'user', about: { kind: 'notification', id: 'n-7', title: 'Server title of n-7' } });
+  });
+
+  it('a refused row rejects by name, leaves the outbox for good and never resends', async () => {
+    server.closedRows.add('n-7');
+    const storage = memStorage();
+    const h = await connected(storage);
+    const outcome = h.client.ask('Why now?', about);
+    await expect(outcome).rejects.toBeInstanceOf(ChatRefusedError);
+    await expect(outcome).rejects.toMatchObject({ code: 'about_not_open', message: 'This card is closed, so nothing was sent' });
+    const last = h.statuses.at(-1)!;
+    expect(last).toMatchObject({ status: 'refused', refusal: 'This card is closed, so nothing was sent', about });
+    expect(h.client.getMessages()).toHaveLength(0);
+    expect(JSON.parse(storage.map.get('gru-outbox') ?? '[]')).toEqual([]);
+    // A reconnect sends nothing again.
+    server.dropAll();
+    await waitFor(() => h.client.getState() === 'open' && server.authCount === 2);
+    await new Promise((r) => setTimeout(r, 100));
+    expect(server.userFrames).toHaveLength(1);
+  });
+
+  it('refuses at once, queueing nothing, when the chat cannot take the words', async () => {
+    const storage = memStorage();
+    const h = makeClient(server, storage);
+    clients.push(h.client);
+    expect(() => h.client.ask('Too early', about)).toThrow(ChatUnavailableError);
+    expect(() => h.client.ask('Too early', about)).toThrow('Gru’s chat is not connected, so nothing was sent.');
+    server.writer = false;
+    h.client.connect();
+    await waitFor(() => h.client.getState() === 'open' && h.replayEnds === 1);
+    expect(() => h.client.ask('Not the pen', about)).toThrow('Another tab holds Gru’s chat, so nothing was sent. Ask from that tab.');
+    expect(h.statuses).toEqual([]);
+    expect(storage.map.get('gru-outbox') ?? '[]').toBe('[]');
+    expect(server.userFrames).toEqual([]);
+  });
+
+  it('an ask the chat closes on before Gru confirms it is rejected as unconfirmed', async () => {
+    server.silentUsers = true;
+    const h = await connected();
+    const outcome = h.client.ask('Hello?', about);
+    await waitFor(() => server.userFrames.length === 1);
+    h.client.stop();
+    await expect(outcome).rejects.toBeInstanceOf(ChatUnconfirmedError);
+  });
+
+  it('the outbox keeps the row: a reload resends it with its about; a stored row that does not read is dropped', async () => {
+    const storage = memStorage();
+    storage.setItem('gru-outbox', JSON.stringify([
+      { client_msg_id: 'kept', text: 'Still there?', about, status: 'queued' },
+      { client_msg_id: 'bad-kind', text: 'x', about: { kind: 'job', id: 'j', title: 't' }, status: 'queued' },
+      { client_msg_id: 'no-title', text: 'y', about: { kind: 'pr', id: 'p' }, status: 'queued' },
+    ]));
+    const h = await connected(storage);
+    await waitFor(() => h.statuses.some((m) => m.client_msg_id === 'kept' && m.status === 'acked'));
+    expect(server.userFrames.map((f) => [f.client_msg_id, f.about])).toEqual([['kept', { kind: 'notification', id: 'n-7' }]]);
   });
 });

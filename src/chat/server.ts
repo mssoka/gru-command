@@ -26,7 +26,9 @@ import {
   type LoggedFrame,
   type ServerFrame,
   type UserFrame,
+  type ChatAboutRef,
 } from './frames.js';
+import type { ChatAboutResolution } from './about.js';
 import type { GruSessionPointer } from './session-state.js';
 import { isUnusableBoundaryError } from '../runtime/session-tree.js';
 import {
@@ -179,6 +181,10 @@ export interface ChatServerOptions {
   /** Gru awareness (dispatch briefing 2026-09-22): the injection provider
    * whose context block rides each prompt, plus the wake sink target. */
   readonly awareness?: GruAwarenessPort;
+  /** FOR YOU "Ask Gru" (2026-12-20): resolve a user frame's `about` to its
+   * open row's facts, or a named refusal. Without it, a frame that names a
+   * row is refused (`about_unreadable`): never delivered without its card. */
+  readonly resolveAbout?: (ref: ChatAboutRef) => ChatAboutResolution;
 }
 
 export interface ChatServer {
@@ -1121,7 +1127,12 @@ export function createChatServer(options: ChatServerOptions): ChatServer {
     text: string,
     attachments?: readonly AttachmentChip[],
     wake = false,
+    aboutFacts?: string,
   ): Promise<void> {
+    // A message about a FOR YOU row reads the row's facts first, then the
+    // owner's words under their label: Gru never has to guess the card.
+    const ownerWords = (label: string): string =>
+      aboutFacts === undefined ? labelOwnerMessage(label, text) : `${aboutFacts}\n\n${labelOwnerMessage(label, text)}`;
     pendingDeliveries += 1;
     broadcastContext();
     // Declared here so BOTH the task-level catch and the inner prompt
@@ -1254,7 +1265,7 @@ export function createChatServer(options: ChatServerOptions): ChatServer {
             // The label tells Gru, deep in its own work, that the owner wrote.
             await gru.steer(
               composeDeliveredPrompt(
-                labelOwnerMessage(OWNER_MESSAGE_MID_TURN_LABEL, text),
+                ownerWords(OWNER_MESSAGE_MID_TURN_LABEL),
                 allowed.length > 0 ? allowed : undefined,
                 visionUnavailable,
               ),
@@ -1282,10 +1293,10 @@ export function createChatServer(options: ChatServerOptions): ChatServer {
             // more item to work, not a message to answer.
             const baseText =
               injection === null
-                ? text
+                ? (aboutFacts === undefined ? text : ownerWords(OWNER_MESSAGE_LABEL))
                 : wake
                   ? `${injection.text}\n\n${AWARENESS_WAKE_INSTRUCTION}`
-                  : `${injection.text}\n\n${labelOwnerMessage(OWNER_MESSAGE_LABEL, text)}`;
+                  : `${injection.text}\n\n${ownerWords(OWNER_MESSAGE_LABEL)}`;
             const prompt = composeDeliveredPrompt(
               baseText,
               allowed.length > 0 ? allowed : undefined,
@@ -1966,6 +1977,9 @@ export function createChatServer(options: ChatServerOptions): ChatServer {
         repairingMissingBoundary ||= boundarySessionMissing;
       }
       if (handle === null) {
+        // A message about a FOR YOU row that would be refused is refused
+        // before anything starts: Gru's session is not spawned for it.
+        if (refusesAbout(client, frame)) return;
         pendingDeliveries += 1;
         broadcastContext();
         try {
@@ -2034,6 +2048,24 @@ export function createChatServer(options: ChatServerOptions): ChatServer {
       });
   }
 
+  /** Resolve a frame's `about` and refuse it to the sender when it names no
+   * open FOR YOU row (true: refused, nothing else happens). A frame GC has
+   * already accepted is never refused here: its resend is acked as before. */
+  function refusesAbout(client: Client, frame: UserFrame): boolean {
+    if (frame.about === undefined || frame.epoch !== epoch) return false;
+    if (frameLog.hasSeenUserId(frame.client_msg_id, frame.epoch, replayFloorSeq)) return false;
+    const resolved = resolveAbout(frame.about);
+    if (resolved.ok) return false;
+    log('info', 'chat message about a FOR YOU row refused', { kind: frame.about.kind, id: frame.about.id, code: resolved.code });
+    send(client, { type: 'refused', client_msg_id: frame.client_msg_id, code: resolved.code, message: resolved.message });
+    return true;
+  }
+
+  function resolveAbout(ref: NonNullable<UserFrame['about']>): ChatAboutResolution {
+    return options.resolveAbout?.(ref) ??
+      { ok: false as const, code: 'about_unreadable' as const, message: 'This chat cannot look up FOR YOU cards, so nothing was sent' };
+  }
+
   /** Dedup by epoch + client_msg_id. The server, not the official browser,
    * enforces that stale old-epoch resends never enter a fresh conversation. */
   function handleUserFrame(client: Client, frame: UserFrame): void {
@@ -2046,16 +2078,31 @@ export function createChatServer(options: ChatServerOptions): ChatServer {
       send(client, frameLog.append({ type: 'ack', client_msg_id: frame.client_msg_id }));
       return;
     }
+    // A message about a FOR YOU row (FOR YOU "Ask Gru"): the row is resolved
+    // from its id now, before anything is logged. An unknown or closed row
+    // is refused to the sender alone, so its outbox lets the words go and
+    // the card keeps them; nothing reaches the log, the chat or Gru.
+    let about: Extract<ChatAboutResolution, { ok: true }> | null = null;
+    if (frame.about !== undefined) {
+      const resolved = resolveAbout(frame.about);
+      if (!resolved.ok) {
+        log('info', 'chat message about a FOR YOU row refused', { kind: frame.about.kind, id: frame.about.id, code: resolved.code });
+        send(client, { type: 'refused', client_msg_id: frame.client_msg_id, code: resolved.code, message: resolved.message });
+        return;
+      }
+      about = resolved;
+    }
     const loggedUser = frameLog.append({
       type: 'user',
       text: frame.text,
       client_msg_id: frame.client_msg_id,
       epoch: frame.epoch,
       ...(frame.attachments !== undefined ? { attachments: frame.attachments } : {}),
+      ...(about !== null ? { about: about.about } : {}),
     });
     broadcastExceptSender(loggedUser, client);
     send(client, frameLog.append({ type: 'ack', client_msg_id: frame.client_msg_id }));
-    void deliver(client, frame.text, frame.attachments);
+    void deliver(client, frame.text, frame.attachments, false, about?.facts);
   }
 
   /** The pen promotes to the earliest AUTHENTICATED reader (r1 N6):

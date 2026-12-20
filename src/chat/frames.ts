@@ -42,6 +42,27 @@ export const MAX_ATTACHMENTS_PER_MESSAGE = 8;
 export const MAX_ATTACHMENT_PATH_CHARS = 1024;
 export const MAX_ATTACHMENT_NAME_CHARS = 200;
 
+/** The FOR YOU rows an owner message can be about (2026-12-20): a
+ * notification card (a decision, a notice, a Book of Lessons proposal) or a
+ * ready pull request (`owner-pr:<job>`). */
+export type ChatAboutKind = 'notification' | 'pr';
+
+/** What the board sends: the row by id only. The server resolves the row's
+ * facts and title itself; the browser never supplies card text. */
+export interface ChatAboutRef {
+  readonly kind: ChatAboutKind;
+  readonly id: string;
+}
+
+/** What the log keeps: the reference plus the row's title as the server
+ * resolved it, so a replay draws the bubble's chip. */
+export interface ChatAbout extends ChatAboutRef {
+  readonly title: string;
+}
+
+export const MAX_ABOUT_ID_CHARS = 256;
+export const MAX_ABOUT_TITLE_CHARS = 300;
+
 export interface UserFrame {
   readonly type: 'user';
   readonly text: string;
@@ -52,6 +73,9 @@ export interface UserFrame {
   /** Ready-to-send chips from the ONE attach flow (SPEC ruling 19).
    * Optional + absent on legacy frames; validated chip-by-chip. */
   readonly attachments?: readonly AttachmentChip[];
+  /** The FOR YOU row this message is about ("Ask Gru"); absent on a
+   * message typed in the composer. */
+  readonly about?: ChatAboutRef;
 }
 
 export type ControlAction = 'compact' | 'new_chat';
@@ -135,7 +159,23 @@ export interface ReplayedUserFrame extends FrameStamp {
   /** Absent only on logs written before epoch-stamped user frames shipped. */
   readonly epoch?: number;
   readonly attachments?: readonly AttachmentChip[];
+  /** The FOR YOU row the message was about, with its server-resolved title. */
+  readonly about?: ChatAbout;
   readonly seq: number;
+}
+
+/** Why the server would not take an owner message about a FOR YOU row. */
+export type UserRefusalCode = 'about_not_found' | 'about_not_open' | 'about_unreadable';
+
+/** A user frame the server refused before logging it (the row it is about
+ * is unknown or closed). Ephemeral and per sender, like a control result:
+ * never logged, never replayed. The sender drops the message from its
+ * outbox; the words stay where the owner typed them. */
+export interface RefusedFrame {
+  readonly type: 'refused';
+  readonly client_msg_id: string;
+  readonly code: UserRefusalCode;
+  readonly message: string;
 }
 
 /** Application-level keepalive (contract parity with the web client):
@@ -204,6 +244,7 @@ export type ServerFrame =
   | ErrorFrame
   | NoticeFrame
   | ReplayedUserFrame
+  | RefusedFrame
   | PingFrame;
 
 // ---------------------------------------------------------------------------
@@ -269,6 +310,26 @@ function parseAttachments(
   return chips;
 }
 
+const ABOUT_KINDS: readonly ChatAboutKind[] = ['notification', 'pr'];
+const REFUSAL_CODES: readonly UserRefusalCode[] = ['about_not_found', 'about_not_open', 'about_unreadable'];
+
+/** Validate an optional `about`: undefined (absent) and a valid reference
+ * pass; anything malformed is null. `withTitle` is the logged form, which
+ * also carries the server-resolved title. Mirrored exactly from the web
+ * protocol module; the parity corpus pins it. */
+function parseAbout(value: unknown, withTitle: false): ChatAboutRef | undefined | null;
+function parseAbout(value: unknown, withTitle: true): ChatAbout | undefined | null;
+function parseAbout(value: unknown, withTitle: boolean): ChatAboutRef | ChatAbout | undefined | null {
+  if (value === undefined) return undefined;
+  if (!isRecord(value)) return null;
+  if (!ABOUT_KINDS.includes(value.kind as ChatAboutKind)) return null;
+  if (!isNonEmptyString(value.id) || value.id.length > MAX_ABOUT_ID_CHARS) return null;
+  const ref: ChatAboutRef = { kind: value.kind as ChatAboutKind, id: value.id };
+  if (!withTitle) return ref;
+  if (!isNonEmptyString(value.title) || value.title.length > MAX_ABOUT_TITLE_CHARS) return null;
+  return { ...ref, title: value.title };
+}
+
 /** Parse a raw client→server frame; returns null when malformed. */
 export function parseClientFrame(raw: unknown): ClientFrame | null {
   const value = typeof raw === 'string' ? safeJson(raw) : raw;
@@ -289,18 +350,21 @@ export function parseClientFrame(raw: unknown): ClientFrame | null {
       ) return null;
       const attachments = parseAttachments(value.attachments);
       if (attachments === null) return null;
+      const about = parseAbout(value.about, false);
+      if (about === null) return null;
       // Attachment-only messages are legal (chips carry the content);
       // a frame with neither text nor chips is malformed (ruling 19).
       if (value.text.trim() === '' && attachments === undefined) return null;
-      return attachments === undefined
-        ? { type: 'user', text: value.text, client_msg_id: value.client_msg_id, epoch: value.epoch }
-        : {
-            type: 'user',
-            text: value.text,
-            client_msg_id: value.client_msg_id,
-            epoch: value.epoch,
-            attachments,
-          };
+      // A question about a FOR YOU row is the owner's words: never empty.
+      if (about !== undefined && value.text.trim() === '') return null;
+      return {
+        type: 'user',
+        text: value.text,
+        client_msg_id: value.client_msg_id,
+        epoch: value.epoch,
+        ...(attachments === undefined ? {} : { attachments }),
+        ...(about === undefined ? {} : { about }),
+      };
     }
     case 'control':
       return (value.action === 'compact' || value.action === 'new_chat') &&
@@ -446,26 +510,26 @@ export function parseServerFrame(raw: unknown): ServerFrame | null {
         if (stamp === null) return null;
         const attachments = parseAttachments(value.attachments);
         if (attachments === null) return null;
+        const about = parseAbout(value.about, true);
+        if (about === null) return null;
         if (value.text.trim() === '' && attachments === undefined) return null;
-        return attachments === undefined
-          ? {
-              type: 'user',
-              text: value.text,
-              client_msg_id: value.client_msg_id,
-              ...(isSeq(value.epoch) ? { epoch: value.epoch } : {}),
-              seq: value.seq,
-              ...stamp,
-            }
-          : {
-              type: 'user',
-              text: value.text,
-              client_msg_id: value.client_msg_id,
-              ...(isSeq(value.epoch) ? { epoch: value.epoch } : {}),
-              seq: value.seq,
-              ...stamp,
-              attachments,
-            };
+        return {
+          type: 'user',
+          text: value.text,
+          client_msg_id: value.client_msg_id,
+          ...(isSeq(value.epoch) ? { epoch: value.epoch } : {}),
+          seq: value.seq,
+          ...stamp,
+          ...(attachments === undefined ? {} : { attachments }),
+          ...(about === undefined ? {} : { about }),
+        };
       }
+    case 'refused':
+      return isNonEmptyString(value.client_msg_id) &&
+        REFUSAL_CODES.includes(value.code as UserRefusalCode) &&
+        isNonEmptyString(value.message)
+        ? { type: 'refused', client_msg_id: value.client_msg_id, code: value.code as UserRefusalCode, message: value.message }
+        : null;
     case 'error': {
       if (!isNonEmptyString(value.message)) return null;
       const stamp = stampOf(value);
@@ -495,7 +559,7 @@ function safeJson(text: string): unknown {
  * always fresh and never persisted. */
 export type LoggedFrame = Exclude<
   ServerFrame,
-  AuthOkFrame | ContextFrame | ControlResultFrame | ContextEventFrame | PingFrame
+  AuthOkFrame | ContextFrame | ControlResultFrame | ContextEventFrame | RefusedFrame | PingFrame
 >;
 
 export function loggedFrameSeq(frame: LoggedFrame): number {

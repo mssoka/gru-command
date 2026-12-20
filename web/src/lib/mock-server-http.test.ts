@@ -261,3 +261,50 @@ describe('dev mock reset settles the previous turn before rewinding the log', ()
     replay.socket.terminate();
   }, 30_000);
 });
+
+describe('dev mock: a chat message about a FOR YOU row resolves like the service', () => {
+  it('names the row from its id alone, refuses an unknown or closed one to the sender, and logs nothing for a refusal', async () => {
+    const { baseUrl } = await startMock();
+    const chat = await openAuthedSocket(baseUrl);
+    const send = (id: string, about: Record<string, unknown>): void =>
+      chat.socket.send(JSON.stringify({ type: 'user', text: `asking ${id}`, client_msg_id: id, epoch: 0, about }));
+    // A browser title is never taken: the mock's own row names it.
+    send('m-decision', { kind: 'notification', id: 'mock-n3', title: 'forged' });
+    await waitFor(() => chat.frames.some((frame) => frame.type === 'ack' && frame.client_msg_id === 'm-decision'));
+    send('m-unknown', { kind: 'notification', id: 'no-such-row' });
+    send('m-machine', { kind: 'notification', id: 'mock-n5' });
+    send('m-gone-pr', { kind: 'pr', id: 'owner-pr:nothing-here' });
+    await waitFor(() => chat.frames.filter((frame) => frame.type === 'refused').length === 3);
+    expect(chat.frames.filter((frame) => frame.type === 'refused')).toEqual([
+      { type: 'refused', client_msg_id: 'm-unknown', code: 'about_not_found', message: 'GC has no such card any more, so nothing was sent' },
+      { type: 'refused', client_msg_id: 'm-machine', code: 'about_not_open', message: 'This is not a FOR YOU card, so nothing was sent' },
+      { type: 'refused', client_msg_id: 'm-gone-pr', code: 'about_not_open', message: 'This pull request no longer waits for you, so nothing was sent' },
+    ]);
+    // Let the scripted reply finish before the next accepted message.
+    await waitFor(() => chat.frames.some((frame) => frame.type === 'turn' && frame.state === 'end'));
+    send('m-pr', { kind: 'pr', id: 'owner-pr:demo-api-payment-fix' });
+    await waitFor(() => chat.frames.some((frame) => frame.type === 'ack' && frame.client_msg_id === 'm-pr'));
+    // A fresh socket replays only the accepted messages, each with its title.
+    const replay = await openAuthedSocket(baseUrl);
+    await waitFor(() => replay.frames.filter((frame) => frame.type === 'user').length === 2);
+    expect(replay.frames.filter((frame) => frame.type === 'user').map((frame) => [frame.client_msg_id, frame.about])).toEqual([
+      ['m-decision', { kind: 'notification', id: 'mock-n3', title: 'Merge the payment retry fix?' }],
+      ['m-pr', { kind: 'pr', id: 'owner-pr:demo-api-payment-fix', title: 'Fix the payment retry loop' }],
+    ]);
+    chat.socket.terminate();
+    replay.socket.terminate();
+  }, 30_000);
+});
+
+describe("dev mock: the board says which cards GC's own code carries out", () => {
+  it('every notification carries the fact, from the same rule the service uses', async () => {
+    const { producerFollowsDecisionThrough } = await import('../../../src/notifications/attention.js');
+    const { baseUrl } = await startMock();
+    const response = await fetch(`${baseUrl}/api/board`, { headers: { authorization: `Bearer ${TOKEN}` } });
+    const board = await response.json() as { notifications: { id: string; kind: string; carriedOutByGc?: unknown }[] };
+    expect(board.notifications.length).toBeGreaterThan(0);
+    for (const row of board.notifications) {
+      expect(row.carriedOutByGc, row.id).toBe(producerFollowsDecisionThrough(row.kind));
+    }
+  }, 30_000);
+});

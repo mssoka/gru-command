@@ -1278,6 +1278,93 @@ describe('gru awareness — owner decisions open a follow-through wake (issue #5
     rig.awareness.dispose();
   });
 
+  it("the owner's note rides the decision line whole, past the line bound and a long title", () => {
+    const rig = boot({ wakeMode: 'action-required' });
+    const card = postCard(rig, `Merge #793? ${'x'.repeat(300)}`);
+    // FOR YOU "Add context or ask": the longest note a card takes, a line
+    // break inside it.
+    const note = `Only after the demo on Friday.\n${'n'.repeat(969)}`;
+    expect(note).toHaveLength(1_000);
+    rig.notifications.decide(card.id, 'merge', 'owner', undefined, note);
+    expect(rig.woke).toHaveLength(1);
+    const line = rig.wakeBlocks[0]!.split('\n').find((candidate) => candidate.includes(`[${card.id}]`))!;
+    expect(line).toContain('OWNER DECISION RECORDED: "Merge the PR"');
+    expect(line).toContain('follow-through owed');
+    expect(line).toContain(`the owner's note with it: ${JSON.stringify(note)}`);
+    // The title gave way, never the note.
+    expect(line).not.toContain('x'.repeat(300));
+    rig.awareness.dispose();
+  });
+
+  it("a card GC's own code carries out takes no note, so Gru is never woken for one", () => {
+    const rig = boot({ wakeMode: 'action-required' });
+    const disk = postCard(rig, 'Reclaim the disk?', 'disk.reclaim-proposal', 'info');
+    // The note is refused where it is written; nothing is recorded and no
+    // "read the note" wake exists for the producer's card.
+    expect(() => rig.notifications.decide(disk.id, 'merge', 'owner', undefined, 'Keep the newest build folder.'))
+      .toThrow(expect.objectContaining({ code: 'note_not_taken' }));
+    expect(rig.api.getNotification(disk.id)).toMatchObject({ decidedAt: null, decidedNote: null });
+    rig.notifications.decide(disk.id, 'merge', 'owner');
+    expect(rig.woke).toHaveLength(0);
+    const block = rig.awareness.prepare();
+    expect(block?.text).toContain('its producer carries this out and closes the card');
+    expect(block?.text).not.toContain('carries out the option only');
+    rig.awareness.dispose();
+  });
+
+  it("a long card id and option label never cut the owner's note, the title or the routing", () => {
+    const rig = boot({ wakeMode: 'action-required' });
+    const id = `owner-escalation:${'login-fix-saved-workspace-'.repeat(5)}`;
+    const label = 'Accept: discard the saved workspace and start again from the main branch';
+    const option = 'accept-discard-the-saved-workspace';
+    const title = 'Discard the saved workspace for the login fix?';
+    const card = rig.notifications.post({
+      id, kind: 'gru.owner-escalation', routing: 'needs-owner', severity: 'error', title, detail: 'evidence',
+      decision: { ...ownerDecision, options: [{ id: option, label, consequence: 'The workspace is gone.' }, ownerDecision.options[1]] },
+    });
+    expect(label.length + option.length).toBeGreaterThan(66);
+    const note = 'Only after Friday’s demo — keep the logs folder, and tell me which files went.';
+    rig.notifications.decide(card.id, option, 'owner', undefined, note);
+    expect(rig.woke).toHaveLength(1);
+    const line = rig.wakeBlocks[0]!.split('\n').find((candidate) => candidate.includes(`[${card.id}]`))!;
+    expect(line).toContain(`OWNER DECISION RECORDED: ${JSON.stringify(label)}`);
+    expect(line).toContain(`the owner's note with it: ${JSON.stringify(note)}`);
+    expect(line).toContain(`title=${JSON.stringify(title)}`);
+    expect(line.endsWith('(routing: needs-owner)')).toBe(true);
+    rig.awareness.dispose();
+  });
+
+  it("a long note reaches Gru whole once; the card rendered again names it in a bounded line and leaves room for the rest", () => {
+    const rig = boot();
+    const card = postCard(rig, 'Merge #799?');
+    // The longest note, in three-byte characters: about 3 KB of a 4 KB block.
+    const note = `金曜日のデモの後でだけ。${'日本語のメモ'.repeat(165)}`.slice(0, 1_000);
+    expect(note).toHaveLength(1_000);
+    rig.notifications.decide(card.id, 'merge', 'owner', undefined, note);
+    const first = rig.awareness.prepare('chat')!;
+    expect(first.text).toContain(JSON.stringify(note));
+    rig.awareness.commit(first, 'chat');
+    const stops = Array.from({ length: 6 }, (_, index) => rig.notifications.post({
+      kind: `test.machine-${index}`, routing: 'action-required', severity: 'error', title: `Machine stop ${index}`, detail: 'evidence',
+    }));
+    const again = rig.awareness.prepare('chat')!;
+    const line = again.text.split('\n').find((candidate) => candidate.includes(`[${card.id}]`))!;
+    expect(line).toContain('OWNER DECISION RECORDED: "Merge the PR"');
+    expect(line).not.toContain(note.slice(0, 40));
+    expect(line).toContain("the owner's note with it (1000 characters) was given to you whole in an earlier block");
+    expect(line.length).toBeLessThanOrEqual(400);
+    for (const stop of stops) expect(again.text).toContain(`[${stop.id}]`);
+    rig.awareness.commit(again, 'chat');
+    // The bounded line stays bounded on every later block, and survives a
+    // restart of the service.
+    rig.awareness.dispose();
+    const reborn = new GruAwareness({ dir: rig.dir, ledger: rig.api, bus: new EventBus(), wakeMode: 'never', wakeMinIntervalMs: 0 });
+    const later = reborn.prepare('chat')!;
+    expect(later.text).not.toContain(note.slice(0, 40));
+    expect(later.text).toContain('was given to you whole in an earlier block');
+    reborn.dispose();
+  });
+
   it("all mode renders a decided card once, preferring the decision line", () => {
     const rig = boot({ wakeMode: 'all' });
     const card = postCard(rig, 'Merge #789?');

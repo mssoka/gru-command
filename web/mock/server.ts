@@ -20,9 +20,12 @@ import { assertSafeTestServicePort } from '../../test/helpers/real-service.mjs';
 import { DEFAULT_MOCK_TOKEN, resolveMockExposure } from './safety.js';
 import { mockCaptureBytes, mockCaptures } from './captures.js';
 import { MockBuildStateError, handleMockJobPlanConflict, handlePlanRequest, listPlanJobs, listPlanOwnerPrs, listPlanSummaries, onPlanChange, planControl, planRepoFailure, resetPlans } from './plans.js';
+import { resolveChatAbout, type AboutNotificationRow, type AboutPrRow } from '../../src/chat/about.js';
+import { producerFollowsDecisionThrough } from '../../src/notifications/attention.js';
 import {
   parseClientFrame,
   type AttachmentChip,
+  type ChatAbout,
   type ContextControlState,
   type ControlFrame,
   type ErrorFrame,
@@ -286,7 +289,10 @@ function sampleSnapshot(): unknown {
   // items carry (the chip and the FOR GRU head must agree).
   const attached = new Set(items.flatMap((item) => item.notificationIds));
   const ownerPrs = [...(source.ownerPrs ?? []), ...listPlanOwnerPrs(repo)];
-  return { ...source, ownerPrs, plans: boardPlans(), mailbox: { items, counts: { threads: items.length, incidents: 0, notifications: boardMode === 'clear-needs-you' ? 0 : attached.size, needsGru: items.length } } };
+  // As the service's board engine: which cards GC's own code carries out
+  // (they take no note), from the same rule.
+  const notifications = source.notifications.map((row) => ({ ...row, carriedOutByGc: producerFollowsDecisionThrough(row.kind) }));
+  return { ...source, notifications, ownerPrs, plans: boardPlans(), mailbox: { items, counts: { threads: items.length, incidents: 0, notifications: boardMode === 'clear-needs-you' ? 0 : attached.size, needsGru: items.length } } };
 }
 
 /** The PLANS band (#693 phase 2), as GC's board engine projects it: the
@@ -1595,6 +1601,22 @@ function drainDeferredUsers(): void {
   }
 }
 
+/** A mock board notification in the ledger's shape, for the about
+ * resolver (the fields it reads; absent decision fields read as none). */
+function mockNotificationRecord(id: string): AboutNotificationRow | null {
+  const row = (sampleSnapshot() as BoardSnapshot).notifications.find((candidate) => candidate.id === id);
+  if (row === undefined) return null;
+  return {
+    ...row,
+    detail: row.detail ?? null,
+    decision: row.decision ?? null,
+    decidedOption: row.decidedOption ?? null,
+    decidedNote: row.decidedNote ?? null,
+    ackedAt: row.ackedAt ?? null,
+    resolvedAt: row.resolvedAt ?? null,
+  } as AboutNotificationRow;
+}
+
 /** Dedup by epoch + client_msg_id: re-received frames get a fresh ack. */
 function handleUserFrame(socket: WebSocket, frame: UserFrame): boolean {
   if (chatClients.get(socket)?.writer !== true) {
@@ -1620,12 +1642,28 @@ function handleUserFrame(socket: WebSocket, frame: UserFrame): boolean {
     send(socket, record({ type: 'ack', client_msg_id: frame.client_msg_id, seq: nextSeq() }));
     return false;
   }
+  // FOR YOU "Ask Gru": the row resolves from its id alone, by the server's
+  // own resolver over the mock board; an unknown or closed row is refused
+  // to the sender before anything is logged.
+  let about: ChatAbout | undefined;
+  if (frame.about !== undefined) {
+    const resolution = resolveChatAbout(frame.about, {
+      notification: mockNotificationRecord,
+      ownerPrs: () => ((sampleSnapshot() as BoardSnapshot).ownerPrs ?? []) as readonly AboutPrRow[],
+    });
+    if (!resolution.ok) {
+      send(socket, { type: 'refused', client_msg_id: frame.client_msg_id, code: resolution.code, message: resolution.message });
+      return false;
+    }
+    about = resolution.about;
+  }
   const loggedUser = record({
     type: 'user',
     text: frame.text,
     client_msg_id: frame.client_msg_id,
     epoch: frame.epoch,
     ...(frame.attachments !== undefined ? { attachments: frame.attachments } : {}),
+    ...(about !== undefined ? { about } : {}),
     seq: nextSeq(),
   });
   broadcastFrame(loggedUser, socket);

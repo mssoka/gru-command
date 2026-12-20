@@ -1732,7 +1732,7 @@ test.describe('notification readability — fixed long-content fixtures', () => 
     }
   });
 
-  test('Discuss with Gru opens the phone/tablet overlay with the default expanded preference', async ({ browser }) => {
+  test('Discuss with Gru carries the words into the chat and opens the phone/tablet overlay with the default expanded preference', async ({ browser }) => {
     for (const width of [390, 768] as const) {
       const page = await browser.newPage({ viewport: { width, height: 900 } });
       try {
@@ -1744,7 +1744,13 @@ test.describe('notification readability — fixed long-content fixtures', () => 
         await settled(page);
         expect(await page.locator('#console').evaluate((element) => element.classList.contains('console--chat-collapsed'))).toBe(false);
         await expect(page.locator('#chat-sheet')).toHaveAttribute('data-open', 'false');
-        await page.locator('#board-owner [data-notification-id="discuss-1"] .board-notification__discuss-open').click();
+        // FOR YOU "Add context or ask" (owner 2026-12-20): the discussion's
+        // box is out from the start; its first words go to Gru's chat with
+        // the card, so the chat must be connected and caught up.
+        await expect(page.locator('#chat-new')).toBeEnabled();
+        const discuss = page.locator('#board-owner [data-notification-id="discuss-1"] .board-ask--discuss');
+        await discuss.locator('.board-ask__box').fill('Which provider costs less at our volume?');
+        await discuss.locator('.board-ask__send').click();
         await expect(page.locator('#chat-sheet')).toHaveAttribute('data-open', 'true');
         await expect(page.locator('#chat-input')).toBeFocused();
         expect(seed.pageErrors).toEqual([]);
