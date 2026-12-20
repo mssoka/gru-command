@@ -443,8 +443,9 @@ export class PlanRoomView {
   private readonly blueprint: PlanBlueprintHost;
   /** The earlier revision the Blueprint page shows; null for the latest. */
   private shownRevision: number | null = null;
-  /** FOR YOU across the top of the page, for the plan shown (owner ruling
-   * 2026-12-19, option A): what waits on the owner, from BUILD's rows. */
+  /** FOR YOU for the plan shown (owner ruling 2026-12-19, option A): what
+   * waits on the owner, from BUILD's rows; at the head of the right column
+   * from 1100px (owner 2026-12-20), above the room under it. */
   private readonly forYou: PlanForYouBand;
   /** BUILD's FOR YOU rows, from the board's snapshot; null until the first. */
   private ownerRowsNow: readonly OwnerRow[] | null = null;
@@ -484,6 +485,11 @@ export class PlanRoomView {
   /** The Blueprint pane: what the focus goes back to when nothing else is
    * there to take it. */
   private readonly docPane: HTMLElement;
+  /** The boundary between Margo's pane and the right column, from 1100px:
+   * BUILD's chat boundary (owner 2026-12-20); plan-main.ts drives it. */
+  private readonly splitter: HTMLElement;
+  /** The room's own root: FOR YOU sits just before it under 1100px. */
+  private readonly roomRoot: HTMLElement;
   /** A press outside the open waiting list closes it. */
   private readonly outside = new AbortController();
   /** The plan whose deck the address asked for, until its first read. */
@@ -943,10 +949,21 @@ export class PlanRoomView {
       this.showRequirement(place.dataset['requirement']!);
     });
 
+    // BUILD's chat boundary between Margo's pane and the right column
+    // (owner 2026-12-20): the same words, keys and gestures; hidden under
+    // 1100px, where one pane shows at a time.
+    this.splitter = el('div', 'splitter plan-splitter');
+    this.splitter.id = 'plan-splitter';
+    this.splitter.setAttribute('role', 'separator');
+    this.splitter.setAttribute('aria-orientation', 'vertical');
+    this.splitter.setAttribute('aria-label', `Resize ${PLANNER_NAME}'s pane`);
+    this.splitter.title = 'Drag to resize · double-click to reset';
+    this.splitter.tabIndex = 0;
+
     this.panes = el('div', 'plan-room__panes');
     this.panes.hidden = true;
     this.panes.dataset['view'] = 'doc';
-    this.panes.append(talk, doc);
+    this.panes.append(talk, this.splitter, doc);
 
     // ── A phone's switch: Margo or the Blueprint, one at a time.
     this.viewSwitch = el('div', 'plan-switch');
@@ -974,6 +991,7 @@ export class PlanRoomView {
     // Two panes side by side: every reply is in view.
     window.matchMedia(PHONE_QUERY).addEventListener('change', (event) => {
       if (!event.matches) this.setUnread(0);
+      this.placeBand();
     }, { signal: this.outside.signal });
 
     // ── The deck's layer: over the page, the deck inside. While it is up
@@ -991,9 +1009,11 @@ export class PlanRoomView {
       this.closeDeck();
     });
 
-    // FOR YOU, above the room at the page's full width (owner ruling
-    // 2026-12-19, option A): BUILD's rows for the plan shown, answered
-    // under their row.
+    // FOR YOU (owner ruling 2026-12-19, option A): BUILD's rows for the
+    // plan shown, answered under their row. From 1100px it heads the right
+    // column beside Margo, as BUILD's does beside Gru (owner 2026-12-20);
+    // under it, above the room.
+    this.roomRoot = options.root;
     const bandRoot = options.forYouRoot ?? el('section');
     if (options.forYouRoot === undefined) options.root.before(bandRoot);
     this.forYou = new PlanForYouBand(bandRoot, {
@@ -1008,6 +1028,7 @@ export class PlanRoomView {
     });
 
     options.root.replaceChildren(this.notice, this.newForm, this.viewSwitch, this.panes, this.deckLayer, this.newDialog);
+    this.placeBand();
     this.router.listen(() => {
       const id = this.router.current();
       if (id !== null && id !== this.planId) void this.show(id);
@@ -1067,6 +1088,23 @@ export class PlanRoomView {
     this.chapters.dispose();
     this.logResize?.disconnect();
     this.outside.abort();
+  }
+
+  /** FOR YOU's place for the window's width: from 1100px at the head of
+   * the right column, over the Blueprint (BUILD's layout, owner
+   * 2026-12-20); under it, or while no plan is on screen, just before the
+   * room, above the switch. The DOM order is the order seen, so the keys
+   * go Margo, FOR YOU, the Blueprint where they sit side by side. What
+   * had the focus in it keeps it across the move. */
+  private placeBand(): void {
+    const band = this.forYou.root;
+    const beside = !this.panes.hidden && !window.matchMedia(PHONE_QUERY).matches;
+    if (beside ? band.nextElementSibling === this.docPane : band.nextElementSibling === this.roomRoot) return;
+    const active = band.ownerDocument.activeElement;
+    const focused = active instanceof HTMLElement && band.contains(active) ? active : null;
+    if (beside) this.panes.insertBefore(band, this.docPane);
+    else this.roomRoot.before(band);
+    focused?.focus({ preventScroll: true });
   }
 
   /** The tab woke or came back online: a stream a sleep cut off may end
@@ -1183,6 +1221,7 @@ export class PlanRoomView {
         return;
       }
       this.panes.hidden = true;
+      this.placeBand();
       this.viewSwitch.hidden = true;
       if (error instanceof PlanClientError && error.code === 'plan_not_found') {
         this.say(this.notHere('This plan is not here.'));
@@ -1213,6 +1252,7 @@ export class PlanRoomView {
     this.clearNotice();
     this.storage.setItem(LAST_PLAN_KEY, planId);
     this.panes.hidden = false;
+    this.placeBand();
     this.viewSwitch.hidden = false;
     this.renderAll();
     this.drawAlone(() => this.openChapter(planId));

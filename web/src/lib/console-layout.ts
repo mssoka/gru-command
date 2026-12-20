@@ -18,6 +18,11 @@
  * so a future resizable layout gets its own lane instead of inheriting
  * the cockpit's numbers. Junk/blocked storage degrades to the defaults —
  * a storage hiccup must never blank the cockpit.
+ *
+ * The Plan room shares the cockpit's chat width (owner 2026-12-20: one
+ * layout with BUILD): Margo's pane is the chat column, so the boundary is
+ * in the same place on both pages. PLAN has no crew rail and writes only
+ * the chat width (`saveChatWidth`).
  */
 
 import type { StorageLike } from '../theme.js';
@@ -191,6 +196,39 @@ export function savePaneSizes(
   } catch {
     /* storage blocked/quota-full — pane sizes are a convenience, never load-bearing */
   }
+}
+
+/** The rail width as stored for one breakpoint, unclamped; null when absent
+ * or junk. */
+function storedRailWidth(storage: StorageLike, breakpoint: PaneSizeBreakpoint): number | null {
+  try {
+    const raw = storage.getItem(PANE_SIZES_KEY);
+    if (raw === null || raw === '') return null;
+    const parsed: unknown = JSON.parse(raw);
+    if (typeof parsed !== 'object' || parsed === null) return null;
+    const entry = (parsed as Record<string, unknown>)[breakpoint];
+    if (typeof entry !== 'object' || entry === null) return null;
+    const rail = (entry as Record<string, unknown>)['rail'];
+    return typeof rail === 'number' && Number.isFinite(rail) && rail > 0 ? rail : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Persist the chat width alone, for a page with no crew rail (the Plan
+ * room): the rail BUILD stored stays exactly as stored, never as this
+ * window clamps it. With none stored the rail is written at its default,
+ * which BUILD clamps per window exactly as it clamps its own default
+ * (`clampPaneSizes` and `defaultPaneSizes` agree on it).
+ */
+export function saveChatWidth(
+  storage: StorageLike | null,
+  chat: number,
+  breakpoint: PaneSizeBreakpoint = COCKPIT_BREAKPOINT,
+): void {
+  if (storage === null) return;
+  savePaneSizes(storage, { chat, rail: storedRailWidth(storage, breakpoint) ?? RAIL_DEFAULT_WIDTH }, breakpoint);
 }
 
 /** Chat pane collapse is a durable preference; junk/blocked reads as

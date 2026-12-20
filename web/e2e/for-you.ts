@@ -1,9 +1,10 @@
 import type { Locator, Page } from '@playwright/test';
 
 /**
- * FOR YOU on PLAN (owner ruling 2026-12-19, option A): the band across the
- * top of the Plan page, BUILD's rows of the plan shown. The "Waiting on
- * you" chip, its list and "Answer the deck" it replaced are gone.
+ * FOR YOU on PLAN (owner ruling 2026-12-19, option A): BUILD's band of the
+ * plan shown, at the head of the right column from 1100px (owner
+ * 2026-12-20). The "Waiting on you" chip, its list and "Answer the deck"
+ * it replaced are gone.
  */
 
 /** The band's row of a kind: board, questions, conflict, build,

@@ -20,6 +20,7 @@ import { mustGet } from './ui/dom.js';
 import { mountPlanDeck } from './ui/plan-deck.js';
 import { PlanRoomView, planIdFromPath, planPath, type PlanRoomRouter } from './ui/plan-room.js';
 import { paintRoomTabCounts } from './ui/room-tab-counts.js';
+import { SplitterController } from './ui/splitters.js';
 
 const storage = safeStorage(() => window.localStorage);
 applyTheme(document, getTheme(storage));
@@ -94,6 +95,10 @@ if (token === null || token === '') {
     },
   });
   void view.start();
+  // Margo's pane is BUILD's chat column (owner 2026-12-20): the same
+  // boundary, gestures and stored width, so it sits where BUILD's chat does.
+  // PLAN has no crew rail; the rail width BUILD stored is left as it is.
+  new SplitterController({ root: mustGet('plan-room'), chatHandle: mustGet('plan-splitter'), storage });
   // FOR YOU on PLAN is BUILD's band for the plan shown (owner ruling
   // 2026-12-19, option A): the same board feed BUILD reads, pushed over
   // its socket, so the two never disagree. No request of its own.

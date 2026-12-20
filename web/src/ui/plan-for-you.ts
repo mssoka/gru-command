@@ -1,6 +1,8 @@
 /**
  * FOR YOU on PLAN (owner ruling 2026-12-19, option A): the band BUILD has,
- * across the top of the Plan page above both panes, for the plan shown.
+ * for the plan shown, where BUILD has it (owner 2026-12-20): from 1100px at
+ * the head of the right column beside Margo's pane, over the Blueprint;
+ * under 1100px above the room (the page moves it: plan-room.ts).
  *
  *   - Its head: the FOR YOU pill (coral with a pulsing dot while a question
  *     waits, green when only a ready step does), the headline "2 things
@@ -8,7 +10,7 @@
  *   - One row per thing that waits in this plan, BUILD's rows filtered to
  *     it (lib/plan-for-you.ts): its kind, the sentence in words, its age
  *     and its one button.
- *   - The answer opens under its row at the page's full width: the
+ *   - The answer opens under its row at the band's width: the
  *     decision board (the component BUILD uses), the build plan's waves
  *     lent by the Blueprint; question cards go through the deck. On a
  *     phone a board opens in the deck, full screen, one option at a time.
@@ -570,7 +572,7 @@ export class PlanForYouBand {
     this.draw();
   }
 
-  /** The answer, under its row at the page's full width. */
+  /** The answer, under its row at the band's width. */
   private unfold(line: BandLine): void {
     const panel = el('div', 'plan-fy__open');
     panel.id = `plan-fy-open-${line.kind}`;

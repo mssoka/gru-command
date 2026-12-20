@@ -18,6 +18,7 @@ import {
   loadPaneSizes,
   railWidthBounds,
   saveChatPaneCollapsed,
+  saveChatWidth,
   savePaneSizes,
 } from './console-layout.js';
 
@@ -111,6 +112,38 @@ describe('console layout — pane width model (v6)', () => {
     };
     expect(loadPaneSizes(hostile)).toBeNull();
     savePaneSizes(hostile, { chat: 1, rail: 1 }); // no throw
+  });
+
+  it('PLAN stores only the chat width: the rail BUILD stored stays as it was, and with none stored it is the default BUILD clamps as its own (2026-12-20)', () => {
+    const storage = memoryStorage();
+    saveChatWidth(storage, 500);
+    expect(loadPaneSizes(storage)).toEqual({ chat: 500, rail: RAIL_DEFAULT_WIDTH });
+    savePaneSizes(storage, { chat: 450, rail: 333 });
+    saveChatWidth(storage, 520);
+    expect(loadPaneSizes(storage)).toEqual({ chat: 520, rail: 333 });
+    // The rail is kept as stored, never as one window clamps it, and the
+    // other breakpoints' entries are kept too.
+    storage.setItem(PANE_SIZES_KEY, JSON.stringify({ cockpit: { chat: 'x', rail: 900 }, other: { chat: 1, rail: 2 } }));
+    saveChatWidth(storage, 430);
+    expect(JSON.parse(storage.getItem(PANE_SIZES_KEY)!)).toEqual({ cockpit: { chat: 430, rail: 900 }, other: { chat: 1, rail: 2 } });
+    // A junk rail is not kept.
+    storage.setItem(PANE_SIZES_KEY, JSON.stringify({ cockpit: { chat: 430, rail: -4 } }));
+    saveChatWidth(storage, 440);
+    expect(loadPaneSizes(storage)).toEqual({ chat: 440, rail: RAIL_DEFAULT_WIDTH });
+    // No store, or a blocked one: nothing thrown.
+    saveChatWidth(null, 1);
+    const blocked = {
+      getItem: () => {
+        throw new Error('blocked');
+      },
+      setItem: () => {
+        throw new Error('blocked');
+      },
+      removeItem: () => {
+        throw new Error('blocked');
+      },
+    };
+    saveChatWidth(blocked, 1);
   });
 });
 

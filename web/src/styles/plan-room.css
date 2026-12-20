@@ -1,9 +1,11 @@
 /* ------------------------------------------------------------------ */
 /* The Plan room page (#693, look C "Chapters", owner ruling          */
 /* 2026-12-19): the planner's conversation | the Blueprint as six     */
-/* chapters. Two panes that fill the window from 1100px; below it a   */
-/* Margo | Blueprint switch shows one at a time. What waits on the    */
-/* owner is a chip in the Blueprint's header. Tokens and the shared   */
+/* chapters. From 1100px it is BUILD's layout (owner 2026-12-20):     */
+/* Margo's pane pinned on the left as BUILD's chat is, BUILD's drag   */
+/* boundary, FOR YOU and the Blueprint in the right column ("One      */
+/* layout with BUILD" below). Below 1100px a Margo | Blueprint switch */
+/* shows one at a time, FOR YOU above it. Tokens and the shared       */
 /* pieces (pp-btn, pp-chip, md-*) come from components.css.           */
 /* ------------------------------------------------------------------ */
 
@@ -221,8 +223,10 @@
   gap: 10px;
   min-height: 160px;
   max-height: calc(100vh - var(--chrome-h, 72px) - 260px);
+  /* No overscroll-behavior: contain, as Gru's log has none: a log with
+     nothing to scroll would swallow the wheel (owner 2026-12-20, "why
+     can't I scroll within these?"), and at its ends the page moves on. */
   overflow-y: auto;
-  overscroll-behavior: contain;
   scroll-behavior: smooth;
   padding: 2px 2px 6px;
   min-width: 0;
@@ -439,9 +443,11 @@
   padding: 14px 16px 16px;
   overflow-anchor: none;
   /* What stands over the chapter (the Challenge's ask or its card) can
-     leave the chapter no room on a short screen: then the pane scrolls. */
+     leave the chapter no room on a short screen: then the pane scrolls.
+     Not overscroll-behavior: contain: with nothing to scroll the pane
+     swallowed the wheel and the page could not move under the pointer
+     (owner 2026-12-20). */
   overflow-y: auto;
-  overscroll-behavior: contain;
 }
 .plan-doc > * { flex: none; min-width: 0; }
 /* Takes the focus back when the deck closes on nothing left. */
@@ -707,8 +713,9 @@
 .plan-chapter__panel {
   flex: 1 1 auto;
   min-height: 0;
+  /* A chapter that fits has nothing to scroll: no contain, or the wheel
+     over it would not move the page (owner 2026-12-20). */
   overflow-y: auto;
-  overscroll-behavior: contain;
   display: flex;
   flex-direction: column;
   gap: 14px;
@@ -1193,16 +1200,6 @@ body.plan-deck-open { overflow: hidden; }
     max-height: max(50dvh, calc(100dvh - var(--chrome-h, 72px) - 210px));
   }
 }
-@media (max-height: 719px) and (min-width: 1100px) {
-  /* Both panes: hers stays on screen, composer and all, as the page scrolls. */
-  .plan-talk {
-    position: sticky;
-    top: calc(var(--chrome-h, 72px) + 16px);
-    align-self: start;
-    box-sizing: border-box;
-    height: calc(100dvh - var(--chrome-h, 72px) - 32px);
-  }
-}
 @media (max-width: 1099px) {
   /* Margo's own view keeps the window's height: her log scrolls in itself
      and the composer stays on screen, the page put. */
@@ -1212,4 +1209,92 @@ body.plan-deck-open { overflow: hidden; }
 @media (max-width: 640px) {
   .plan-room { height: auto; min-height: calc(100dvh - var(--chrome-h, 72px) - 24px); }
   .plan-room:has(.plan-room__panes[data-view='talk']) { height: calc(100dvh - var(--chrome-h, 72px) - 24px); min-height: 0; }
+}
+
+/* ── One layout with BUILD (owner 2026-12-20: "we don't want users to
+   learn 2 layouts. margo should be on the left. and for you and blue
+   print should take the remaining space on the right. like we do in the
+   build section") ──
+   From 1100px, BUILD's cockpit breakpoint: Margo's pane is BUILD's chat
+   pane, a card pinned under the bar at the window's height, her log
+   scrolling inside it; then BUILD's 4px drag boundary; then the right
+   column: FOR YOU (moved there by plan-room.ts) over the Blueprint. The
+   width is BUILD's stored chat width (--pane-chat-width, written by the
+   splitter controller on #plan-room), so the boundary is where BUILD's
+   is. The right column moves with the page: folded, the Blueprint fits
+   what FOR YOU leaves of the window (plan-for-you.css); an answer open
+   under its row lengthens the page, and Margo stays where she is. Her
+   pane never moves as the page scrolls: it sticks where it starts. */
+@media (min-width: 1100px) {
+  .plan-room { height: auto; min-height: 0; }
+  .plan-room__panes {
+    flex: none;
+    grid-template-columns: var(--pane-chat-width, 432px) 4px minmax(0, 1fr);
+    grid-template-rows: auto auto;
+    grid-template-areas: 'talk split fy' 'talk split doc';
+    align-items: start;
+    border: 0;
+    border-radius: 0;
+    background: none;
+    box-shadow: none;
+    overflow: visible;
+  }
+  .plan-room[data-pane-dragging] { user-select: none; }
+  .plan-room__panes > .plan-talk {
+    grid-area: talk;
+    position: sticky;
+    top: calc(var(--chrome-h, 72px) + 16px);
+    box-sizing: border-box;
+    height: calc(100vh - var(--chrome-h, 72px) - 32px);
+    height: calc(100dvh - var(--chrome-h, 72px) - 32px);
+    /* BUILD's chat card. */
+    border: var(--outline);
+    border-radius: var(--radius-lg);
+    background: var(--card);
+    box-shadow: var(--shadow-card);
+  }
+  .plan-room__panes > .plan-splitter {
+    grid-area: split;
+    display: block;
+    align-self: stretch;
+  }
+  .plan-room__panes > .plan-fy {
+    grid-area: fy;
+    margin-bottom: 16px;
+  }
+  .plan-room__panes > .plan-doc {
+    grid-area: doc;
+    box-sizing: border-box;
+    border: var(--outline);
+    border-radius: var(--radius-lg);
+    background: var(--paper);
+    box-shadow: var(--shadow-card);
+  }
+}
+/* The boundary follows the pointer directly while dragged; a key or a
+   reset moves it as BUILD's does. */
+/* Up to 1440px the Blueprint gives up some of its own padding: Margo at
+   BUILD's 420px left a 1280px window's build plan 20px short of three
+   220px waves side by side (review 2026-12-19: 1280 keeps its columns),
+   and at 1100px the road broke "Requirements" mid-word. */
+@media (min-width: 1100px) and (max-width: 1439.98px) {
+  .plan-room__panes > .plan-doc { padding-inline: 8px; }
+  .plan-room__panes > .plan-doc > .plan-chapter { padding-inline: 16px; }
+}
+@media (min-width: 1100px) and (prefers-reduced-motion: no-preference) {
+  .plan-room__panes { transition: grid-template-columns 0.18s ease; }
+  .plan-room[data-pane-dragging] .plan-room__panes { transition: none; }
+}
+/* A window 720px tall or more: Margo's pane and the Blueprint end at the
+   same line, the window's foot less the page's padding; with no FOR YOU
+   the Blueprint is as tall as her pane. A FOR YOU of many rows leaves it
+   440px at least, the room's old floor, and the page scrolls to the rest.
+   Shorter windows: the Blueprint takes its own height and the page
+   scrolls (Short windows, above). */
+@media (min-width: 1100px) and (min-height: 720px) {
+  .plan-room__panes > .plan-doc {
+    height: calc(100vh - var(--chrome-h, 72px) - 32px);
+    height: calc(100dvh - var(--chrome-h, 72px) - 32px);
+    min-height: 440px;
+  }
 }

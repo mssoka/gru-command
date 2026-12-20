@@ -1,7 +1,9 @@
 /* ── FOR YOU on PLAN (owner ruling 2026-12-19, option A) ─────────────
- * BUILD's band, across the top of the Plan page above both panes, at the
- * page's full width: the pill, the headline, the rest of BUILD's band,
- * then one folded row per thing that waits in the plan shown. Coral for a
+ * BUILD's band, where BUILD has it (owner 2026-12-20): from 1100px at the
+ * head of the right column, beside Margo's pane and over the Blueprint;
+ * under 1100px above the room. The pill, the headline, the rest of
+ * BUILD's band, then one folded row per thing that waits in the plan
+ * shown. Coral for a
  * question only the owner can answer, green for one step from the owner,
  * yellow for an answer someone is on (as on BUILD). Nothing waiting is
  * one thin dashed line. */
@@ -143,7 +145,7 @@
 .plan-fy__row,
 .plan-fy__open { scroll-margin-top: calc(var(--chrome-h, 72px) + 8px); }
 
-/* The answer, under its row, at the page's full width. */
+/* The answer, under its row, at the band's width. */
 .plan-fy__open {
   display: grid;
   gap: 8px;
@@ -185,27 +187,27 @@
   color: var(--ink);
   font-size: 14px;
 }
-/* Where the room fits the window it is 28px, in the page's top padding,
-   so the room keeps nearly the height it has without the band (How it
-   works' road reads there at full size: plan-flow.spec). */
+/* Where the Blueprint fits the window the line is 28px with 8px under
+   it, so the chapter keeps nearly the height it has without the band
+   (How it works' road reads there at full size: plan-flow.spec). Its top
+   is level with Margo's pane. */
 @media (min-width: 1100px) and (min-height: 720px) {
-  .plan-fy[data-state='clear'] { margin: -8px 0; padding: 2px 12px; }
+  .plan-room__panes > .plan-fy[data-state='clear'] { margin-bottom: 8px; padding: 2px 12px; }
   .plan-fy[data-state='clear'] .plan-fy__pill { padding: 1px 10px; font-size: 11px; }
   .plan-fy[data-state='clear'] .plan-fy__headline { line-height: 1.2; }
 }
 
-/* The room under the band fits what is left of the window while the band
-   is folded; an open answer grows the band and the page scrolls (the room
-   keeps its height). */
+/* The Blueprint under the band fits what the folded band leaves of the
+   window, ending level with Margo's pane; an open answer grows the band
+   and the page scrolls (the Blueprint keeps its height, Margo stays). */
 @media (min-width: 1100px) and (min-height: 720px) {
-  .plan-main:has(> .plan-fy:not([hidden])) > .plan-room {
+  .plan-room__panes:has(> .plan-fy:not([hidden])) > .plan-doc {
     height: calc(100vh - var(--chrome-h, 72px) - var(--plan-fy-h, 0px) - 48px);
     height: calc(100dvh - var(--chrome-h, 72px) - var(--plan-fy-h, 0px) - 48px);
   }
-  /* The thin line takes 8px of the padding above it and of the gap under it. */
-  .plan-main:has(> .plan-fy[data-state='clear']:not([hidden])) > .plan-room {
-    height: calc(100vh - var(--chrome-h, 72px) - var(--plan-fy-h, 0px) - 32px);
-    height: calc(100dvh - var(--chrome-h, 72px) - var(--plan-fy-h, 0px) - 32px);
+  .plan-room__panes:has(> .plan-fy[data-state='clear']:not([hidden])) > .plan-doc {
+    height: calc(100vh - var(--chrome-h, 72px) - var(--plan-fy-h, 0px) - 40px);
+    height: calc(100dvh - var(--chrome-h, 72px) - var(--plan-fy-h, 0px) - 40px);
   }
 }
 
@@ -215,17 +217,12 @@
   .plan-fy__row { padding-top: 4px; padding-bottom: 4px; }
 }
 
-/* Margo's pane under the band: what the band leaves of the window, so her
-   composer is on screen from the top; never less than a window under the
-   bar, up to 320px, so a short window with a tall band keeps her readable
-   and the page scrolls past the band to her composer (plan-room.css).
-   A short desktop window: her pane, sticky beside the chapter. */
-@media (max-height: 719px) and (min-width: 1100px) {
-  .plan-main:has(> .plan-fy:not([hidden])) .plan-talk {
-    height: max(calc(100dvh - var(--chrome-h, 72px) - var(--plan-fy-h, 0px) - 48px), min(calc(100dvh - var(--chrome-h, 72px) - 32px), 320px));
-  }
-}
-/* Under 1100px: Margo's own view. */
+/* Under 1100px, Margo's own view under the band: what the band leaves of
+   the window, so her composer is on screen from the top; never less than
+   a window under the bar, up to 320px, so a short window with a tall band
+   keeps her readable and the page scrolls past the band to her composer
+   (plan-room.css). From 1100px her pane is beside the band, the window's
+   height (plan-room.css, "One layout with BUILD"). */
 @media (max-width: 1099px) {
   .plan-main:has(> .plan-fy:not([hidden])) > .plan-room:has(.plan-room__panes[data-view='talk']) {
     height: max(calc(100dvh - var(--chrome-h, 72px) - var(--plan-fy-h, 0px) - 48px), min(calc(100dvh - var(--chrome-h, 72px) - 32px), 320px));
