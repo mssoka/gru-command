@@ -425,4 +425,48 @@ test.describe("Gru's How it works", () => {
     await expect(page.locator(`${LAYER} .plan-flow__talk-status`)).toHaveText('Sent. Gru answers in the chat, under your question.');
     await shot(page, 'ask-after-1440-dark');
   });
+
+  test('Ask Gru by keyboard keeps the focus on Ask Gru while the question goes and after, sent or refused; Escape closes the step, then the view', async ({ page }) => {
+    // Holds Ask Gru's chat frame until let go (`__send`), or sends it about
+    // a drawing GC does not have, so GC refuses it (`__refuse`).
+    await page.addInitScript(() => {
+      const w = window as unknown as { __refuse: boolean; __held: (() => void)[]; __send: () => void };
+      w.__refuse = false;
+      w.__held = [];
+      w.__send = () => { for (const go of w.__held.splice(0)) go(); };
+      const send = WebSocket.prototype.send;
+      WebSocket.prototype.send = function (this: WebSocket, data: string | ArrayBufferLike | Blob | ArrayBufferView) {
+        const frame = typeof data === 'string' && data.includes('"explainer"') ? JSON.parse(data) as { about?: { kind?: string; id?: string } } : null;
+        if (frame?.about?.kind !== 'explainer') return send.call(this, data);
+        if (w.__refuse) frame.about.id = 'exp-000000000000';
+        w.__held.push(() => send.call(this, JSON.stringify(frame)));
+      };
+    });
+    await ready(page);
+    const card = await cardDrawn(page);
+    const open = card.getByRole('button', { name: `Open ${TITLE}` });
+    const layer = page.locator(LAYER);
+    for (const refused of [false, true]) {
+      await page.evaluate((on) => { (window as unknown as { __refuse: boolean }).__refuse = on; }, refused);
+      await open.click();
+      await layer.locator('.plan-flow__step[data-step="review"]').click();
+      await page.getByRole('textbox', { name: 'Ask Gru about this step' }).fill('What does Perkins look at first?');
+      const ask = page.getByRole('button', { name: 'Ask Gru about: Perkins passes it?' });
+      await ask.focus();
+      await page.keyboard.press('Enter');
+      const status = layer.locator('.plan-flow__talk-status');
+      await expect(status).toHaveText('Sending to Gru…');
+      await expect(ask, 'while it goes').toBeFocused();
+      await expect(ask).toHaveAttribute('aria-disabled', 'true');
+      await page.evaluate(() => (window as unknown as { __send: () => void }).__send());
+      await expect(status).toHaveText(refused ? /^Not sent: / : 'Sent. Gru answers in the chat, under your question.');
+      await expect(ask, 'after').toBeFocused();
+      await expect(ask).not.toHaveAttribute('aria-disabled');
+      await page.keyboard.press('Escape');
+      await expect(layer.locator('.plan-flow__panel'), 'Escape closes the step').toBeHidden();
+      await page.keyboard.press('Escape');
+      await expect(layer, 'Escape closes the view').toHaveCount(0);
+      await expect(open).toBeFocused();
+    }
+  });
 });

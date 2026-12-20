@@ -761,14 +761,17 @@ learn).
   or three ways a decision goes, or "Here it ends."), then **Ask Gru
   about this step**: a box whose words go to Gru's chat
   (`ChatClient.ask` with `about: {kind: "explainer", id, step}`;
-  ⌘/Ctrl+Enter sends). While it goes the line says "Sending to Gru…"
+  ⌘/Ctrl+Enter sends). While it goes Ask Gru rests (off, but keeping
+  the focus, as the Plan page's buttons do) and the line says "Sending to Gru…"
   (and, after 20 s with no answer, that Gru has not confirmed it yet);
   once the chat takes it the box empties, the line says "Sent. Gru
   answers in the chat, under your question." and **Go to the chat**
   puts the view away and puts the focus in the chat's box. A refusal or
   a chat that is not connected keeps the words and says what happened.
   The bubble's chip reads "🗺 About: <drawing> · <step>".
-- **Focus and keys.** Escape closes the step's panel, then the view;
+- **Focus and keys.** Escape closes the step's panel, then the view, also
+  after a send, a pick at a decision, or ‹ and › reaching an end (the
+  focus never falls to the page: [PLAN-ROOM.md](./PLAN-ROOM.md));
   closing gives the focus back to the button that opened it, or, when
   the chat drew the card again meanwhile, to that drawing's Open button
   as the chat shows it now. The view belongs to the drawing, not to the

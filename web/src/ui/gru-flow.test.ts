@@ -181,7 +181,9 @@ describe('Ask Gru about this step', () => {
     askButton().click();
     expect(status()).toBe('Sending to Gru…');
     expect(box().readOnly).toBe(true);
-    expect(askButton().disabled).toBe(true);
+    // Resting, not disabled, so it keeps the focus; a second press sends nothing more.
+    expect([askButton().disabled, askButton().getAttribute('aria-disabled')]).toEqual([false, 'true']);
+    askButton().click();
     await settle();
     expect(h.asks.map(([text, step]) => [text, step.id])).toEqual([['What does Perkins look at first?', 'review']]);
     expect(status()).toBe('Sent. Gru answers in the chat, under your question.');
@@ -219,7 +221,7 @@ describe('Ask Gru about this step', () => {
     expect(status()).toBe('Not sent: Gru no longer has this drawing, so nothing was sent Your words are still here.');
     expect(box().value).toBe('Still there?');
     expect(box().readOnly).toBe(false);
-    expect(askButton().disabled).toBe(false);
+    expect([askButton().disabled, askButton().getAttribute('aria-disabled')]).toEqual([false, null]);
     expect(toChatButton().hidden).toBe(true);
   });
 
@@ -234,7 +236,7 @@ describe('Ask Gru about this step', () => {
     askButton().click();
     expect(status()).toBe('Not sent: Gru’s chat is not connected, so nothing was sent. Your words are still here.');
     expect(box().value).toBe('Hello?');
-    expect(askButton().disabled).toBe(false);
+    expect([askButton().disabled, askButton().getAttribute('aria-disabled')]).toEqual([false, null]);
   });
 
   it('no answer for a while: the line says Gru has not confirmed it yet', async () => {

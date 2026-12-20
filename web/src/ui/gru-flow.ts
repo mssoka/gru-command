@@ -240,7 +240,7 @@ export class GruFlow extends FlowDiagram {
   /** The words go to Gru's chat about this step. They are put away only
    * when they are still what the box holds; a failure keeps them. */
   private async send(talk: Talk, step: FlowStep, toChat: HTMLButtonElement): Promise<void> {
-    if (talk.buttons.some((button) => button.disabled)) return;
+    if (this.talkHeld(talk)) return;
     const text = talk.box.value.trim();
     if (text === '') {
       talk.status.textContent = EMPTY_ASK_LINE;
@@ -255,7 +255,7 @@ export class GruFlow extends FlowDiagram {
       this.tell(talk, `Not sent: ${askFailure(error)} Your words are still here.`, { lead: `Your question about “${step.title}” was not sent: ${askFailure(error)}`, words: text });
       return;
     }
-    for (const button of talk.buttons) button.disabled = true;
+    this.holdTalk(talk, true);
     talk.box.readOnly = true;
     talk.status.textContent = 'Sending to Gru…';
     // No ack and no refusal for a while (Gru's session may be starting):
@@ -274,7 +274,7 @@ export class GruFlow extends FlowDiagram {
     } finally {
       clearTimeout(wait);
       talk.box.readOnly = false;
-      for (const button of talk.buttons) button.disabled = false;
+      this.holdTalk(talk, false);
     }
   }
 

@@ -499,11 +499,18 @@ describe("a step's panel", () => {
     vi.mocked(actions.say).mockImplementationOnce(() => new Promise<void>((resolve) => { release = resolve; }));
     type(box, 'Make it instant.');
     buttonIn('.plan-flow__talk', 'Change this step').click();
-    expect([...document.querySelectorAll<HTMLButtonElement>('.plan-flow__talk button')].map((button) => button.disabled)).toEqual([true, true]);
+    // Resting, not disabled: the pressed button keeps the focus (a
+    // disabled one drops it to the page in a browser: plan-flow.spec.ts).
+    const resting = (): (string | null)[] => [...document.querySelectorAll<HTMLButtonElement>('.plan-flow__talk button')].map((button) => (button.disabled ? 'disabled' : button.getAttribute('aria-disabled')));
+    expect(resting()).toEqual(['true', 'true']);
     expect($('.plan-flow__talk-status').textContent).toBe('Sending…');
+    // A second press while it goes sends nothing more.
+    buttonIn('.plan-flow__talk', 'Change this step').click();
+    buttonIn('.plan-flow__talk', 'Ask Margo about this step').click();
+    expect(actions.say).toHaveBeenCalledTimes(1);
     release();
     await vi.waitFor(() => expect(box.value).toBe(''));
-    expect([...document.querySelectorAll<HTMLButtonElement>('.plan-flow__talk button')].map((button) => button.disabled)).toEqual([false, false]);
+    expect(resting()).toEqual([null, null]);
     type(box, 'Why a minute?');
     buttonIn('.plan-flow__talk', 'Ask Margo about this step').click();
     await vi.waitFor(() => expect(actions.say).toHaveBeenCalledTimes(2));
@@ -624,6 +631,27 @@ describe("a step's panel", () => {
     toggle.dispatchEvent(new Event('change'));
     expect($('.plan-flow__panel').hidden).toBe(true);
     expect($('.plan-flow').classList.contains('is-open')).toBe(false);
+  });
+
+  it('the focus in the panel of a step Margo takes out goes to Play, never to the page', () => {
+    openLarge();
+    step('home').focus();
+    step('home').dispatchEvent(new MouseEvent('click', { detail: 0, bubbles: true }));
+    expect(document.activeElement?.className).toBe('plan-flow__p-title');
+    const fewer = { ...base, flow: { ...base.flow!, steps: base.flow!.steps.filter((one) => one.id !== 'home').map((one) => (one.next === 'home' ? { ...one, next: 'end' } : one)) } };
+    part.update(view(fewer, WAITING()));
+    expect($('.plan-flow__panel').hidden).toBe(true);
+    expect(document.activeElement).toBe($('.plan-flow__play'));
+  });
+
+  it('the focus on a step Margo takes out goes to the steps\' Tab stop, never to the page', () => {
+    openLarge();
+    step('home').focus();
+    const fewer = { ...base, flow: { ...base.flow!, steps: base.flow!.steps.filter((one) => one.id !== 'home').map((one) => (one.next === 'home' ? { ...one, next: 'end' } : one)) } };
+    part.update(view(fewer, WAITING()));
+    expect(document.querySelector('.plan-flow__step[data-step="home"]')).toBeNull();
+    expect(document.activeElement).toBe(document.querySelector('.plan-flow__step[tabindex="0"]'));
+    expect(document.activeElement?.closest('.plan-flow__steps')).not.toBeNull();
   });
 
   it('words typed on a step Margo takes out stay on show, with its name, until put away', () => {

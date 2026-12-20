@@ -1011,6 +1011,7 @@ export abstract class FlowDiagram {
     const layout = layoutFlow(flow, this.behind);
     const from = this.frame;
     this.layout = layout;
+    const focusedStep = [...this.nodes].find(([, node]) => node.button === document.activeElement)?.[0] ?? null;
     const steps = new Map(flow.steps.map((step) => [step.id, step] as const));
     for (const [id, node] of this.nodes) {
       if (!steps.has(id)) {
@@ -1028,6 +1029,11 @@ export abstract class FlowDiagram {
     this.stepsGroup.setAttribute('aria-label', `The steps, in order (${order.length})`);
     if (this.roving === null || !order.includes(this.roving)) this.roving = order[0] ?? null;
     this.paintRoving();
+    // A step's button with the focus is gone (taken out, or behind the
+    // scenes put away): the steps' Tab stop takes it, never the page.
+    if (focusedStep !== null && !order.includes(focusedStep)) {
+      (this.roving === null ? this.homeInView() : this.nodes.get(this.roving)!.button).focus({ preventScroll: true });
+    }
     this.makeLanes();
     this.makeRoads(layout);
     this.play = keepPlay(this.play, layout.graph);
@@ -1358,11 +1364,19 @@ export abstract class FlowDiagram {
   private paintMore(): void {
     const { scrollLeft, scrollWidth, clientWidth } = this.view;
     const scrolls = scrollWidth > clientWidth + 2;
+    const focused = document.activeElement;
     this.moreLeft.hidden = !scrolls;
     this.moreRight.hidden = !scrolls;
     this.moreLeft.disabled = scrollLeft <= 2;
     this.moreRight.disabled = scrollLeft + clientWidth >= scrollWidth - 2;
     this.view.classList.toggle('is-wide', scrolls);
+    // ‹ or › turned off at its end (or gone, the road whole) with the focus
+    // on it would drop the focus to the page: the other way takes it, or
+    // with the road whole, Play (Expand in the Blueprint).
+    for (const [more, other] of [[this.moreLeft, this.moreRight], [this.moreRight, this.moreLeft]] as const) {
+      if (focused !== more || !(more.hidden || more.disabled)) continue;
+      (other.hidden || other.disabled ? this.homeInView() : other).focus({ preventScroll: true });
+    }
   }
 
   // ── States ──
@@ -1519,6 +1533,8 @@ export abstract class FlowDiagram {
 
   private close(returnFocus: boolean): void {
     const was = this.selected;
+    const active = document.activeElement;
+    const hadFocus = active instanceof Node && this.panel.contains(active);
     this.selected = null;
     this.factsSig = '';
     this.talk?.wrap.remove();
@@ -1529,6 +1545,10 @@ export abstract class FlowDiagram {
     }
     this.paintMode();
     if (returnFocus && was !== null) this.nodes.get(was)?.button.focus();
+    // Closed by a read (a new version took its step out) with the focus
+    // in it: the focus would fall to the page, where no key reaches the
+    // view.
+    else if (hadFocus) this.homeInView().focus({ preventScroll: true });
   }
 
   private fillPanel(id: string, newStep: boolean): void {
@@ -1565,8 +1585,20 @@ export abstract class FlowDiagram {
 
     this.stepBefore = before;
     this.stepAfter = after;
+    const navFocus = [this.backButton, this.onButton].find((button) => button === document.activeElement);
     this.backButton.disabled = before === null;
     this.onButton.disabled = after === null;
+    // Turned off under the focus (Play took the panel to an end): the
+    // step's title takes it, as when Step before or after is pressed.
+    if (navFocus?.disabled === true) {
+      this.panelBody.querySelector<HTMLElement>('.plan-flow__p-title')?.focus({ preventScroll: true });
+    }
+  }
+
+  /** Where the focus goes when what held it in the diagram goes: Play in
+   * the large view, Expand in the Blueprint. */
+  private homeInView(): HTMLElement {
+    return this.large ? this.playButton : this.largeButton;
   }
 
   /** Say how a write went: in its panel while that is shown; a failure
@@ -1574,6 +1606,25 @@ export abstract class FlowDiagram {
   protected tell(talk: Talk, words: string, elsewhere: Note | null): void {
     talk.status.textContent = words;
     if (elsewhere !== null && !(talk.wrap.isConnected && !this.panel.hidden)) this.addNote(elsewhere);
+  }
+
+  /** A write about a step is on its way (`held`) or done. Its buttons rest
+   * meanwhile: they say so (aria-disabled, drawn as off) and a press does
+   * nothing ({@link talkHeld}), but they are never disabled, so the one
+   * pressed keeps the focus. A disabled button drops the focus to the page
+   * in Chromium, where Escape reaches neither the step's panel nor the
+   * large view; on the button, a screen reader hears it rest and the
+   * status line under it say how the write went. */
+  protected holdTalk(talk: Talk, held: boolean): void {
+    for (const button of talk.buttons) {
+      if (held) button.setAttribute('aria-disabled', 'true');
+      else button.removeAttribute('aria-disabled');
+    }
+  }
+
+  /** Whether a write about the step is on its way: a second press waits. */
+  protected talkHeld(talk: Talk): boolean {
+    return talk.buttons.some((button) => button.getAttribute('aria-disabled') === 'true');
   }
 
   // ── Play ──
@@ -1743,6 +1794,8 @@ export abstract class FlowDiagram {
     }
     // At a decision: the ways on, as buttons.
     const asking = play.asking;
+    const focused = document.activeElement;
+    const heldWay = focused instanceof HTMLElement && this.branchBox.contains(focused) ? focused.textContent : null;
     if (asking !== null && layout !== null) {
       this.branchBox.replaceChildren(...(layout.graph.out.get(asking) ?? []).map((way) => {
         const button = el('button', 'plan-flow__btn plan-flow__btn--way', way.label ?? '');
@@ -1754,6 +1807,14 @@ export abstract class FlowDiagram {
     } else {
       this.branchBox.replaceChildren();
       this.branchBox.hidden = true;
+    }
+    // A way's button held the focus: the same way keeps it when the ways
+    // are drawn again; once picked (the ways go), what goes on from here
+    // takes it, Pause while Play walks, else Next step, as the caption
+    // says. Never the page, where no key reaches the view.
+    if (heldWay !== null) {
+      const same = [...this.branchBox.querySelectorAll('button')].find((button) => button.textContent === heldWay);
+      (same ?? (this.playing ? this.playButton : this.nextButton)).focus({ preventScroll: true });
     }
     this.paintNames();
     if (this.moving === null) this.placeToken();
@@ -2129,13 +2190,13 @@ class BlueprintFlow extends FlowDiagram implements BlueprintPartHandle {
   private async send(talk: Talk, intent: 'change' | 'ask', title: string): Promise<void> {
     const view = this.current;
     const text = talk.box.value.trim();
-    if (view === null) return;
+    if (view === null || this.talkHeld(talk)) return;
     if (text === '') {
       talk.status.textContent = intent === 'change' ? 'Say what should happen here first.' : 'Write your question first.';
       talk.box.focus();
       return;
     }
-    for (const button of talk.buttons) button.disabled = true;
+    this.holdTalk(talk, true);
     talk.status.textContent = 'Sending…';
     try {
       await view.actions.say(text, { kind: 'step', key: talk.stepId, intent, revision: view.blueprint.revision });
@@ -2148,7 +2209,7 @@ class BlueprintFlow extends FlowDiagram implements BlueprintPartHandle {
       const why = error instanceof Error ? error.message : String(error);
       this.tell(talk, `Not sent: ${why}`, { lead: `Your words about “${title}” were not sent: ${why}`, words: text });
     } finally {
-      for (const button of talk.buttons) button.disabled = false;
+      this.holdTalk(talk, false);
     }
   }
 }
