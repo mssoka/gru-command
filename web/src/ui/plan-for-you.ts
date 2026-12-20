@@ -36,7 +36,7 @@ import {
   type BandKind,
   type BandLine,
 } from '../lib/plan-for-you.js';
-import { ownerHiddenWords, ownerWindow, type OwnerPlanRow, type OwnerPrRow } from '../lib/owner-band.js';
+import { liveOwnerRows, ownerHiddenWords, ownerWindow, type OwnerPlanRow, type OwnerPrRow } from '../lib/owner-band.js';
 import { el } from './dom.js';
 
 /** Under this width a board opens in the deck, full screen (plan-board.css
@@ -632,6 +632,16 @@ export class PlanForYouBand {
     }
     if (this.ageTimer !== null) return;
     this.ageTimer = setInterval(() => {
+      // A no-checks ready row lapsed with no newer snapshot: drop it here
+      // too (BUILD's row model, owner-band.ts prRowLapsed).
+      const input = this.input;
+      if (input !== null) {
+        const live = liveOwnerRows(input.rows, Date.now());
+        if (live !== input.rows) {
+          this.update({ ...input, rows: live });
+          return;
+        }
+      }
       for (const parts of this.parts.values()) {
         if (parts.line !== null) parts.age.textContent = bandAge(parts.line);
       }

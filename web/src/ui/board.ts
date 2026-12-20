@@ -104,7 +104,11 @@ import {
   ownerHiddenLabel,
   ownerNoticeGuidance,
   ownerRows,
+  ownerRowsLapseAt,
   ownerWindow,
+  prReadyChecksEvidence,
+  prReadyNote,
+  prReadyWords,
   recommendedOptionId,
   safeOwnerLinkUrl,
   safePrUrl,
@@ -392,6 +396,9 @@ export class BoardView {
    * per render and refreshed by one shared ticker. */
   private readonly ageNodes = new Set<HTMLElement>();
   private ageTimer: ReturnType<typeof setInterval> | null = null;
+  /** When FOR YOU's rows next change by the clock alone (a no-checks ready
+   * row lapsing); the age ticker re-renders the last snapshot then. */
+  private ownerLapseAt: number | null = null;
   /** E7: notification receipts + acks ride the board client (optional —
    * the mock feed carries ack-ready rows without a client; rebound on
    * re-pair). */
@@ -1251,6 +1258,7 @@ export class BoardView {
   private renderOwnerActions(snapshot: BoardSnapshot): void {
     const mount = this.ownerMount;
     const rows = ownerRows(snapshot);
+    this.ownerLapseAt = ownerRowsLapseAt(rows);
     // Focus preservation: a snapshot push re-renders the band; a focused
     // control keeps its place (stable action ids make it the same
     // control, not a lookalike).
@@ -2071,12 +2079,9 @@ export class BoardView {
     );
     // The three facts the evidence line proves, in plain words; the exact
     // evidence (repo, head, observation age) stays on the line below them.
+    // A pull request that runs no checks says so, and what was run instead.
     const ticks = el('div', 'board-owner__ticks');
-    ticks.append(
-      el('span', 'board-owner__tick', 'Reviewed and approved'),
-      el('span', 'board-owner__tick', 'Checks are green'),
-      el('span', 'board-owner__tick', 'Can be merged'),
-    );
+    ticks.append(...prReadyWords(pr).map((words) => el('span', 'board-owner__tick', words)));
     const facts = el('div', 'board-owner__facts');
     // A heist of a plan names it, as its job row does (#693 phase 3): two
     // heists of one name in two plans are told apart.
@@ -2093,10 +2098,12 @@ export class BoardView {
       el(
         'div',
         'board-owner__meta lbl',
-        `📦 ${pr.repo} · review approved @ ${pr.sha.slice(0, 8)} · CI green at that head · mergeable · observed ${formatAge(pr.checkedAt)} ago`,
+        `📦 ${pr.repo} · review approved @ ${pr.sha.slice(0, 8)} · ${prReadyChecksEvidence(pr)} · mergeable · observed ${formatAge(pr.checkedAt)} ago`,
       ),
     );
     node.append(strip, facts);
+    const basis = prReadyNote(pr);
+    if (basis !== null) node.append(el('div', 'board-owner__basis', basis));
     // #712: where GC merges code by itself, why it left this one to wait.
     if (pr.autoMergeNote !== undefined && pr.autoMergeNote !== null) {
       node.append(el('div', 'board-owner__auto-merge-note', pr.autoMergeNote));
@@ -3143,6 +3150,11 @@ export class BoardView {
   private ensureAgeTicker(): void {
     if (this.ageTimer !== null) return;
     this.ageTimer = setInterval(() => {
+      // A no-checks ready row lapsed with no newer snapshot: the board
+      // says so on its own clock (owner-band.ts prRowLapsed).
+      if (this.ownerLapseAt !== null && Date.now() >= this.ownerLapseAt && this.snapshot !== null) {
+        this.renderSnapshot(this.snapshot);
+      }
       for (const node of this.ageNodes) {
         if (!node.isConnected) {
           this.ageNodes.delete(node);

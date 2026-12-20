@@ -46,7 +46,7 @@ import { mountPlanStageStrip, planStageRows, type PlanStageStrip } from './plan-
 import { PlanChapters, chapterOfPlace, openingChapter, type ChapterDot, type ChapterKey } from './plan-chapters.js';
 import { PlanForYouBand } from './plan-for-you.js';
 import { approvalAnswerWords, approvalLeavesSome, pickerCountWords, planOwnerRows, roomCounts, type RoomCounts } from '../lib/plan-for-you.js';
-import type { OwnerRow } from '../lib/owner-band.js';
+import { liveOwnerRows, type OwnerRow } from '../lib/owner-band.js';
 import { confirmModal } from './modal.js';
 import { ChatTimeline } from './chat-timeline.js';
 import { coarsePointerQuery, wireComposerBehavior, type ComposerBehavior } from './chat-composer-behavior.js';
@@ -2677,7 +2677,9 @@ export class PlanRoomView {
    * still lists (lib/plan-for-you.ts). */
   private drawForYou(): void {
     if (this.stopped) return;
-    const rows = this.ownerRowsNow;
+    // The rows of the last snapshot, less a no-checks ready row that has
+    // lapsed since (owner-band.ts prRowLapsed).
+    const rows = this.ownerRowsNow === null ? null : liveOwnerRows(this.ownerRowsNow, Date.now());
     const planId = this.view !== null && this.view.plan.id === this.planId ? this.planId : null;
     const own = rows === null || planId === null ? [] : planOwnerRows(rows, planId);
     this.forYou.update({

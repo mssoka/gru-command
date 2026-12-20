@@ -2460,6 +2460,7 @@ export const PUBLIC_REVIEW_EXECUTABLE_PATHS: ReadonlySet<string> = new Set([
   "dist/dispatch/gitlab-conflict.js",
   "dist/dispatch/gitlab-delivered-pr.js",
   "dist/dispatch/gitlab-poll.js",
+  "dist/dispatch/head-checks.js",
   "dist/dispatch/interrupted-dispatch.js",
   "dist/dispatch/job-stop.js",
   "dist/dispatch/line-safe.js",

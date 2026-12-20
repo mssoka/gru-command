@@ -19,6 +19,8 @@ import {
   PLAN_CONFLICT_ROW_CONSEQUENCE,
   PLAN_ROW_CONSEQUENCE,
   isAnsweredRow,
+  PR_READY_WORDS,
+  prReadyWords,
   safePrUrl,
   type OwnerPlanRow,
   type OwnerPrRow,
@@ -118,8 +120,8 @@ export interface BandLine {
   readonly href: string | null;
 }
 
-/** BUILD's PR row says these three facts in plain words (board.ts). */
-export const PR_READY_WORDS = ['Reviewed and approved', 'Checks are green', 'Can be merged'] as const;
+/** BUILD's PR row's facts (owner-band.ts, rendered by board.ts). */
+export { PR_READY_WORDS };
 
 /** The band's line for one of BUILD's rows of this plan. */
 export function bandLine(row: OwnerPlanRow | OwnerPrRow): BandLine {
@@ -131,7 +133,7 @@ export function bandLine(row: OwnerPlanRow | OwnerPrRow): BandLine {
       tone: 'ready',
       chip: 'Merge',
       title: `${row.pr.jobTitle} is ready to merge`,
-      sub: PR_READY_WORDS.join(' · '),
+      sub: prReadyWords(row.pr).join(' · '),
       age: { prefix: 'checked ', since: row.pr.checkedAt, suffix: ' ago' },
       action: gitlab ? 'Open MR ↗' : 'Open PR ↗',
       hide: null,

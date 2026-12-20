@@ -115,6 +115,15 @@ describe('FOR YOU on PLAN: the band\'s words', () => {
     expect([gitlab.action, gitlab.short, gitlab.href]).toEqual(['Open MR ↗', 'MR ↗', null]);
   });
 
+  it('a heist whose pull request runs no checks says so on its line, and which of its two cases, never "Checks are green"', () => {
+    const validUntil = '2026-12-19T10:10:00.000Z';
+    const passed = bandLine(prRow('j4', { id: PANTRY, name: 'Pantry Pal' }, { noChecks: { testRun: 'passed', validUntil } }));
+    expect(passed.sub).toBe('Reviewed and approved · No checks run on this pull request · GC\u2019s full test run passed · Can be merged');
+    const nothing = bandLine(prRow('j5', { id: PANTRY, name: 'Pantry Pal' }, { noChecks: { testRun: 'not-run', validUntil } }));
+    expect(nothing.sub).toBe('Reviewed and approved · No checks run on this pull request · No tests were run · Can be merged');
+    expect([passed.sub, nothing.sub].some((sub) => sub.includes('Checks are green'))).toBe(false);
+  });
+
   it('says each line\'s age the way BUILD does: waiting, ready, failed, or checked … ago', () => {
     const now = Date.parse('2026-12-19T10:00:00.000Z');
     const lines = [...planOwnerRows(rows(), PANTRY), ...planOwnerRows(rows(), GARDEN)].map(bandLine);

@@ -85,6 +85,24 @@ afterEach(() => {
 });
 
 describe('FOR YOU on PLAN: the band', () => {
+  it('a no-checks ready row leaves the band when its proof lapses, on the band\'s own clock, with no new snapshot', () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-12-19T10:00:00.000Z'));
+    try {
+      const h = band();
+      const lapsing: OwnerPrRow = { ...prRow(), pr: { ...prRow().pr, noChecks: { testRun: 'not-run', validUntil: '2026-12-19T10:01:00.000Z' } } };
+      h.update([lapsing]);
+      expect(h.row('pr')).not.toBeNull();
+      vi.advanceTimersByTime(60_000); // at validUntil: still shown
+      expect(h.row('pr')).not.toBeNull();
+      vi.advanceTimersByTime(30_000);
+      expect(h.row('pr')).toBeNull();
+      expect(h.root.dataset['state']).toBe('clear');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('is not drawn before BUILD\'s rows are known; then a labelled region with the pill, the headline, one row per thing and the link to the rest of BUILD', () => {
     const h = band();
     h.update(ownerPlanRows([pantry()]), { known: false });
