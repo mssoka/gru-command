@@ -72,9 +72,13 @@ body.plan-flow-open { overflow: hidden; }
 .plan-flow-layer .plan-flow { margin: 0; padding: 0; border: 0; }
 .plan-flow.is-large { grid-template-columns: minmax(0, 1fr); grid-template-areas: 'head' 'notes' 'bar' 'frame' 'foot'; }
 /* The heading and the bar keep the whole width, so a step opening never
- * wraps them; the panel takes the rows from the road down, the last one
- * flexible: the bar and the road stay where they were. */
-.plan-flow.is-large.is-open { grid-template-columns: minmax(0, 1fr) 340px; grid-template-rows: auto auto auto auto auto 1fr; grid-template-areas: 'head head' 'notes notes' 'bar bar' 'frame panel' 'foot panel' '. panel'; column-gap: 18px; align-items: start; }
+ * wraps them; the panel takes the road's and the foot's rows, the foot's
+ * flexible: a panel taller than the road grows that row under the foot,
+ * so the bar, the road and the foot stay where they were. On a desktop
+ * the panel reaches at most the window's foot (plan-flow.ts, windowRoom,
+ * sets --pf-panel-room) and scrolls inside itself when longer: it never
+ * makes the view scroll. The view does, past the drawing's floor. */
+.plan-flow.is-large.is-open { grid-template-columns: minmax(0, 1fr) 340px; grid-template-rows: auto auto auto auto 1fr; grid-template-areas: 'head head' 'notes notes' 'bar bar' 'frame panel' 'foot panel'; column-gap: 18px; align-items: start; }
 .plan-flow.is-large > .plan-flow__head { grid-area: head; }
 .plan-flow.is-large > .plan-flow__notes { grid-area: notes; }
 .plan-flow.is-large > .plan-flow__bar { grid-area: bar; }
@@ -84,7 +88,7 @@ body.plan-flow-open { overflow: hidden; }
   grid-area: panel;
   position: sticky;
   top: 0;
-  max-height: calc(100vh - 72px);
+  max-height: var(--pf-panel-room, calc(100vh - 72px));
   overflow-y: auto;
 }
 .plan-flow__heading { font-size: 17px; }

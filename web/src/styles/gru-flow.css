@@ -80,20 +80,3 @@
 .gru-flow__facts dd { margin: 0; font-size: 14px; font-weight: 600; overflow-wrap: anywhere; }
 .gru-flow__ways { margin: 4px 0 0; padding-left: 18px; display: grid; gap: 2px; }
 .gru-flow__to-chat[hidden] { display: none; }
-
-/* The large view shows a whole drawing in the window when it can
-   (plan-flow.ts, wholeInWindow): a step's panel open beside the road takes
-   the road's and the foot's rows and no more (the Blueprint's open layout
-   adds a row, and its gap, for a panel taller than the road); a longer
-   panel scrolls inside itself. On a phone the panel is a sheet, as on PLAN. */
-@media (min-width: 641px) {
-  .gru-flow.is-large.is-open {
-    grid-template-rows: auto auto auto auto auto;
-    grid-template-areas: 'head head' 'notes notes' 'bar bar' 'frame panel' 'foot panel';
-  }
-  .gru-flow.is-large > .plan-flow__panel {
-    contain: size;
-    align-self: stretch;
-    max-height: none;
-  }
-}
