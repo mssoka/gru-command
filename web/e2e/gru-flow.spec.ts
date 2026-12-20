@@ -417,6 +417,8 @@ test.describe("Gru's How it works", () => {
     await ways.first().scrollIntoViewIfNeeded();
     await shot(page, 'play-decision-1440-dark');
     await page.locator(`${LAYER} .plan-flow__step[data-step="review"]`).click();
+    await wholeInWindow(page, true);
+    await shot(page, 'step-panel-1440-dark');
     await page.getByRole('textbox', { name: 'Ask Gru about this step' }).fill('What does Perkins look at first?');
     await shot(page, 'ask-before-1440-dark');
     await page.getByRole('button', { name: 'Ask Gru about: Perkins passes it?' }).click();
