@@ -5650,6 +5650,31 @@ describe('board v6 — one worker-aware derivation for strip and sections (Perki
     expect((active as HTMLElement).classList.contains('board-nav__link')).toBe(true);
     expect((active as HTMLElement).getAttribute('data-nav')).toBe('pipeline');
   });
+
+  it('#791: a push puts the focus back on a disclosure, or on its shortcut, without scrolling the page', () => {
+    const view = new BoardView(() => {});
+    const entry = (index: number): Record<string, unknown> => ({
+      id: `pipe-${index}`,
+      repo: 'demo',
+      title: `Queued ${index}`,
+      priority: 5,
+      enqueueSeq: index,
+      state: 'waiting',
+      reason: null,
+      queuedAt: '2026-01-01T00:00:00.000Z',
+    });
+    const six = Array.from({ length: 6 }, (_, index) => entry(index + 1));
+    view.render(snapshot({ jobs: [], pipeline: { entries: six as never, pending: 6 } }));
+    document.querySelector<HTMLElement>('.board-band--pipeline .board-band__more')!.focus();
+    const same = focusOptionsDuring(() => view.render(snapshot({ jobs: [], pipeline: { entries: six as never, pending: 6 } })));
+    expect(document.activeElement).toBe(document.querySelector('.board-band--pipeline .board-band__more'));
+    // Five entries: the disclosure is gone and its shortcut takes the focus.
+    const shortcut = focusOptionsDuring(() => view.render(snapshot({ jobs: [], pipeline: { entries: six.slice(0, 5) as never, pending: 5 } })));
+    expect((document.activeElement as HTMLElement).getAttribute('data-nav')).toBe('pipeline');
+    expect(same.length).toBeGreaterThan(0);
+    expect(shortcut.length).toBeGreaterThan(0);
+    for (const options of [...same, ...shortcut]) expect(options).toEqual({ preventScroll: true });
+  });
 });
 
 describe('board v6 — snapshot-resolved focus fallback (Perkins r2 warning)', () => {
@@ -6549,7 +6574,58 @@ describe('R1: shared decision submissions, read-only gating and focus', () => {
     expect(document.getElementById('notification-list')!.contains(bellActive)).toBe(true);
     expect(document.getElementById('board-owner')!.contains(bellActive)).toBe(false);
   });
+
+  it('#791: a push puts the FOR YOU focus back without scrolling the page, on the same control or on its card (band and bell)', () => {
+    // happy-dom has no layout: the proof is that every focus() a push makes
+    // asks not to scroll (the browser check is e2e/for-you-focus-scroll).
+    mountBoardDom(); // this describe mounts none of its own
+    const row = notification('focus-scroll', {
+      routing: 'needs-owner',
+      kind: 'gru.owner-escalation',
+      detail: 'evidence',
+      decision: ownerDecision(),
+    });
+    const decidedRow = { ...row, decidedAt: '2026-01-01T00:10:00.000Z', decidedBy: 'web', decidedOption: 'approve' };
+    const option = '[data-action-id="notif:focus-scroll:option:approve"]';
+    const view = new BoardView(() => {});
+    view.render(snapshot({ notifications: [row], unackedNeedsOwner: 1 }));
+    for (const surface of ['board-owner', 'notification-list'] as const) {
+      const root = document.getElementById(surface)!;
+      if (surface === 'notification-list') (document.getElementById('notification-bell') as HTMLButtonElement).click();
+      view.render(snapshot({ notifications: [row], unackedNeedsOwner: 1 }));
+      root.querySelector<HTMLButtonElement>(option)!.focus();
+      // The same control comes back after a push.
+      const same = focusOptionsDuring(() => view.render(snapshot({ notifications: [row], unackedNeedsOwner: 1 })));
+      expect(document.activeElement, surface).toBe(root.querySelector(option));
+      expect(same.length, surface).toBeGreaterThan(0);
+      for (const options of same) expect(options, surface).toEqual({ preventScroll: true });
+      // The option is gone (the decision was recorded elsewhere): the card takes the focus.
+      const card = focusOptionsDuring(() => view.render(snapshot({ notifications: [decidedRow], unackedNeedsOwner: 1 })));
+      const active = document.activeElement as HTMLElement;
+      expect(root.contains(active), surface).toBe(true);
+      expect(active.dataset.focusTarget, surface).toBe('card');
+      expect(active.dataset.notificationId, surface).toBe('focus-scroll');
+      expect(card.length, surface).toBeGreaterThan(0);
+      for (const options of card) expect(options, surface).toEqual({ preventScroll: true });
+    }
+  });
 });
+
+/** The options of every focus() made while `run` runs. */
+function focusOptionsDuring(run: () => void): (FocusOptions | undefined)[] {
+  const calls: (FocusOptions | undefined)[] = [];
+  const original = HTMLElement.prototype.focus;
+  HTMLElement.prototype.focus = function focus(this: HTMLElement, options?: FocusOptions): void {
+    calls.push(options);
+    original.call(this, options);
+  };
+  try {
+    run();
+  } finally {
+    HTMLElement.prototype.focus = original;
+  }
+  return calls;
+}
 
 
 describe('GH-305 rendered mailbox lifecycle', () => {
@@ -7491,7 +7567,17 @@ describe('FOR YOU decision board row (#745)', () => {
       revision: 1, sha256: 'b'.repeat(64), decision: { key: 'board-layout', optionId: 'grid', note: 'Grid for Sam.', cardRevision: 1 },
     }));
     expect(dialog()?.querySelector('.plan-board__approve')?.textContent).toBe('Choice approved');
-    view.render(snapshot({ plans: [], ownerPrs: [ready] }));
+    const landing: (FocusOptions | undefined)[] = [];
+    const focus = HTMLElement.prototype.focus;
+    HTMLElement.prototype.focus = function landed(this: HTMLElement, options?: FocusOptions): void {
+      if (this.matches('a.board-owner__open')) landing.push(options);
+      focus.call(this, options);
+    };
+    try {
+      view.render(snapshot({ plans: [], ownerPrs: [ready] }));
+    } finally {
+      HTMLElement.prototype.focus = focus;
+    }
     await flush();
     expect(dialog()).toBeNull();
     expect(document.querySelector('#board-owner .board-owner__row--plan-board')).toBeNull();
@@ -7499,5 +7585,9 @@ describe('FOR YOU decision board row (#745)', () => {
     expect(active?.isConnected).toBe(true);
     expect(document.querySelector('#board-owner')!.contains(active)).toBe(true);
     expect(active?.matches('a.board-owner__open')).toBe(true);
+    // Landing on the band's next control never scrolls the page (#791).
+    // (The wide view's own close hands the focus back to Wider first, with
+    // the page locked behind it; the board then lands it here.)
+    expect(landing).toEqual([{ preventScroll: true }]);
   });
 });
