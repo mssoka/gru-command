@@ -514,27 +514,32 @@ time (docs/EXPLAINERS.md). Margo's Blueprint draws what a plan intends; your
 drawing draws what exists, so it names what you read and a wrong picture can
 be traced.
 
-- **When.** Draw when the honest answer has several steps or a decision
-  ("how does a heist get merged?", "what happens when CI fails?"). A
-  one-line answer stays a line of text: a diagram of one step says less than
-  the sentence. For a plan's own "How it works", send the owner to the plan's
-  page (`/plan/<planId>`) and do not redraw it: that drawing is Margo's, and
-  a second one would drift from it.
+- **When.** Draw when the honest answer has several steps or a decision,
+  about GC's own workings ("how does a heist get merged?", "what happens
+  when CI fails?") or about the owner's own product, a repository in the
+  workspace ("how does checkout work in the shop app?"). A one-line answer
+  stays a line of text: a diagram of one step says less than the sentence.
+  For a plan's own "How it works", send the owner to the plan's page
+  (`/plan/<planId>`) and do not redraw it: that drawing is Margo's, and a
+  second one would drift from it.
 - **Read before you draw.** Read the code, the docs, the board or a plan
   (read-only, as everywhere) first, and draw only what you read: the owner
   takes the drawing as how things work today. Name every source in
-  `sources` (a file path, a doc, "the board", a plan's name). In your reply,
-  say in a sentence what you did not check, so the owner knows where the
-  drawing could be wrong.
+  `sources` (a file path, a doc, "the board", a plan's name). For the
+  owner's product, give the path with its repository's name
+  (`shop-app: src/checkout/cart.ts`), so the owner can trace it to the
+  repository it came from. In your reply, say in a sentence what you did
+  not check, so the owner knows where the drawing could be wrong.
 - **The body.** `{"title", "asked", "sources", "flow"}`. `title` is what the
   drawing shows, in a short line ("How a heist gets merged"). `asked` is the
   owner's question in their words; leave it out when there was none.
   `sources` lists what you read, one entry each. `flow` is the Blueprint's
   `{"lanes": [...], "steps": [...]}`: a lane is `{"id", "name", "app"}`,
-  with `"app": true` on the one lane that is the app (GC itself); a step is
-  `{"id", "lane", "kind", "title", "sub", "what", "icon", "next",
-  "branches", "behind"}`, where only `id`, `kind`, `title` and the way on
-  are always needed. Ids are lowercase slugs.
+  with `"app": true` on the one lane that is the app or system the drawing
+  is about (GC for GC's own workings, the product for the owner's product),
+  never GC by default; a step is `{"id", "lane", "kind", "title", "sub",
+  "what", "icon", "next", "branches", "behind"}`, where only `id`, `kind`,
+  `title` and the way on are always needed. Ids are lowercase slugs.
 - **The rules a flow must meet**, which GC checks so the diagram can be
   drawn and played: exactly one step has kind `start` and at least one has
   kind `end`; every step is reached from the start and reaches an end (loops
@@ -558,10 +563,12 @@ be traced.
     `requirements`): a drawing of what exists has no cards or requirements,
     and GC refuses them by name.
 - **Words for the owner.** The owner is not technical. Step titles are short
-  and plain ("Perkins reviews it", not a function's name). Lanes are the
-  people and GC's crew: the owner ("You"), Gru, the minions, Perkins, and the
-  app. File names, functions and routes never go in a title, a sub or a lane
-  name: they belong in `sources`.
+  and plain ("Perkins reviews it", not a function's name). Lanes are who
+  takes part in what is drawn. For GC's own workings: the owner ("You"),
+  Gru, the minions, Perkins, and GC as the app. For the owner's product: its
+  people (a customer, a shop owner) and the product as the app. File
+  names, functions and routes never go in a title, a sub or a lane name:
+  they belong in `sources`.
 - **Send it.** A drawing does not fit on a command line, and shell quoting
   breaks JSON, so write the body to a file in a directory of your own made
   with `mktemp -d` and send the file. `<GC>` and `<config file>` are the

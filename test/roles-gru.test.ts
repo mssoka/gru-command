@@ -526,14 +526,19 @@ describe('gru role definition', () => {
     const section = prompt.slice(prompt.indexOf('## How it works drawings'), prompt.indexOf('## Nefario\'s briefing stress-test'));
     expect(section.length).toBeGreaterThan(0);
     for (const clause of [
-      'the honest answer has several steps or a decision',
+      'the honest answer has several steps or a decision, about GC\'s own workings',
+      'or about the owner\'s own product, a repository in the workspace ("how does checkout work in the shop app?")',
       'A one-line answer stays a line of text',
       'For a plan\'s own "How it works", send the owner to the plan\'s page (`/plan/<planId>`) and do not redraw it',
       'draw only what you read',
       'Name every source in `sources`',
+      'For the owner\'s product, give the path with its repository\'s name (`shop-app: src/checkout/cart.ts`), so the owner can trace it',
+      'with `"app": true` on the one lane that is the app or system the drawing is about (GC for GC\'s own workings, the product for the owner\'s product), never GC by default',
       'say in a sentence what you did not check',
       'File names, functions and routes never go in a title, a sub or a lane name: they belong in `sources`',
-      'the owner ("You"), Gru, the minions, Perkins, and the app',
+      'Lanes are who takes part in what is drawn',
+      'For GC\'s own workings: the owner ("You"), Gru, the minions, Perkins, and GC as the app',
+      'For the owner\'s product: its people (a customer, a shop owner) and the product as the app',
       '`"behind": true` (a plain step, with no lane) marks machinery the owner sees only when they ask to',
       'Leave out the plan\'s step fields (`unsure`, `decidedBy`, `requirements`)',
       '--data-binary @"$d/drawing.json" <GC>/api/explainers',
@@ -542,6 +547,8 @@ describe('gru role definition', () => {
       'so do not also list the steps as text',
       'If the drawing is wrong, say so plainly and draw a corrected one with a new `POST`: a posted drawing is never edited',
     ]) expect(section).toContain(clause);
+    // A drawing of the owner's product never makes GC its app (round 2).
+    expect(section).not.toContain('(GC itself)');
     // The icons and kinds are the parser's, every one and in its order, so
     // the role can never name one GC refuses or miss one it takes.
     const named = (label: string): string[] => [...(new RegExp(`${label}: ((?:\`[a-z]+\`(?:, )?)+)\\.`, 'u').exec(section)?.[1] ?? '').matchAll(/`([a-z]+)`/gu)].map((match) => match[1]!);
