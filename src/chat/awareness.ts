@@ -177,6 +177,10 @@ export interface AwarenessInjection {
    * (byte cap). commit() then leaves the owner watermark untouched so the
    * digest is preserved for the next block instead of consumed unseen. */
   readonly digestDelivered?: boolean;
+  /** Owner-decision identities whose note this block carried whole (FOR YOU
+   * "Add context or ask"): once delivered, a card rendered again names the
+   * note in a bounded line instead of spending the block on it again. */
+  readonly notesDelivered?: readonly string[];
 }
 
 /** The chat server's narrow view of the awareness layer (injection provider
@@ -374,6 +378,9 @@ interface AwarenessState {
     readonly machineOffset: number;
     readonly ownerOffset: number;
   };
+  /** Owner-decision identities whose note Gru already read whole; absent in
+   * older state files (each open note is then delivered whole once more). */
+  readonly notesDelivered?: readonly string[];
 }
 
 /** Notification event kinds that carry a routing decision. */
@@ -480,31 +487,28 @@ function clampLine(line: string, max: number): string {
   return safe.length > max ? `${safe.slice(0, max - 1)}…` : safe;
 }
 
+/** The owner's note on a decided card's line (FOR YOU "Add context or ask";
+ * only cards Gru carries out take one): whole the first time, so neither
+ * the clamp nor a long title cuts the owner's words; once Gru has read it
+ * whole, a bounded pointer, so a long note cannot crowd later blocks.
+ * Empty when the decision carries no note. */
+function ownerDecisionWords(row: NotificationRecord, delivered: boolean): string {
+  if (row.decidedAt === null || row.decidedOption === null || row.decidedNote === null) return '';
+  if (delivered) {
+    return ` — the owner's note with it (${row.decidedNote.length} characters) was given to you whole in an earlier block; ` +
+      "read it again as this card's decidedNote in GET /api/board";
+  }
+  return ` — the owner's note with it: ${JSON.stringify(promptSafe(row.decidedNote))}`;
+}
+
+/** The title a noted decision line keeps at least: the note and the routing
+ * are never cut, and the card stays recognisable. */
+const NOTED_TITLE_FLOOR = 120;
+
 /** The recorded owner choice on a card's rendered line (#506): which card
  * (the line already carries id + title), which option, and what follow-through
  * is owed. Empty for an undecided row. A producer-followed card says so
  * explicitly: waking Gru must never repeat that producer's operation. */
-/** Gru reads a recorded decision when it carries the answer out, and also
- * when the owner wrote a note with it (FOR YOU "Add context or ask"): a
- * producer carries out only the option, so the note's words reach Gru, who
- * can act on them or answer the owner. */
-function gruReadsDecision(row: NotificationRecord): boolean {
-  return !producerFollowsDecisionThrough(row.kind) || row.decidedNote !== null;
-}
-
-/** The owner's note on a decided card's line, whole: the line's own bound
- * grows by exactly this text, so neither the clamp nor a long title cuts the
- * owner's words. Empty when the decision carries no note. */
-function ownerDecisionWords(row: NotificationRecord): string {
-  if (row.decidedAt === null || row.decidedOption === null || row.decidedNote === null) return '';
-  // A producer carries out the option alone: what the note asks beyond it is
-  // Gru's to raise with the owner.
-  const reader = producerFollowsDecisionThrough(row.kind)
-    ? ' (its producer carries out the option only; if the note asks for more, tell the owner in chat)'
-    : '';
-  return ` — the owner's note with it${reader}: ${JSON.stringify(promptSafe(row.decidedNote))}`;
-}
-
 function ownerDecisionNote(row: NotificationRecord): string {
   if (row.decidedAt === null || row.decidedOption === null) return '';
   const option = row.decision?.options.find((candidate) => candidate.id === row.decidedOption) ?? null;
@@ -685,6 +689,9 @@ export class GruAwareness {
    * restart resumes the coverage cycle instead of replaying the newest
    * page forever. */
   private attentionRotation: { machine: number; owner: number };
+  /** Owner-decision identities whose note Gru read whole (see
+   * {@link AwarenessInjection.notesDelivered}). */
+  private readonly notesDelivered: Set<string>;
   /** Rotation advance computed by the last prepare() — applied only by
    * commit(), so an undelivered block re-prepares unchanged. One exception:
    * a null block (receipt-only page or empty queues) is never delivered, so
@@ -765,6 +772,7 @@ export class GruAwareness {
     this.now = opts.now ?? (() => Date.now());
     const state = GruAwareness.loadState(this.file);
     this.cursor = state.coveredThroughSeq;
+    this.notesDelivered = new Set(state.notesDelivered ?? []);
     this.attentionRotation = {
       machine: state.attention?.machineOffset ?? 0,
       owner: state.attention?.ownerOffset ?? 0,
@@ -924,6 +932,13 @@ export class GruAwareness {
         ...(baselineAt !== undefined ? { baselineAt: baselineAt as number } : {}),
       };
     }
+    const notesRecord = record['notesDelivered'];
+    if (notesRecord !== undefined && !(Array.isArray(notesRecord) && notesRecord.every((key) => typeof key === 'string' && parseOwnerDecisionKey(key) !== null))) {
+      throw new Error(
+        `gru awareness state ${file} has an invalid notesDelivered section; ` +
+          'refusing to guess — inspect or remove the file (a fresh cursor starts at the beginning)',
+      );
+    }
     const attentionRecord = record['attention'];
     let attention: AwarenessState['attention'];
     if (attentionRecord !== undefined) {
@@ -958,7 +973,8 @@ export class GruAwareness {
       ...(wakeFailures !== undefined ? { wakeFailures: wakeFailures as Record<string, number> } : {}),
       ...(followUp !== undefined ? { followUp: followUp as { id: string; dueAtMs: number }[] } : {}),
     }, ...(digest !== undefined ? { digest } : {}),
-    ...(attention !== undefined ? { attention } : {}) };
+    ...(attention !== undefined ? { attention } : {}),
+    ...(notesRecord !== undefined ? { notesDelivered: notesRecord as string[] } : {}) };
   }
 
   /** Attach the wake action once the chat server exists (late-bound).
@@ -1109,8 +1125,7 @@ export class GruAwareness {
   private ownerDecisionCandidate(row: NotificationRecord): WakeCandidate | null {
     if (row.routing !== 'needs-owner' || row.decidedAt === null || row.decidedOption === null) return null;
     // The producer executes its own proposal decisions; Gru must not race it.
-    // A note the owner wrote with it still reaches Gru (verify only).
-    if (!gruReadsDecision(row)) return null;
+    if (producerFollowsDecisionThrough(row.kind)) return null;
     return {
       id: ownerDecisionKey(row.id, row.decidedAt),
       incidentKey: incidentKeyOf(row),
@@ -1126,7 +1141,7 @@ export class GruAwareness {
    * obligation and no sibling key stays pending for a second turn. */
   private deliveredIdentity(id: string, row: NotificationRecord): string {
     if (parseOwnerDecisionKey(id) !== null) return id;
-    if (row.routing === 'needs-owner' && row.decidedAt !== null && gruReadsDecision(row)) {
+    if (row.routing === 'needs-owner' && row.decidedAt !== null && !producerFollowsDecisionThrough(row.kind)) {
       return ownerDecisionKey(row.id, row.decidedAt);
     }
     return id;
@@ -1318,7 +1333,7 @@ export class GruAwareness {
     // Pending IDs are independent of the cursor: a passive delivery may
     // have covered an event before the wake policy was enabled. The active
     // batch is exclusive — never include/claim an unrelated new row in it.
-    const notes: { id: string; displayId: string; line: string; mailbox: boolean; maxChars?: number }[] = [];
+    const notes: { id: string; displayId: string; line: string; mailbox: boolean; maxChars?: number; noteKey?: string }[] = [];
     const renderedRows = new Map<string, NotificationRecord>();
     const receiptNotes: { id: string; displayId: string; line: string; mailbox: boolean }[] = [];
     const seenIds = new Set<string>();
@@ -1381,14 +1396,26 @@ export class GruAwareness {
       // title, gives way so the note and the routing are never cut.
       const plan = planNote(row);
       const detail = decisionNote === '' && row.detail !== null && row.detail !== '' ? promptSafe(row.detail) : null;
-      // The owner's note rides whole: the line's bound grows by it alone.
-      const words = ownerDecisionWords(row);
-      const maxChars = this.limits.maxLineChars + clampLine(words, Number.MAX_SAFE_INTEGER).length;
-      const line = fitWakeLine(
-        (title, quoted) => `- ${icon} [${row.id}]${decisionNote}${words} title=${title}${plan}${quoted === null ? '' : ` — ${quoted}`} (routing: ${row.routing})`,
-        promptSafe(row.title), detail, maxChars,
-      );
-      notes.push({ id: effectiveId, displayId: row.id, mailbox: false, line, maxChars });
+      const lineWith = (words: string) => (title: string, quoted: string | null): string =>
+        `- ${icon} [${row.id}]${decisionNote}${words} title=${title}${plan}${quoted === null ? '' : ` — ${quoted}`} (routing: ${row.routing})`;
+      // The owner's note rides whole once (FOR YOU "Add context or ask"):
+      // the line's bound grows by it, on top of room for the decision, a
+      // recognisable title and the routing however long the id and option
+      // are, so only the title past its floor ever gives way.
+      const noteKey = row.decidedAt === null ? null : ownerDecisionKey(row.id, row.decidedAt);
+      const delivered = noteKey !== null && this.notesDelivered.has(noteKey);
+      const words = ownerDecisionWords(row, delivered);
+      const title = promptSafe(row.title);
+      const chars = (text: string): number => clampLine(text, Number.MAX_SAFE_INTEGER).length;
+      const maxChars = words === '' ? this.limits.maxLineChars : Math.max(
+        this.limits.maxLineChars,
+        chars(lineWith('')(JSON.stringify(title.length <= NOTED_TITLE_FLOOR ? title : `${title.slice(0, NOTED_TITLE_FLOOR)}…`), null)),
+      ) + chars(words);
+      const line = fitWakeLine(lineWith(words), title, detail, maxChars);
+      notes.push({
+        id: effectiveId, displayId: row.id, mailbox: false, line, maxChars,
+        ...(words !== '' && !delivered && noteKey !== null ? { noteKey } : {}),
+      });
     };
     const addReceipt = (id: string): void => {
       if (receiptNotes.length >= this.limits.maxActionNotes) return;
@@ -1471,10 +1498,12 @@ export class GruAwareness {
       return null;
     }
     const rows = rendered.ids.flatMap((id) => renderedRows.has(id) ? [renderedRows.get(id)!] : []);
+    const notesDelivered = notes.flatMap((note) => note.noteKey !== undefined && rendered.ids.includes(note.id) ? [note.noteKey] : []);
     return { text: rendered.text, coveredThroughSeq: latest,
       notificationIds: rendered.ids.map((id) => renderedRows.get(id)?.id ?? id),
       attentionKeys: rendered.ids, mailboxDeliveries: this.mailbox?.captureDelivery(rows) ?? [],
-      ...(morning !== null && !rendered.digestDelivered ? { digestDelivered: false } : {}) };
+      ...(morning !== null && !rendered.digestDelivered ? { digestDelivered: false } : {}),
+      ...(notesDelivered.length > 0 ? { notesDelivered } : {}) };
 
   }
 
@@ -1496,6 +1525,7 @@ export class GruAwareness {
       this.attentionRotation = { ...this.pendingRotationAdvance };
       this.pendingRotationAdvance = null;
     }
+    this.recordNotesDelivered(injection);
     this.cursor = Math.max(this.cursor, injection.coveredThroughSeq);
     this.lastDeliveredAt = this.now();
     if (source === 'chat' && injection.digestDelivered !== false) {
@@ -1605,6 +1635,7 @@ export class GruAwareness {
       })
       .filter((id): id is string => id !== null);
     this.activeWakeIds = null;
+    if (ok && injection !== undefined && this.recordNotesDelivered(injection)) this.persistWakeState();
     if (ok && delivered.length > 0) {
       const at = this.now();
       // Park-FIRST protocol (issue #219 review): the batch leaves pending
@@ -2339,6 +2370,7 @@ export class GruAwareness {
       },
       digest: { lastDeliveredAt: this.lastDeliveredAt, lastOwnerAt: this.lastOwnerAt, lastOwnerSeq: this.lastOwnerSeq, baselineAt: this.digestBaselineAt },
       attention: { machineOffset: this.attentionRotation.machine, ownerOffset: this.attentionRotation.owner },
+      ...(this.notesDelivered.size > 0 ? { notesDelivered: [...this.notesDelivered] } : {}),
     };
     const staging = `${this.file}.tmp-${process.pid}-${randomUUID()}`;
     try {
@@ -2980,6 +3012,27 @@ export class GruAwareness {
     }
     if (changed) this.persistWakeState();
     return true;
+  }
+
+  /** Remember the notes a delivered block carried whole, and forget those
+   * whose card closed or was decided again. True when the set changed. */
+  private recordNotesDelivered(injection: AwarenessInjection): boolean {
+    const before = this.notesDelivered.size;
+    let changed = false;
+    for (const key of injection.notesDelivered ?? []) {
+      if (!this.notesDelivered.has(key)) changed = true;
+      this.notesDelivered.add(key);
+    }
+    if (!changed && before === 0) return false;
+    for (const key of this.notesDelivered) {
+      const decision = parseOwnerDecisionKey(key);
+      const row = decision === null ? null : this.ledger.getNotification(decision.notificationId);
+      if (row === null || row.resolvedAt !== null || row.ackedAt !== null || row.decidedAt !== decision!.decidedAt) {
+        this.notesDelivered.delete(key);
+        changed = true;
+      }
+    }
+    return changed;
   }
 
   private persistWakeState(): void {
