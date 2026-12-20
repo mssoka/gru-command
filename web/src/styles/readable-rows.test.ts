@@ -174,7 +174,7 @@ describe('crew rail: a readable role line', () => {
     expect(declared('.board-agent__sub .lbl', 'font-size')).toBe('inherit');
   });
 
-  it('the name gets the room before the ID code, and "show all" is pinned to the list\'s bottom edge', () => {
+  it('the name gets the room before the ID code, and "show all" is a plain control under the list', () => {
     expect(declared('.board-agent__hash', 'flex')).toBe('0 100 auto');
     // …but never below four characters: the code is what tells same-named
     // crew apart. `4ch` alone held two (it leaves out the letter spacing
@@ -182,18 +182,44 @@ describe('crew rail: a readable role line', () => {
     expect(declared('.board-agent__hash', 'letter-spacing')).toBe('0.04em');
     expect(declared('.board-agent__hash', 'min-width')).toBe('calc(4ch + 4 * 0.04em + 1px)');
     expect(declared('.board-agent__hash', 'text-overflow')).toBe('ellipsis');
-    expect(declared('.board-agent-toggle.board-agents__all', 'position')).toBe('sticky');
-    expect(declared('.board-agent-toggle.board-agents__all', 'bottom')).toBe('0');
+    // No longer pinned inside a scrolling list: the list has no scroll.
+    expect(declared('.board-agent-toggle.board-agents__all', 'position')).toBeNull();
     expect(declared('.board-agent-toggle.board-agents__all', 'background')).toBe('var(--card)');
-    // "Show all" lifts the height limit. The rule must BEAT the base rule's
-    // max-height: with one class and an earlier position it lost, the label
-    // changed and the list never grew. Two classes, and placed after it.
-    expect(declared('.board-agents.board-agents--all', 'max-height')).toBe('none');
-    expect(declared('.board-agents--all', 'max-height')).toBeNull();
-    expect(declared('.board-agents', 'max-height')).toBe('420px');
-    expect(COMPONENTS_CSS.indexOf('.board-agents.board-agents--all {')).toBeGreaterThan(COMPONENTS_CSS.indexOf('.board-agents {'));
-    // A row scrolled into view lands above the pinned control.
-    expect(Number.parseFloat(declared('.board-agents', 'scroll-padding-bottom') ?? '0')).toBeGreaterThanOrEqual(36);
+  });
+});
+
+describe('BUILD has one scrollbar: the page\'s (owner, 2026-12-20: "what am I scrolling?")', () => {
+  it('no list in the crew rail, and not the rail itself, is a scroll window', () => {
+    for (const selector of ['.board-agents', '.repo-overview__list', '.console .agents-rail', '.board-side']) {
+      for (const property of ['max-height', 'overflow', 'overflow-y', 'overscroll-behavior']) {
+        expect(declared(selector, property), `${selector} ${property}`).toBeNull();
+      }
+    }
+    // The lists fold by count instead (lib/count-window.ts): no height
+    // limit to lift.
+    expect(COMPONENTS_CSS).not.toContain('.board-agents.board-agents--all');
+    expect(declared('.board-agents', 'scroll-padding-bottom')).toBeNull();
+  });
+
+  it('the rail rides the page: sticky, its edge and place set by RailStick, never the scroll anchor', () => {
+    expect(declared('.console .agents-rail', 'position')).toBe('sticky');
+    expect(declared('.console .agents-rail', 'overflow-anchor')).toBe('none');
+    expect(declared(".console .agents-rail[data-stick='down']", 'top')).toBe('var(--rail-stick-inset)');
+    expect(declared(".console .agents-rail[data-stick='down']", 'margin-top')).toBe('var(--rail-stick-offset)');
+    expect(declared(".console .agents-rail[data-stick='up']", 'bottom')).toBe('var(--rail-stick-inset)');
+    expect(declared(".console .agents-rail[data-stick='up']", 'align-self')).toBe('end');
+    expect(declared(".console .agents-rail[data-stick='up']", 'margin-bottom')).toBe('var(--rail-stick-offset)');
+  });
+
+  it('the cockpit has no brain button and keeps no room for one (owner, 2026-12-20)', () => {
+    // The hiding rule comes after the button's own `display: flex`, so it wins.
+    const cockpitHide = COMPONENTS_CSS.search(/@media \(min-width: 1100px\) \{\s*\.gru-fab \{\s*display: none;/u);
+    expect(cockpitHide).toBeGreaterThan(COMPONENTS_CSS.indexOf('.gru-fab {'));
+    // The page's foot: 96px under 1100px (the button's room), 16px in the cockpit.
+    expect(declared('.app-main', '--gru-fab-room')).toBe('96px');
+    expect(COMPONENTS_CSS).toMatch(/@media \(min-width: 1100px\) \{\s*\.app-main \{\s*padding-bottom: 16px;/u);
+    // The collapsed chat's rail shows the unread count in its place.
+    expect(declared('.console__rail-badge', 'background')).toBe('var(--alert)');
   });
 });
 

@@ -198,18 +198,14 @@ describe('managed repository overview panel', () => {
     expect(rows[1]?.querySelector('.repo-row__ci')?.textContent).toBe('CI: none · main');
   });
 
-  it('preserves the list scroll position and focused link across snapshot rebuilds', () => {
+  it('keeps the focused link across snapshot rebuilds', () => {
     const { mount, view } = panel();
     view.render({ rows: [row()] });
-    const list = mount.querySelector<HTMLElement>('.repo-overview__list')!;
-    list.scrollTop = 120;
-    expect(list.scrollTop).toBe(120);
     const link = mount.querySelector<HTMLAnchorElement>('a.repo-row__name')!;
     link.focus();
     expect(document.activeElement).toBe(link);
 
     view.render({ rows: [row({ openPrs: 9 })] });
-    expect(mount.querySelector<HTMLElement>('.repo-overview__list')?.scrollTop).toBe(120);
     expect(document.activeElement).toBe(mount.querySelector('a.repo-row__name'));
 
     // A push that removes the focused row (or the whole feature) never
@@ -228,21 +224,46 @@ describe('managed repository overview panel', () => {
     expect(mount.querySelectorAll('.repo-row')).toHaveLength(0);
   });
 
-  it('restores the remembered scroll when a push lands while the panel is hidden', async () => {
+  it('shows the first three repositories by count, and "Show all N" opens the rest in place: the list has no scrollbar (owner, 2026-12-20)', () => {
     const { mount, view } = panel();
-    view.render({ rows: [row()] });
-    const list = mount.querySelector<HTMLElement>('.repo-overview__list')!;
-    list.scrollTop = 240;
-    list.dispatchEvent(new Event('scroll'));
-    // Simulate the browser's hidden-panel semantics: [hidden] removes the
-    // box, the element reports scrollTop 0, and the render's assignment is
-    // discarded — the reveal restores through the mutation observer.
-    mount.hidden = true;
-    list.scrollTop = 0;
-    view.render({ rows: [row(), row({ key: 'beta', displayName: 'beta' })] });
-    mount.hidden = false;
-    await new Promise((resolve) => setTimeout(resolve, 0));
-    expect(mount.querySelector<HTMLElement>('.repo-overview__list')?.scrollTop).toBe(240);
+    const rows = ['alpha', 'beta', 'gamma', 'delta', 'eps', 'zeta'].map((name) => row({ key: name, displayName: name, link: `https://github.com/acme/${name}`, fullName: `acme/${name}` }));
+    const names = (): string[] => [...mount.querySelectorAll('.repo-row__name')].map((node) => node.textContent ?? '');
+    // Four fit: hiding one row behind a control saves nothing.
+    view.render({ rows: rows.slice(0, 4) });
+    expect(names()).toEqual(['alpha', 'beta', 'gamma', 'delta']);
+    expect(mount.querySelector('[data-section="repos-all"]')).toBeNull();
+
+    view.render({ rows });
+    expect(names()).toEqual(['alpha', 'beta', 'gamma']);
+    let toggle = mount.querySelector<HTMLButtonElement>('[data-section="repos-all"]')!;
+    expect(toggle.textContent).toBe('Show all 6');
+    expect(toggle.getAttribute('aria-expanded')).toBe('false');
+    // It follows the list, as the last thing in the section.
+    expect(mount.lastElementChild).toBe(toggle);
+    toggle.click();
+    expect(names()).toEqual(['alpha', 'beta', 'gamma', 'delta', 'eps', 'zeta']);
+    toggle = mount.querySelector<HTMLButtonElement>('[data-section="repos-all"]')!;
+    expect(toggle.textContent).toBe('Show fewer');
+    expect(document.activeElement).toBe(toggle);
+    // A push keeps it open and focused.
+    view.render({ rows });
+    toggle = mount.querySelector<HTMLButtonElement>('[data-section="repos-all"]')!;
+    expect(toggle.textContent).toBe('Show fewer');
+    expect(document.activeElement).toBe(toggle);
+    // Folding settles the crew rail, then brings the control into view.
+    const order: string[] = [];
+    mount.addEventListener('gru:rail-settle', () => order.push('settle'));
+    const scrolled = vi.spyOn(HTMLElement.prototype, 'scrollIntoView').mockImplementation(function scrollIntoView(this: HTMLElement) {
+      order.push(`scroll:${this.dataset.section}`);
+    });
+    try {
+      toggle.click();
+    } finally {
+      scrolled.mockRestore();
+    }
+    expect(order).toEqual(['settle', 'scroll:repos-all']);
+    expect(names()).toEqual(['alpha', 'beta', 'gamma']);
+    expect(mount.querySelector('.repo-overview__list')?.getAttribute('style') ?? '').toBe('');
   });
 
   it('keeps keyboard position inside the module when the focused row disappears', () => {
@@ -338,7 +359,7 @@ describe('managed repository overview panel', () => {
     expect(document.activeElement).toBe(tab);
   });
 
-  it('restores focus with preventScroll so a rebuild never jumps the list scroll', () => {
+  it('restores focus with preventScroll so a rebuild never scrolls the page', () => {
     const { mount, view } = panel();
     const tab = document.createElement('button');
     tab.id = 'rail-tab-agents';

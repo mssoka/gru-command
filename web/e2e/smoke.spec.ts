@@ -1082,6 +1082,8 @@ test.describe('board (E6, mock feed)', () => {
     // G5: the authored short name renders as-is (lowercased) with its own
     // four-character suffix; the title-fallback row below stays the legacy
     // path. Two minion rows now exist, so scope each by its displayed name.
+    // The authored row sits past the folded crew's first seven: show all.
+    await page.locator('#board-agents [data-section="crew-all"]').click();
     const authored = page.locator('#board-agents .board-agent[data-role="minion"]', { hasText: 'api docs pass' });
     await expect(authored.locator('.board-agent__name')).toHaveText('api docs pass');
     await expect(authored.locator('.board-agent__hash')).toHaveText('docs');
@@ -1289,8 +1291,10 @@ test.describe('cockpit layout (v6)', () => {
     await expect(page.locator('.board-band--settled .board-band__more')).toHaveText('Show fewer');
     await expect(page.locator('.board-band--settled .board-band__more')).toHaveAttribute('aria-expanded', 'true');
 
-    // The FAB collapses the pane to the slim rail (and back); the choice persists.
-    await page.locator('#gru-fab').click();
+    // The cockpit has no brain button (owner, 2026-12-20): the pane head's
+    // button collapses the pane to the slim rail (and back); the choice persists.
+    await expect(page.locator('#gru-fab')).toBeHidden();
+    await page.locator('#chat-collapse').click();
     await expect(page.locator('#console')).toHaveClass(/console--chat-collapsed/);
     await expect(page.locator('#chat-rail')).toBeVisible();
     // The grid column animates (180ms), so poll for the board reclaiming x.

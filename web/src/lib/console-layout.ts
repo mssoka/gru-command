@@ -1,12 +1,12 @@
 /**
- * Console layout (board UX v6, "the cockpit"): the breakpoints, the Gru
- * FAB's mode, the chat pane's persisted collapse state, and the
- * drag-splitter pane-size model.
+ * Console layout (board UX v6, "the cockpit"): the breakpoints, the chat
+ * pane's persisted collapse state, and the drag-splitter pane-size model.
  *
  * One module owns the numbers so the JS-side decisions and the CSS
  * breakpoints stay in step:
  *
- *   >= 1100px  cockpit    chat | board | agents-rail — drag splitters
+ *   >= 1100px  cockpit    chat | board | agents-rail — drag splitters; no
+ *                         FAB (the chat is the left pane)
  *   >=  900px  two-pane   board | rail — the FAB opens the chat overlay
  *   <   900px  single     board — the FAB opens the chat overlay (phone:
  *                         bottom sheet; the v5 behavior, unchanged)
@@ -57,18 +57,11 @@ export type PaneSizeBreakpoint = 'cockpit';
 export const COCKPIT_BREAKPOINT: PaneSizeBreakpoint = 'cockpit';
 
 export type ConsoleMode = 'single' | 'two-pane' | 'cockpit';
-export type FabMode = 'chat-pane' | 'chat-overlay';
 
 export function consoleModeForWidth(width: number): ConsoleMode {
   if (width >= COCKPIT_MIN_WIDTH) return 'cockpit';
   if (width >= TWO_PANE_MIN_WIDTH) return 'two-pane';
   return 'single';
-}
-
-/** The FAB's contract per breakpoint: the cockpit toggles/focuses the
- * chat pane; everything below opens the chat overlay over the board. */
-export function fabModeForWidth(width: number): FabMode {
-  return consoleModeForWidth(width) === 'cockpit' ? 'chat-pane' : 'chat-overlay';
 }
 
 export interface PaneSizes {

@@ -253,21 +253,34 @@ owns the numbers; CSS mirrors them):
   1100px edge the three numbers sum past the viewport, so the board (the
   `1fr` remainder) takes the soft squeeze rather than the page
   overflowing. The chat pane defaults to ~30% of the viewport and
-  collapses to the slim 🧠 rail (persisted: `gru-chat-pane-collapsed`);
-  new messages pulse the rail's unread dot. The crew rail sticks under
-  the command bar and scrolls on its own; its window ends above the Gru
-  FAB's room at the foot of the page (`--gru-fab-room`, the same 96px
-  `.app-main` keeps below the board), so the FAB never covers a card in
-  the rail at any scroll, the Break Room's GIF and GIPHY credit included.
-  The banners above the console ("Connecting to Gru…", "Reconnecting to
-  Gru…", "Connection lost…", "Board unavailable…") push the rail down
-  while the page is at its top, so their measured height (`--banners-h`,
-  0px with none) comes off the rail's window too.
-  Each rail section keeps its own height and the rail scrolls as a whole
-  (a long rail never squeezes the CREW tabs or the crew list).
+  collapses to the slim 🧠 rail (persisted: `gru-chat-pane-collapsed`),
+  which shows the unread count while it is collapsed. The cockpit has no
+  Gru FAB (owner 2026-12-20: "remove the brain button. we already have
+  gru always on the left."): the pane head collapses it, the rail and
+  "Discuss with Gru" open it, and the page's foot keeps the normal 16px
+  gap, not the FAB's room.
+
+  **One scrollbar: the page's** (owner 2026-12-20: "what am I
+  scrolling?"). Nothing on BUILD outside Gru's chat scrolls on its own.
+  The crew rail is no scroll window: when it fits the window it sticks
+  under the command bar; when it is taller it rides the page
+  (`web/src/ui/rail-stick.ts`). Scrolling down, it moves with the page
+  until its foot reaches the window's foot, then holds there; scrolling
+  back up, it moves with the page until its top reaches the command bar,
+  then holds. So the whole rail, the Break Room's GIF and GIPHY credit
+  included, is reachable with the page's own scroll. It stays put for
+  one scroll step where the direction turns. Its lists fold by count
+  instead of a height (`web/src/lib/count-window.ts`): the crew's first
+  7 live rows, the repositories' first 3 and the transcripts' first 10,
+  then `Show all N` opens the rest in place and `Show fewer` folds it,
+  keeping the control on screen. A list only folds when that hides two
+  rows or more. The history and disposed bands keep their own toggles,
+  after the live crew.
 - **900–1099px — two panes:** board + rail; the chat panel reparents
   into the overlay sheet and the Gru FAB (bottom-right, 🧠) opens it over
-  a dimmed board (scrim).
+  a dimmed board (scrim). `.app-main` keeps `--gru-fab-room` (96px) below
+  the board at these widths, so the FAB never covers the last card. The
+  rail sits beside the board and grows with the page.
 - **< 900px — single column:** board-first (SPEC ruling 11) with the
   rail stacked below; the FAB opens the bottom-sheet chat. The command bar
   wraps: the health pill sits on its own row (on two lines where one would
@@ -290,7 +303,7 @@ dashed `NO ROUND` when none) — the **health pill**, then the owner-chime
 speaker, the notification bell, theme and settings. RADAR follows the
 board socket only; the chat socket's state is the chat pane's ONLINE
 badge. No Chat/Board lens toggle (v6.1): chat is always docked on desktop
-and the FAB owns mobile chat. The bar wraps by fit rather than at a fixed
+and the FAB owns chat under 1100px. The bar wraps by fit rather than at a fixed
 width (so page zoom and a narrow pane wrap it too, never overflow it), and
 its measured height feeds the sticky offsets whenever it changes. On a
 desktop it is one row wherever the health pill reads in full on it (#693,
@@ -389,7 +402,9 @@ agents rail renders as **CREW** (`web/src/lib/board-vocabulary.ts`). This
 is display-only: API payloads, code identifiers, and the ledger keep
 `lane`, `job`, and `agent`.
 
-`web/src/ui/console.ts` owns the FAB contract; `web/src/ui/splitters.ts`
+`web/src/ui/console.ts` owns the way into chat (`openChat`: expand the
+pane in the cockpit, open the sheet below it, where the FAB calls it);
+`web/src/ui/rail-stick.ts` owns how the crew rail rides the page; `web/src/ui/splitters.ts`
 owns pane sizes; `web/src/ui/command-bar.ts` owns the RADAR/ROUND pills
 (`web/src/lib/cockpit.ts` derives the health pill and the KPI cards);
 `web/src/ui/rail-tabs.ts` owns the CREW/TRANSCRIPTS tabs. `ChatView`
@@ -513,8 +528,8 @@ pass):
 - **Crew rail.** The line under a name is ordinary case at 11px and wraps
   rather than cutting the role, and no chip on it is wider than the rail;
   the name gets the room before the ID code, which keeps four characters;
-  a rail too long for its height ends on a pinned `Show all N` control
-  that lifts the height limit.
+  a crew longer than seven live rows shows its first seven and a
+  `Show all N` control under them (2026-12-20: no scrollbar of its own).
 - **FOR GRU.** Its counts use real singular and plural forms.
 - **Chat replies.** The parts of a reply used to run together across tool
   calls. Text that resumes after tool work is now joined by a rule
@@ -586,7 +601,7 @@ Two section-truth rules keep the bands honest (2026-09-29):
   real, localhost or LAN — the token is per-install, never a guess.
 - **Chat** — one DOM tree, two placements. **≥1100px:** the left cockpit
   pane — head reads `GRU BRAIN ENGINE` + the live `ONLINE` badge —
-  collapsible to the 🧠 rail, resizable via the drag splitter.
+  collapsible to the 🧠 rail, resizable via the drag splitter; no FAB.
   **<1100px:** reparented into the overlay sheet — bottom sheet on a
   phone, right drawer on a tablet — opened by the Gru FAB (scrim dims
   the board behind); unread badge counts frames arriving while closed or
