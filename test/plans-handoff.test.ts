@@ -1773,7 +1773,8 @@ describe('a draft whose card waits holds the heists its dashed steps build (#787
     h.turn.thinking = planId;
     const saved = await h.call('POST', `/api/plans/${planId}/blueprint`, { document: dashedOn(pantryPalAgreedDocument()) });
     h.turn.thinking = null;
-    expect([saved.status, (saved.body['blueprint'] as { revision: number }).revision, saved.body['buildLimits']]).toEqual([200, 3, []]);
+    expect(saved.status, JSON.stringify(saved.body)).toBe(200);
+    expect([(saved.body['blueprint'] as { revision: number }).revision, saved.body['buildLimits']]).toEqual([3, []]);
     // The build plan shows, with the card that holds Offline ticks and why.
     const view = await h.buildView(planId);
     expect([view.revision, view.holds]).toEqual([3, [{ key: 'colours', reason: 'waiting', steps: [{ id: 'hold', title: 'Their phone keeps the tick' }], wholePlan: false, heists: ['offline-ticks'] }]]);

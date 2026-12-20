@@ -667,7 +667,8 @@ describe('plan routes', () => {
     logs.splice(0);
     const saved = await call('POST', `/api/plans/${id}/blueprint`, { document: doc('one') });
     // The version is recorded, so the reply says so: no buildLimits, one line in the log.
-    expect([saved.status, (saved.body['blueprint'] as { revision: number }).revision, Object.hasOwn(saved.body, 'buildLimits')]).toEqual([200, 1, false]);
+    expect(saved.status, JSON.stringify(saved.body)).toBe(200);
+    expect([(saved.body['blueprint'] as { revision: number }).revision, Object.hasOwn(saved.body, 'buildLimits')]).toEqual([1, false]);
     expect(ledger.getPlanView(id).blueprint?.revision).toBe(1);
     expect(logs).toEqual([{ level: 'error', msg: 'plan build limits could not be worked out', fields: { plan_id: id, error: 'Error: the limits could not be measured' } }]);
     limits.fail = false;
