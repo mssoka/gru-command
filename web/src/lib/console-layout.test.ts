@@ -13,7 +13,6 @@ import {
   clampRailWidth,
   consoleModeForWidth,
   defaultPaneSizes,
-  fabModeForWidth,
   loadChatPaneCollapsed,
   loadPaneSizes,
   railWidthBounds,
@@ -29,15 +28,6 @@ describe('console layout — breakpoint modes (v6 cockpit)', () => {
     expect(consoleModeForWidth(COCKPIT_MIN_WIDTH - 1)).toBe('two-pane');
     expect(consoleModeForWidth(COCKPIT_MIN_WIDTH)).toBe('cockpit');
     expect(consoleModeForWidth(1440)).toBe('cockpit');
-  });
-
-  it('the FAB toggles the chat pane on the cockpit and opens the overlay below it', () => {
-    expect(fabModeForWidth(1920)).toBe('chat-pane');
-    expect(fabModeForWidth(COCKPIT_MIN_WIDTH)).toBe('chat-pane');
-    expect(fabModeForWidth(COCKPIT_MIN_WIDTH - 1)).toBe('chat-overlay');
-    expect(fabModeForWidth(1100)).toBe('chat-pane');
-    expect(fabModeForWidth(800)).toBe('chat-overlay');
-    expect(fabModeForWidth(390)).toBe('chat-overlay');
   });
 });
 

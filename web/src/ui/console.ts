@@ -1,9 +1,11 @@
 /**
- * Console shell (board UX v5): the chat pane's collapse state and the Gru
- * FAB's breakpoint behavior, as one small controller.
+ * Console shell (board UX v5): the chat pane's collapse state and the way
+ * into Gru's chat at each width, as one small controller.
  *
- *   >= 1280px  the FAB toggles the chat pane (collapse = slim 🧠 rail)
- *   <  1280px  the FAB opens the chat overlay sheet over the board
+ *   >= 1100px  the chat is the left pane; the slim 🧠 rail reopens it when
+ *              collapsed. No FAB (owner, 2026-12-20: "remove the brain
+ *              button. we already have gru always on the left.")
+ *   <  1100px  the FAB opens the chat overlay sheet over the board
  *
  * The collapse preference persists in localStorage; a corrupt/blocked
  * store degrades to "expanded" — never a broken shell. The shell owns no
@@ -41,6 +43,7 @@ export interface MediaQueryLike {
 export interface ConsoleShellOptions {
   /** The element that carries `.console--chat-collapsed`. */
   readonly root: HTMLElement;
+  /** The brain button: shown under 1100px only (the stylesheet). */
   readonly fab: HTMLButtonElement;
   readonly rail: HTMLButtonElement;
   /** The in-pane collapse control (optional — the rail/FAB remain). */
@@ -54,7 +57,6 @@ export const CONSOLE_QUERY = `(min-width: ${COCKPIT_MIN_WIDTH}px)`;
 
 export class ConsoleShell {
   private readonly root: HTMLElement;
-  private readonly fab: HTMLButtonElement;
   private readonly rail: HTMLButtonElement;
   private readonly collapseButton: HTMLButtonElement | null;
   private readonly chat: ChatPaneHandle;
@@ -64,7 +66,6 @@ export class ConsoleShell {
 
   constructor(options: ConsoleShellOptions) {
     this.root = options.root;
-    this.fab = options.fab;
     this.rail = options.rail;
     this.collapseButton = options.collapseButton ?? null;
     this.chat = options.chat;
@@ -73,7 +74,7 @@ export class ConsoleShell {
     this.consoleQuery = matchMedia(CONSOLE_QUERY);
     this.collapsedState = loadChatPaneCollapsed(this.storage);
 
-    this.fab.addEventListener('click', () => this.onFabClick());
+    options.fab.addEventListener('click', () => this.openChat());
     this.rail.addEventListener('click', () => this.expand());
     // The pane head's button is collapse on the console and CLOSE in the
     // overlay — the drawer/sheet needs a visible escape hatch.
@@ -81,9 +82,9 @@ export class ConsoleShell {
       if (this.consoleQuery.matches) this.setCollapsed(true);
       else this.chat.closeSheet();
     });
-    // Crossing the console breakpoint swaps the FAB's contract; the visual
-    // state (pane vs overlay) is CSS + ChatView's reparenting.
-    this.consoleQuery.addEventListener?.('change', () => this.syncFab());
+    // Crossing the console breakpoint swaps the pane-head button's job; the
+    // visual state (pane vs overlay) is CSS + ChatView's reparenting.
+    this.consoleQuery.addEventListener?.('change', () => this.syncControls());
     this.apply();
   }
 
@@ -91,14 +92,11 @@ export class ConsoleShell {
     return this.collapsedState;
   }
 
-  /** The FAB's breakpoint contract. */
-  private onFabClick(): void {
-    if (!this.consoleQuery.matches) {
-      this.chat.openSheet();
-      return;
-    }
-    if (this.collapsedState) this.expand();
-    else this.setCollapsed(true);
+  /** Bring Gru's chat into view at this width: the pane (expanded, the
+   * composer focused) in the cockpit, the overlay sheet below it. */
+  openChat(): void {
+    if (this.consoleQuery.matches) this.expand();
+    else this.chat.openSheet();
   }
 
   /** Expand the pane and hand focus to the composer. */
@@ -116,17 +114,11 @@ export class ConsoleShell {
   private apply(): void {
     this.root.classList.toggle('console--chat-collapsed', this.collapsedState);
     this.chat.setPaneCollapsed(this.collapsedState);
-    this.syncFab();
+    this.syncControls();
   }
 
-  private syncFab(): void {
+  private syncControls(): void {
     const consoleMode = this.consoleQuery.matches;
-    this.fab.setAttribute('aria-expanded', String(!this.collapsedState && consoleMode));
-    this.fab.title = consoleMode
-      ? this.collapsedState
-        ? 'Open Gru chat'
-        : 'Collapse Gru chat'
-      : 'Chat with Gru';
     if (this.collapseButton !== null) {
       this.collapseButton.textContent = consoleMode ? '⇤' : '✕';
       this.collapseButton.title = consoleMode ? 'Collapse chat' : 'Close chat';

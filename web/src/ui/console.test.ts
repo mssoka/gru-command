@@ -6,9 +6,9 @@ import { CHAT_PANE_COLLAPSED_KEY } from '../lib/console-layout.js';
 import { CONSOLE_QUERY, ConsoleShell, type ChatPaneHandle, type MediaQueryLike } from './console.js';
 
 /**
- * The console shell (v5): the Gru FAB's breakpoint contract and the chat
- * pane's persisted collapse state. The chat view itself is mocked through
- * ChatPaneHandle — this suite pins the shell's behavior alone.
+ * The console shell (v5): the way into Gru's chat at each width and the
+ * chat pane's persisted collapse state. The chat view itself is mocked
+ * through ChatPaneHandle — this suite pins the shell's behavior alone.
  */
 
 interface ShellFixture {
@@ -77,27 +77,35 @@ function mountShell(options: { consoleMatches?: boolean; storage?: ReturnType<ty
   };
 }
 
-describe('console shell — FAB mode switch (v6)', () => {
+describe('console shell — the way into Gru\'s chat at each width (v6; no FAB in the cockpit since 2026-12-20)', () => {
   let fixture: ShellFixture;
 
   beforeEach(() => {
     fixture = mountShell();
   });
 
-  it('at cockpit width the FAB toggles the chat pane; expanding focuses the composer', () => {
-    expect(fixture.shell.collapsed).toBe(false);
-
-    fixture.fab.click();
+  it('at cockpit width the chat is the left pane: opening it expands a collapsed pane and focuses the composer, and never collapses it', () => {
+    // Owner, 2026-12-20: "remove the brain button. we already have gru
+    // always on the left." The pane head collapses; the slim rail and
+    // openChat ("Discuss with Gru") bring it back.
+    fixture.collapse.click();
     expect(fixture.shell.collapsed).toBe(true);
     expect(fixture.root.classList.contains('console--chat-collapsed')).toBe(true);
     expect(fixture.chat.setPaneCollapsed).toHaveBeenLastCalledWith(true);
-    expect(fixture.chat.focusComposer).not.toHaveBeenCalled();
 
-    fixture.fab.click();
+    fixture.shell.openChat();
     expect(fixture.shell.collapsed).toBe(false);
     expect(fixture.root.classList.contains('console--chat-collapsed')).toBe(false);
     expect(fixture.chat.setPaneCollapsed).toHaveBeenLastCalledWith(false);
     expect(fixture.chat.focusComposer).toHaveBeenCalledTimes(1);
+    // Already open: it stays open and the composer takes focus again.
+    fixture.shell.openChat();
+    expect(fixture.shell.collapsed).toBe(false);
+    expect(fixture.chat.focusComposer).toHaveBeenCalledTimes(2);
+    expect(fixture.chat.openSheet).not.toHaveBeenCalled();
+    // The FAB is not shown at this width (the stylesheet), and it carries
+    // no pane state.
+    expect(fixture.fab.hasAttribute('aria-expanded')).toBe(false);
   });
 
   it('below the cockpit breakpoint the FAB opens the overlay sheet and leaves the pane state alone', () => {
@@ -135,14 +143,15 @@ describe('console shell — FAB mode switch (v6)', () => {
     expect(fixture.chat.focusComposer).toHaveBeenCalledTimes(1);
   });
 
-  it('crossing the breakpoint updates the FAB contract without touching state', () => {
-    fixture.fab.setAttribute('aria-expanded', 'true');
+  it('crossing the breakpoint: below it the FAB and openChat open the overlay, without touching the pane state', () => {
+    fixture.collapse.click();
+    expect(fixture.shell.collapsed).toBe(true);
     fixture.setConsoleMode(false);
-    expect(fixture.fab.getAttribute('aria-expanded')).toBe('false');
-    expect(fixture.fab.title).toBe('Chat with Gru');
     fixture.fab.click();
     expect(fixture.chat.openSheet).toHaveBeenCalledTimes(1);
-    expect(fixture.shell.collapsed).toBe(false);
+    fixture.shell.openChat();
+    expect(fixture.chat.openSheet).toHaveBeenCalledTimes(2);
+    expect(fixture.shell.collapsed).toBe(true);
   });
 });
 
@@ -150,7 +159,7 @@ describe('console shell — chat pane collapse persistence (v5)', () => {
   it('persists the collapsed state in localStorage and restores it', () => {
     const storage = memoryStorage();
     const first = mountShell({ storage });
-    first.fab.click();
+    first.collapse.click();
     expect(storage.getItem(CHAT_PANE_COLLAPSED_KEY)).toBe('true');
 
     // A fresh load over the same storage = a page reload.

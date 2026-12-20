@@ -16,7 +16,9 @@ import {
   repoRunContextTitle,
   repoTerms,
 } from '../lib/repo-overview.js';
+import { REPO_ROWS_FOLDED, countWindow } from '../lib/count-window.js';
 import { el } from './dom.js';
+import { settleRail } from './rail-stick.js';
 
 export interface RepoOverviewPanelDeps {
   /** The board's shared age counter (keeps "Checked 2m ago" ticking). */
@@ -42,11 +44,13 @@ function safeHref(raw: string | null, host: string | null): string | null {
 export class RepoOverviewPanel {
   private readonly mount: HTMLElement;
   private readonly deps: RepoOverviewPanelDeps;
-  /** Last observable list scroll offset (survives hidden-tab pushes). */
-  private lastScrollTop = 0;
   /** #712: the rows whose merge reason the owner opened; a push keeps it
    * open (review round 2, L3). */
   private readonly openMerges = new Set<string>();
+  /** The list shows its first rows by count; "Show all N" opens the rest
+   * (owner, 2026-12-20: no scroll window inside the rail). */
+  private expanded = false;
+  private lastView: RepoOverviewView | null = null;
 
   constructor(mount: HTMLElement, deps: RepoOverviewPanelDeps) {
     this.mount = mount;
@@ -54,32 +58,13 @@ export class RepoOverviewPanel {
     // Programmatic focus fallback home (a removed row leaves keyboard
     // users inside the module, never on <body>).
     this.mount.tabIndex = -1;
-    // A scrollTop assignment on a display-less ([hidden] tab) list is
-    // discarded by the browser; restore on reveal instead.
-    if (typeof MutationObserver !== 'undefined') {
-      new MutationObserver(() => {
-        if (!this.mount.hidden) this.restoreScroll();
-      }).observe(this.mount, { attributes: true, attributeFilter: ['hidden'] });
-    }
-  }
-
-  private restoreScroll(): void {
-    const list = this.mount.querySelector<HTMLElement>('.repo-overview__list');
-    if (list !== null) list.scrollTop = this.lastScrollTop;
   }
 
   /** `null`/`undefined` (feature not wired or no refresh yet) renders
-   * nothing — the CSS `:empty` rule hides the section. Scroll position and
-   * the focused row survive the board's periodic full-snapshot rebuilds. */
+   * nothing — the CSS `:empty` rule hides the section. The focused row and
+   * "Show all" survive the board's periodic full-snapshot rebuilds. */
   render(view: RepoOverviewView | null | undefined): void {
-    const previousList = this.mount.querySelector<HTMLElement>('.repo-overview__list');
-    const previousScroll = previousList?.scrollTop ?? 0;
-    // A hidden panel ([hidden] on the TRANSCRIPTS tab) reports scrollTop 0
-    // in a real browser: remember the last observable offset so a push
-    // received while hidden restores the operator's place on return.
-    if (previousList !== null && (previousList.offsetHeight > 0 || previousScroll > 0)) {
-      this.lastScrollTop = previousScroll;
-    }
+    this.lastView = view ?? null;
     const active = document.activeElement;
     const hadFocus = active instanceof HTMLElement && this.mount.contains(active);
     let focusKey: string | null = null;
@@ -119,15 +104,11 @@ export class RepoOverviewPanel {
         ),
       );
     } else {
+      const shown = countWindow(view.rows.length, REPO_ROWS_FOLDED, this.expanded);
       const list = el('div', 'repo-overview__list');
-      for (const row of view.rows) list.append(this.row(row));
-      // User scrolls are the authoritative offset (renders capture it too,
-      // but a hidden panel reports 0 — the listener preserves the real one).
-      list.addEventListener('scroll', () => {
-        this.lastScrollTop = list.scrollTop;
-      });
+      for (const row of view.rows.slice(0, shown.shown)) list.append(this.row(row));
       this.mount.append(list);
-      list.scrollTop = this.lastScrollTop;
+      if (shown.control !== 'none') this.mount.append(this.allToggle(shown.control, view.rows.length));
     }
     if (focusKey !== null) {
       const controls = [...this.mount.querySelectorAll<HTMLElement>('[data-focus-key]')];
@@ -137,10 +118,35 @@ export class RepoOverviewPanel {
       // module itself) instead of dropping focus to the body.
       const exact = controls.find((node) => node.dataset.focusKey === focusKey);
       const nearest = controls.length === 0 ? null : controls[Math.min(focusIndex, controls.length - 1)];
-      // preventScroll: restoring focus must not override the preserved
-      // list scroll position by jumping to an off-screen focused row.
+      // preventScroll: restoring focus must never scroll the page to an
+      // off-screen focused row (the reader scrolled away on purpose).
       (exact ?? nearest ?? this.mount).focus({ preventScroll: true });
     }
+  }
+
+  /** "Show all N" / "Show fewer" under the list. Folding brings the
+   * control back into view: the rows above it are gone. */
+  private allToggle(control: 'show-all' | 'show-fewer', rows: number): HTMLElement {
+    const toggle = el('button', 'board-agent-toggle board-agents__all repo-overview__all', control === 'show-fewer' ? 'Show fewer' : `Show all ${rows}`);
+    toggle.type = 'button';
+    toggle.setAttribute('aria-expanded', String(control === 'show-fewer'));
+    toggle.dataset.section = 'repos-all';
+    toggle.dataset.focusKey = 'repos-all';
+    toggle.addEventListener('click', () => {
+      this.expanded = !this.expanded;
+      this.render(this.lastView);
+      const next = this.mount.querySelector<HTMLElement>('[data-section="repos-all"]');
+      if (next === null) {
+        this.mount.focus({ preventScroll: true });
+        return;
+      }
+      next.focus({ preventScroll: true });
+      if (!this.expanded) {
+        settleRail(this.mount);
+        next.scrollIntoView?.({ block: 'nearest' });
+      }
+    });
+    return toggle;
   }
 
   private row(row: RepoOverviewRowView): HTMLElement {

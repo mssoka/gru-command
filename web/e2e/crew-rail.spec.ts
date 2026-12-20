@@ -32,6 +32,9 @@ const UNICODE_ID = 'mock-minion-unicode';
 test('crew rail names: short authored, long/Unicode, full identity, no overflow', async ({ page }, testInfo) => {
   await pair(page);
   const rail = page.locator('#board-agents');
+  // The demo rows sit past the folded crew's first seven: show them all.
+  await rail.locator('[data-section="crew-all"]').click();
+  await expect(rail.locator('[data-section="crew-all"]')).toHaveText('Show fewer');
   // The long FALLBACK row (title-derived name, no authored display_name):
   // its name is the longest rendered string in the rail, so the fit
   // assertions below must cover it at every viewport, not only the
@@ -122,26 +125,25 @@ test('crew rail names: short authored, long/Unicode, full identity, no overflow'
   }
 });
 
-test('crew rail: a list too long for its height ends on "Show all", which really grows the list and folds it back', async ({ page }) => {
+test('crew rail: a crew longer than seven rows shows its first seven and "Show all", which opens the rest in place and folds them back, with no scrollbar of its own', async ({ page }) => {
   await page.setViewportSize({ width: 1280, height: 900 });
   await pair(page);
   const rail = page.locator('#board-agents');
   const toggle = rail.locator('[data-section="crew-all"]');
-  const size = (): Promise<{ client: number; scroll: number; scrollWidth: number; clientWidth: number }> =>
-    rail.evaluate((node) => ({ client: node.clientHeight, scroll: node.scrollHeight, scrollWidth: node.scrollWidth, clientWidth: node.clientWidth }));
-  // The mock crew does not fit the rail's fixed height.
+  const rows = rail.locator('.board-agent');
+  const size = (): Promise<{ client: number; scroll: number; scrollWidth: number; clientWidth: number; overflowY: string }> =>
+    rail.evaluate((node) => ({ client: node.clientHeight, scroll: node.scrollHeight, scrollWidth: node.scrollWidth, clientWidth: node.clientWidth, overflowY: getComputedStyle(node).overflowY }));
+  // The mock's live crew is ten rows: seven show, then the control.
   await expect(toggle).toBeVisible();
-  await expect(toggle).toHaveText(/^Show all \d+$/u);
+  await expect(toggle).toHaveText('Show all 10');
   await expect(toggle).toHaveAttribute('aria-expanded', 'false');
+  await expect(rows).toHaveCount(7);
+  // The list is as tall as its rows: nothing to scroll inside it.
   const folded = await size();
-  expect(folded.client).toBeLessThanOrEqual(420);
-  expect(folded.scroll).toBeGreaterThan(folded.client);
-  // The control is pinned to the list's bottom edge: it is on screen
-  // without scrolling the list, and it is the list's last child.
-  const railBox = (await rail.boundingBox())!;
-  const toggleBox = (await toggle.boundingBox())!;
-  expect(toggleBox.y + toggleBox.height).toBeLessThanOrEqual(railBox.y + railBox.height + 1);
-  expect(await rail.evaluate((node) => node.lastElementChild?.getAttribute('data-section'))).toBe('crew-all');
+  expect(folded.overflowY).toBe('visible');
+  expect(folded.scroll).toBeLessThanOrEqual(folded.client + 1);
+  // The control closes the live crew; the history and disposed toggles follow.
+  expect(await rail.evaluate((node) => [...node.children].slice(7).map((child) => (child as HTMLElement).dataset.section))).toEqual(['crew-all', 'history', 'disposed']);
   // No chip on any row is wider than the rail.
   expect(folded.scrollWidth).toBeLessThanOrEqual(folded.clientWidth + 1);
 
@@ -149,15 +151,15 @@ test('crew rail: a list too long for its height ends on "Show all", which really
   await expect(toggle).toHaveText('Show fewer');
   await expect(toggle).toHaveAttribute('aria-expanded', 'true');
   await expect(toggle).toBeFocused();
-  // The list actually grew: nothing is left to scroll inside it.
+  await expect(rows).toHaveCount(10);
+  // The list actually grew, and still has nothing to scroll inside it.
   const shown = await size();
   expect(shown.client).toBeGreaterThan(folded.client);
   expect(shown.scroll).toBeLessThanOrEqual(shown.client + 1);
 
   await toggle.click();
-  await expect(toggle).toHaveText(/^Show all \d+$/u);
+  await expect(toggle).toHaveText('Show all 10');
   await expect(toggle).toBeFocused();
-  expect((await size()).client).toBeLessThanOrEqual(420);
+  await expect(rows).toHaveCount(7);
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth)).toBe(true);
 });
-

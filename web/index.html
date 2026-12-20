@@ -40,7 +40,7 @@
     <button id="settings-toggle" class="pp-btn pp-btn--secondary pp-btn--icon" title="Settings">⚙️</button>
   </header>
 
-  <main class="app-main">
+  <main id="app-main" class="app-main">
     <div class="banner-stack" id="banners"></div>
 
     <section id="pairing-view" class="pp-card pairing reveal" hidden>
@@ -124,10 +124,11 @@
         </section>
       </div>
 
-      <!-- The collapsed chat pane's slim rail (v5): 🧠 + unread pulse. -->
-      <button id="chat-rail" class="console__rail" type="button"
+      <!-- The collapsed chat pane's slim rail (v5): 🧠 + the unread count
+           (the cockpit has no brain button to carry it). -->
+      <button id="chat-rail" class="console__rail" type="button" data-unread="0"
               aria-label="Open Gru chat" title="Open Gru chat">
-        🧠<span class="console__rail-dot" aria-hidden="true"></span>
+        🧠<span class="console__rail-badge" id="chat-rail-badge" aria-hidden="true">0</span>
       </button>
 
       <!-- Cockpit drag splitters (v6): 4px boundaries between the panes
@@ -211,8 +212,9 @@
     <div id="chat-sheet-mount"></div>
   </div>
 
-  <!-- The Gru FAB (v5): toggles the console pane at cockpit width, opens
-       the chat overlay below it. Never hidden while paired. -->
+  <!-- The Gru FAB (v5): opens the chat overlay under 1100px, the only way
+       into Gru's chat there. The cockpit has none: the chat is its left
+       pane (owner, 2026-12-20). -->
   <button class="gru-fab" id="gru-fab" data-unread="0" type="button"
           aria-label="Chat with Gru" title="Chat with Gru" hidden>
     🧠<span class="gru-fab__badge" id="chat-badge">0</span>

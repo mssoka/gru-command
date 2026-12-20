@@ -83,6 +83,10 @@ function installChatDom(): void {
   scrim.hidden = true;
   const rail = document.createElement('button');
   rail.id = 'chat-rail';
+  const railBadge = document.createElement('span');
+  railBadge.className = 'console__rail-badge';
+  railBadge.textContent = '0';
+  rail.append(railBadge);
   const sheet = document.createElement('div');
   sheet.id = 'chat-sheet';
   const grip = document.createElement('div');
@@ -122,6 +126,20 @@ beforeEach(() => {
 });
 
 describe('chat console unread (v5)', () => {
+  it('the collapsed pane\'s rail carries the count in words and number: the cockpit has no brain button (owner, 2026-12-20)', () => {
+    const view = new ChatView(() => true);
+    view.setPaneCollapsed(true);
+    view.addFrame(delta('one'), true);
+    view.addFrame(delta('two'), false);
+    view.addFrame({ type: 'delta', text: 'three', seq: 3 }, true);
+    const rail = document.getElementById('chat-rail')!;
+    expect(rail.querySelector('.console__rail-badge')?.textContent).toBe('2');
+    expect(rail.getAttribute('aria-label')).toBe('Open Gru chat, 2 unread');
+    view.setPaneCollapsed(false);
+    expect(rail.querySelector('.console__rail-badge')?.textContent).toBe('0');
+    expect(rail.getAttribute('aria-label')).toBe('Open Gru chat');
+  });
+
   it('does not count while the console pane is in sight', () => {
     const view = new ChatView(() => true);
     view.addFrame(delta('seen'), true);
