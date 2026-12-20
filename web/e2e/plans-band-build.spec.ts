@@ -187,7 +187,7 @@ test('a phone-width band keeps the build count, the green line and the coral one
   await control(request, '/__pulse');
   const row = page.locator('#board-plans .board-plan');
   await expect(row.locator('[data-step="build"] .board-plan__mark')).toHaveText('· 1 of 5 merged');
-  await expect(page.locator('#board-plans-head')).toHaveText('PLANS1 plan');
+  await expect(page.locator('#board-plans-head')).toHaveText('PLANS1 in motion');
   const ready = row.locator('.board-plan__ready');
   await expect(ready).toHaveText('1 ready for you to merge');
   // What stopped or is held stands beside it, in coral.
