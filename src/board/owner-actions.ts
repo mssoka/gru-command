@@ -17,7 +17,15 @@
  *     proved mergeable `clean` (conflicts, required gates, and an
  *     unproven/absent mergeability fail closed);
  *   - CI was observed GREEN at exactly the observed head sha (a carried
- *     forward conclusion for a moved head never qualifies);
+ *     forward conclusion for a moved head never qualifies); OR, on GitHub
+ *     only, the head runs NO checks at all, as an observed fact: no check
+ *     run was ever observed at that head, and a `github.head-checks` read
+ *     taken after the newest round's approval found zero check runs and
+ *     zero commit statuses, each against GitHub's own total, no older than
+ *     two re-read periods; where the head declares GC's full verify
+ *     command, GC's newest full run at that head passed
+ *     (src/dispatch/head-checks.ts). The row then says which: GC's full
+ *     test run passed, or nothing was run;
  *   - the job's NEWEST review round is `verdict-posted` with verdict
  *     `approved` and its frozen `targetRef` equals that same sha — an
  *     approved round for an older head, an aborted or pending newer round,
@@ -62,6 +70,7 @@ import {
 } from '../review-inputs/ci-evidence.js';
 import type { LedgerApi } from '../ledger/api.js';
 import type { TestChecklistView } from '../game/checklist-types.js';
+import { readNoChecksProof, type NoChecksProof, type NoChecksProofLedger } from '../dispatch/head-checks.js';
 
 /** How old a GitLab observation may be and still certify readiness: a record
  * older than this can no longer speak for a merge, close or re-run that
@@ -162,6 +171,12 @@ export interface OwnerPrView {
   /** Issue #746: the frozen game test checklist (agent + owner checks);
    * absent for software jobs and older servers. */
   readonly testChecklist?: TestChecklistView | null;
+  /** Present only when no checks run on this pull request (its readiness
+   * rests on that observed fact instead of green checks): whether GC's full
+   * test run passed at the head, or nothing was run because the head
+   * declares no full verify command; and when the proof lapses unless GC
+   * reads the head again. Absent on rows whose checks passed. */
+  readonly noChecks?: { readonly testRun: 'passed' | 'not-run'; readonly validUntil: string };
 }
 
 /** One capture as the FOR YOU card lists it (bytes come from
@@ -344,46 +359,88 @@ function greenAtHead(ci: { readonly sha: string; readonly status: 'green' | 'pen
   return ci !== null && ci.sha === sha && ci.status === 'green';
 }
 
+/** The gate's answer: the row, or why there is none, in words Gru can
+ * repeat to the owner. */
+export type OwnerReadyStanding =
+  | { readonly row: OwnerPrView; readonly why: null }
+  | { readonly row: null; readonly why: string };
+
+function notReady(why: string): OwnerReadyStanding {
+  return { row: null, why };
+}
+
+/** The no-checks proof `ownerReadyPr` may rest on: read with
+ * {@link readNoChecksProof}, or a function of the head sha the gate
+ * observed (the proof is bound to exactly that head). */
+export type NoChecksInput = NoChecksProof | ((sha: string) => NoChecksProof) | null;
+
+/**
+ * The one readiness gate, with its reason. Every condition must hold;
+ * the first that does not is the answer's `why`.
+ */
+export function ownerReadyStandingOf(job: OwnerPrJob, evidence: OwnerEvidence | null, noChecks: NoChecksInput = null): OwnerReadyStanding {
+  if (job.status !== 'in-review') return notReady(`the job is ${job.status}, not in review`); // blocked/parked/working = holds or not staged
+  const prUrl = job.prUrl;
+  if (prUrl === null || !isSafeHttpsUrl(prUrl)) return notReady('the job has no https pull request link');
+  const link = ownerLink(prUrl);
+  if (link === null) return notReady('the job\'s link names no pull request or merge request GC can check'); // no supported change behind the link
+  if (evidence === null) return notReady('GC has no recorded read of the pull request'); // no durable observation — fail closed
+  if (evidence.provider !== link.provider) return notReady('GC has no read of the pull request from its own host'); // attribution must match the link
+  if (evidence.changeUrl !== link.url) return notReady('GC\'s newest read describes another pull request'); // evidence describes another change
+  if (evidence.merged) return notReady('the pull request is merged'); // settled: only confirmed state clears
+  if (!evidence.open) return notReady('the pull request is not open, or its state was never read'); // closed or status never observed — only an explicitly OPEN change qualifies
+  const sha = evidence.sha;
+  if (sha === '') return notReady('GC has not read the pull request\'s head');
+  if (evidence.mergeable !== 'clean') return notReady('GitHub does not say the pull request can be merged cleanly'); // conflicts/blocked/unproven
+  const round = job.rounds.at(-1) ?? null;
+  if (round === null) return notReady('the pull request has no review round');
+  if (round.status !== 'verdict-posted' || round.verdict !== 'approved' || round.targetRef !== sha) {
+    return notReady('the newest review round is not an approval of this head'); // no head-bound approval as the newest verdict
+  }
+  let proof: Extract<NoChecksProof, { kind: 'proof' }> | null = null;
+  if (!greenAtHead(evidence.ci, sha)) {
+    // A head with check runs is decided by them: pending, failed or a moved
+    // head withholds the row, as it always did.
+    if (evidence.ci !== null) return notReady(evidence.ci.sha !== sha ? 'its checks were read for an older head' : `its checks are ${evidence.ci.status}`);
+    // No check run observed at this head. Only GitHub can prove "none"
+    // (GitLab is left as it was: a merge request with no pipeline gets no row).
+    if (evidence.provider !== 'github') return notReady('no pipeline result is recorded at this head');
+    const read = typeof noChecks === 'function' ? noChecks(sha) : noChecks;
+    if (read === null) return notReady('no check result is recorded at this head');
+    if (read.kind === 'none') return notReady(read.why);
+    if (read.sha !== sha) return notReady('the no-checks read is for another head');
+    proof = read;
+  }
+  const checkedAt = proof !== null && Date.parse(proof.at) > Date.parse(evidence.observedAt) ? proof.at : evidence.observedAt;
+  return {
+    row: {
+      id: `owner-pr:${job.id}`,
+      jobId: job.id,
+      jobTitle: job.title,
+      repo: job.repo,
+      prUrl,
+      sha,
+      checkedAt,
+      provider: evidence.provider,
+      ...(proof === null ? {} : { noChecks: { testRun: proof.testRun, validUntil: proof.validUntil } }),
+    },
+    why: null,
+  };
+}
+
 /**
  * The one readiness gate. Returns the row when EVERY condition holds,
  * else null — a missing row is a fail-closed "not ready", never an
  * error. Callers render nothing rather than guessing.
  */
-export function ownerReadyPr(job: OwnerPrJob, evidence: OwnerEvidence | null): OwnerPrView | null {
-  if (job.status !== 'in-review') return null; // blocked/parked/working = holds or not staged
-  const prUrl = job.prUrl;
-  if (prUrl === null || !isSafeHttpsUrl(prUrl)) return null;
-  const link = ownerLink(prUrl);
-  if (link === null) return null; // no supported change behind the link
-  if (evidence === null) return null; // no durable observation — fail closed
-  if (evidence.provider !== link.provider) return null; // attribution must match the link
-  if (evidence.changeUrl !== link.url) return null; // evidence describes another change
-  if (evidence.merged) return null; // settled: only confirmed state clears
-  if (!evidence.open) return null; // closed or status never observed — only an explicitly OPEN change qualifies
-  const sha = evidence.sha;
-  if (sha === '') return null;
-  if (evidence.mergeable !== 'clean') return null; // conflicts/blocked/unproven
-  if (!greenAtHead(evidence.ci, sha)) return null; // CI pending/failed/unobserved/moved head
-  const round = job.rounds.at(-1) ?? null;
-  if (round === null) return null;
-  if (round.status !== 'verdict-posted' || round.verdict !== 'approved' || round.targetRef !== sha) {
-    return null; // no head-bound approval as the newest verdict
-  }
-  return {
-    id: `owner-pr:${job.id}`,
-    jobId: job.id,
-    jobTitle: job.title,
-    repo: job.repo,
-    prUrl,
-    sha,
-    checkedAt: evidence.observedAt,
-    provider: evidence.provider,
-  };
+export function ownerReadyPr(job: OwnerPrJob, evidence: OwnerEvidence | null, noChecks: NoChecksInput = null): OwnerPrView | null {
+  return ownerReadyStandingOf(job, evidence, noChecks).row;
 }
 
 /** The reads the whole owner-ready gate makes: the evidence, the newest
- * round's events and the job's work revision. */
-export type OwnerReadyLedger = BranchEvidenceLedger & Pick<LedgerApi, 'latestRoundEvent' | 'workRevisionState'>;
+ * round's events, the job's work revision, and for a head with no checks
+ * the head-check read and GC's own full run. */
+export type OwnerReadyLedger = BranchEvidenceLedger & NoChecksProofLedger & Pick<LedgerApi, 'latestRoundEvent' | 'workRevisionState'>;
 
 /** A job as the whole gate reads it: its rounds carry their ids. */
 export interface OwnerReadyJob extends OwnerPrJob {
@@ -397,7 +454,14 @@ export interface OwnerReadyJob extends OwnerPrJob {
  * job's evidence, after two review conditions on its newest round.
  */
 export function ownerReadyRow(ledger: OwnerReadyLedger, job: OwnerReadyJob, now: number): OwnerPrView | null {
-  if (job.status !== 'in-review' || job.prUrl === null) return null;
+  return ownerReadyStanding(ledger, job, now).row;
+}
+
+/** {@link ownerReadyRow} with the reason when there is no row: what Gru is
+ * told about the board, so it reports what FOR YOU shows. */
+export function ownerReadyStanding(ledger: OwnerReadyLedger, job: OwnerReadyJob, now: number): OwnerReadyStanding {
+  if (job.status !== 'in-review') return notReady(`the job is ${job.status}, not in review`);
+  if (job.prUrl === null) return notReady('the job has no pull request link');
   // Stage-5 convergence: a delta round that posted READY still owes
   // the final whole-change pass. Until that whole-scope round closes
   // at this target, the delta approval is NOT owner-ready (the flag
@@ -408,23 +472,49 @@ export function ownerReadyRow(ledger: OwnerReadyLedger, job: OwnerReadyJob, now:
     // the verdict commit), so an approved delta round can never be
     // owner-ready without it; the review-event field is a second,
     // post-commit disclosure.
-    if (ledger.latestRoundEvent(newest.id, 'round.final-pass-required') !== null) return null;
+    if (ledger.latestRoundEvent(newest.id, 'round.final-pass-required') !== null) return notReady('the approved round still owes its final whole-change pass');
     const review = ledger.latestRoundEvent(newest.id, 'round.perkins-review');
     const payload = review === null || typeof review.payload !== 'object' || review.payload === null
       ? null : review.payload as { readonly finalPassRequired?: unknown };
-    if (payload?.finalPassRequired === true) return null;
+    if (payload?.finalPassRequired === true) return notReady('the approved round still owes its final whole-change pass');
   }
   // READY is bound to the REVIEWED requirements too (owner rules
   // 2026-10-08): an approved material correction pending delivery, or
   // one the approved round never froze, withholds the merge offer.
   const revision = ledger.workRevisionState(job.id);
-  if (revision.required > revision.delivered) return null;
+  if (revision.required > revision.delivered) return notReady('an approved correction has not been delivered yet');
   if (revision.required > 0 && newest !== undefined) {
     const frozen = ledger.latestRoundEvent(newest.id, 'round.review-inputs-frozen');
     const acceptance = typeof frozen?.payload === 'object' && frozen.payload !== null
       ? (frozen.payload as { readonly acceptance?: { readonly version?: unknown } | null }).acceptance : undefined;
     const version = acceptance?.version;
-    if (typeof version !== 'number' || version < revision.required) return null;
+    if (typeof version !== 'number' || version < revision.required) return notReady('the approved round did not review the newest approved correction');
   }
-  return ownerReadyPr(job, readOwnerEvidence(ledger, job, now));
+  return ownerReadyStandingOf(job, readOwnerEvidence(ledger, job, now), (sha) => readNoChecksProof(ledger, job.id, sha, now));
+}
+
+/**
+ * What FOR YOU shows for one job's pull request, as one clause Gru is given
+ * beside a READY verdict, so it reports the board and never guesses:
+ * whether a ready-to-merge row shows now, and if not, why. `merging` says
+ * whether GC is merging that head by itself (the board then hides the row).
+ */
+export function ownerReadyFact(
+  ledger: OwnerReadyLedger & Pick<LedgerApi, 'getJob' | 'listRounds'>,
+  jobId: string,
+  now: number,
+  merging: (jobId: string, sha: string) => boolean = () => false,
+): string | null {
+  const job = ledger.getJob(jobId);
+  if (job === null) return null;
+  const rounds = ledger.listRounds(jobId).map((round) => ({ id: round.id, status: round.status, verdict: round.verdict, targetRef: round.targetRef }));
+  const standing = ownerReadyStanding(ledger, { id: job.id, repo: job.repo, title: job.title, status: job.status, prUrl: job.prUrl, rounds }, now);
+  if (standing.row === null) return `FOR YOU shows no ready-to-merge row for it now: ${standing.why}`;
+  if (merging(jobId, standing.row.sha)) return 'FOR YOU shows no ready-to-merge row for it now: GC is merging this head by itself';
+  const basis = standing.row.noChecks === undefined
+    ? 'its checks passed'
+    : standing.row.noChecks.testRun === 'passed'
+      ? 'no checks run on this pull request and GC\'s full test run passed'
+      : 'no checks run on this pull request and no tests were run (no test command is set)';
+  return `FOR YOU shows its ready-to-merge row now (${basis})`;
 }

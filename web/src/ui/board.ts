@@ -105,6 +105,9 @@ import {
   ownerNoticeGuidance,
   ownerRows,
   ownerWindow,
+  prReadyChecksEvidence,
+  prReadyNote,
+  prReadyWords,
   recommendedOptionId,
   safeOwnerLinkUrl,
   safePrUrl,
@@ -2064,12 +2067,9 @@ export class BoardView {
     );
     // The three facts the evidence line proves, in plain words; the exact
     // evidence (repo, head, observation age) stays on the line below them.
+    // A pull request that runs no checks says so, and what was run instead.
     const ticks = el('div', 'board-owner__ticks');
-    ticks.append(
-      el('span', 'board-owner__tick', 'Reviewed and approved'),
-      el('span', 'board-owner__tick', 'Checks are green'),
-      el('span', 'board-owner__tick', 'Can be merged'),
-    );
+    ticks.append(...prReadyWords(pr).map((words) => el('span', 'board-owner__tick', words)));
     const facts = el('div', 'board-owner__facts');
     // A heist of a plan names it, as its job row does (#693 phase 3): two
     // heists of one name in two plans are told apart.
@@ -2086,10 +2086,12 @@ export class BoardView {
       el(
         'div',
         'board-owner__meta lbl',
-        `📦 ${pr.repo} · review approved @ ${pr.sha.slice(0, 8)} · CI green at that head · mergeable · observed ${formatAge(pr.checkedAt)} ago`,
+        `📦 ${pr.repo} · review approved @ ${pr.sha.slice(0, 8)} · ${prReadyChecksEvidence(pr)} · mergeable · observed ${formatAge(pr.checkedAt)} ago`,
       ),
     );
     node.append(strip, facts);
+    const basis = prReadyNote(pr);
+    if (basis !== null) node.append(el('div', 'board-owner__basis', basis));
     // #712: where GC merges code by itself, why it left this one to wait.
     if (pr.autoMergeNote !== undefined && pr.autoMergeNote !== null) {
       node.append(el('div', 'board-owner__auto-merge-note', pr.autoMergeNote));

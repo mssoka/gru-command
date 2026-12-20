@@ -467,7 +467,12 @@ read:
 - The ready row states its three facts in plain words (Reviewed and
   approved, Checks are green, Can be merged) above the exact evidence
   line, and its strip says when that evidence was last observed
-  (`checked 3h ago`): the facts are as of that observation.
+  (`checked 3h ago`): the facts are as of that observation. A pull
+  request that runs no checks never says "Checks are green": its row
+  says "No checks run on this pull request" and either "GC's full test
+  run passed" or "No tests were run", with a sentence under the facts
+  saying what "ready" rests on ([BOARD.md](./BOARD.md)); PLAN's band
+  line repeats the same words.
 - The FOR YOU pill follows what is waiting (`data-attention` on the band):
   coral for a question, green for good news only, each with a pulsing dot
   that stays still under reduced motion; calm otherwise. The count beside

@@ -57,6 +57,7 @@ function boot(options: {
   wakeQuietHours?: QuietHours | null;
   morningDigestGapMs?: number;
   now?: () => number;
+  readyRowFact?: (jobId: string) => string | null;
 } = {}): Rig {
   const dir = options.dir ?? tmpDir();
   const db = new LedgerDb(dir);
@@ -75,6 +76,7 @@ function boot(options: {
     ...(options.morningDigestGapMs !== undefined ? { morningDigestGapMs: options.morningDigestGapMs } : {}),
     ...(options.now !== undefined ? { now: options.now } : {}),
     ...(options.limits !== undefined ? { limits: options.limits } : {}),
+    ...(options.readyRowFact !== undefined ? { readyRowFact: options.readyRowFact } : {}),
   });
   const woke: number[] = [];
   const wakeBlocks: string[] = [];
@@ -213,6 +215,31 @@ describe('gru awareness — passive injection', () => {
     expect(block?.text).toContain('job j1: bmad-review round 2 — 3 blocker(s), 1 note(s)');
     expect(block?.text).toContain('job j1: bmad-review PASS — review/fix routing cleared (not a Perkins READY; merge stays user-held)');
     expect(block?.text).toContain('round j1-r1: Perkins NEEDS CHANGES — 2 blocker(s) (proof complete)');
+  });
+
+  it('a Perkins READY line says what FOR YOU shows for the job now, so Gru never reports a ready row the board lacks', () => {
+    const asked: string[] = [];
+    const rig = boot({
+      readyRowFact: (jobId) => {
+        asked.push(jobId);
+        if (jobId === 'j-broken') throw new Error('ledger read failed');
+        return jobId === 'j-ready' ? 'FOR YOU shows its ready-to-merge row now (its checks passed)' : null;
+      },
+    });
+    const ready = (jobId: string): void => {
+      rig.api.appendCustomEvent({ kind: 'round.perkins-review', jobId, roundId: `${jobId}-r1`, payload: { canonicalVerdict: 'READY TO MERGE', blockers: 0, complete: true } });
+    };
+    ready('j-ready');
+    ready('j-none');
+    ready('j-broken');
+    rig.api.appendCustomEvent({ kind: 'round.perkins-review', jobId: 'j-changes', roundId: 'j-changes-r1', payload: { canonicalVerdict: 'NEEDS CHANGES', blockers: 1, complete: true } });
+    const text = rig.awareness.prepare()?.text ?? '';
+    expect(text).toContain('round j-ready-r1: Perkins READY TO MERGE — 0 blocker(s) (proof complete) — FOR YOU shows its ready-to-merge row now (its checks passed)');
+    // No fact, a fact that cannot be read, or a verdict that is not READY: the line as before.
+    expect(text).toContain('round j-none-r1: Perkins READY TO MERGE — 0 blocker(s) (proof complete)\n');
+    expect(text).toContain('round j-broken-r1: Perkins READY TO MERGE — 0 blocker(s) (proof complete)\n');
+    expect(text).toContain('round j-changes-r1: Perkins NEEDS CHANGES — 1 blocker(s) (proof complete)');
+    expect(asked.sort()).toEqual(['j-broken', 'j-none', 'j-ready']);
   });
 
   it('keeps an older escalation visible even when newer events overflow the digest window', () => {

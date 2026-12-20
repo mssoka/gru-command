@@ -1322,6 +1322,17 @@ the judgment; the dispatch surface is the mechanical hand.
   opens no second turn for it; a hold recorded through
   `POST /api/decisions` (issue #218) with a matching basis defers the
   wake to the hold's recheck instead.
+  **No checks at the head.** `ci: null` in `github.branch-state` means
+  only that no check run was read (none, or not read that tick); the poll
+  never reads commit statuses. So for a lane in review whose newest round
+  approved the PR's head and whose head shows no check run, the pass also
+  reads the head's check runs and combined commit status with GitHub's
+  totals and records a `github.head-checks` event (`none`, `some` or
+  `unreadable`, bound to the head and the round) — after the approval,
+  whatever holds stand on the job, at most 4 reads a tick, again every 5
+  minutes while the head waits; a failed read records nothing. FOR YOU's
+  ready row reads it ([BOARD.md](./BOARD.md)); automatic merging keeps its
+  own rule and never merges a head with no passed check.
   **Automatic merging (#702, wording #711).** After a lane's signals, the same pass
   considers its open pull request once Perkins is READY on the exact head:
   a pull request that only changes documentation, tests or wording (text

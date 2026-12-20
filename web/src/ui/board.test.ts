@@ -6785,6 +6785,29 @@ describe('#712: Undo on a merge GC made, and why a ready pull request waits', ()
     view.render(snapshot({ ownerPrs: [ready] }));
     expect(document.getElementById('board-owner')!.querySelector('.board-owner__auto-merge-note')).toBeNull();
   });
+
+  it('a ready row with no checks says so and what was run instead, never "Checks are green" or "CI green"', () => {
+    const view = new BoardView(() => {});
+    const ready = {
+      id: 'owner-pr:job-ready', jobId: 'job-ready', jobTitle: 'Heist job-ready', repo: 'demo', prUrl: 'https://github.com/example/demo/pull/7',
+      sha: 'aaaa1111bbbb2222cccc3333dddd4444eeee5555', checkedAt: '2026-01-01T00:05:00.000Z',
+    };
+    const ticks = (): string[] => [...document.getElementById('board-owner')!.querySelectorAll('.board-owner__tick')].map((tick) => tick.textContent ?? '');
+    const text = (selector: string): string | null => document.getElementById('board-owner')!.querySelector(selector)?.textContent ?? null;
+    view.render(snapshot({ ownerPrs: [{ ...ready, noChecks: { testRun: 'passed', validUntil: '2026-01-01T00:15:00.000Z' } }] }));
+    expect(ticks()).toEqual(['Reviewed and approved', 'No checks run on this pull request', 'GC\u2019s full test run passed', 'Can be merged']);
+    expect(text('.board-owner__basis')).toBe('No checks run on this pull request. GC\u2019s full test run passed and Perkins found no blockers.');
+    expect(text('.board-owner__meta')).toContain('no checks at that head · GC test run passed');
+    view.render(snapshot({ ownerPrs: [{ ...ready, noChecks: { testRun: 'not-run', validUntil: '2026-01-01T00:15:00.000Z' } }] }));
+    expect(ticks()).toEqual(['Reviewed and approved', 'No checks run on this pull request', 'No tests were run', 'Can be merged']);
+    expect(text('.board-owner__basis')).toBe('No checks run on this pull request, and this repository sets no test command for GC, so nothing was run. Perkins found no blockers.');
+    expect(text('.board-owner__row--pr')).not.toMatch(/Checks are green|CI green/u);
+    // A row whose checks passed reads as before.
+    view.render(snapshot({ ownerPrs: [ready] }));
+    expect(ticks()).toEqual(['Reviewed and approved', 'Checks are green', 'Can be merged']);
+    expect(text('.board-owner__basis')).toBeNull();
+    expect(text('.board-owner__meta')).toContain('CI green at that head');
+  });
 });
 
 describe('#693: the Plan page links a heist to its job here', () => {

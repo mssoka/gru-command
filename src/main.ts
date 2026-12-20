@@ -72,6 +72,8 @@ import {
 import { claimProviderRecoveryContinuation } from './provider-recovery/resume.js';
 import { defaultGhRunner, GhCliApi, GitHubSignalPoll, type LaneRemoteResolver } from './dispatch/github-poll.js';
 import { AutoMerger, AutoMergeUndoRefusal, autoMergeHeadUntil, managedRepoNameResolver } from './dispatch/auto-merge.js';
+import { HeadChecksWatch, gitFullVerifyDeclared, headChecksRereadMs } from './dispatch/head-checks.js';
+import { ownerReadyFact } from './board/owner-actions.js';
 import { GhReviewedApi } from './dispatch/reviewed-merge.js';
 import { GitLabSignalPoll } from './dispatch/gitlab-poll.js';
 import { GitLabRepoOverviewApi } from './repos/gitlab-overview.js';
@@ -1314,6 +1316,12 @@ async function main(): Promise<number> {
     jobPlans: () => buildStatus.board(ledger.listPlansInPlanning()).jobs,
     mailbox: engine.mailbox,
     mailboxReconcileIntervalMs: config.chat.mailboxReconcileIntervalMs,
+    // A READY verdict's line says what FOR YOU shows for the job (the
+    // board's own gate), so Gru never reports a row the board lacks.
+    readyRowFact: (jobId) => {
+      const at = Date.now();
+      return ownerReadyFact(ledger, jobId, at, (job, sha) => autoMergeHeadUntil(ledger, job, sha, at) !== null);
+    },
     wakeMode: config.chat.notifyWake,
     wakeMinIntervalMs: config.chat.wakeMinIntervalMs,
     wakeMinSeverity: config.chat.wakeMinSeverity,
@@ -2832,6 +2840,15 @@ async function main(): Promise<number> {
         notifications,
         api: githubApi,
         resolveRemote: resolveLaneRemote,
+        // "No checks run on this pull request" as an observed fact: read
+        // after the approval, again while it waits, for FOR YOU's ready row.
+        headChecks: new HeadChecksWatch({
+          ledger,
+          host: githubApi,
+          fullVerifyDeclared: gitFullVerifyDeclared(ledger, (level, msg, fields) => logger.log(level, msg, fields)),
+          rereadMs: headChecksRereadMs(config.silas.pollIntervalMs),
+          log: (level, msg, fields) => logger.log(level, msg, fields),
+        }),
         // Pull requests GC merges by itself (#702 low-risk, #712
         // "reviewed"), decided on the same observation, inside the same
         // per-tick call budget.

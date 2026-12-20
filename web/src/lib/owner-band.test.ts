@@ -1,6 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import type { BoardSnapshot, NotificationView, OwnerPrView, PlanBoardView } from './board-protocol.js';
 import {
+  PR_READY_WORDS,
+  prReadyChecksEvidence,
+  prReadyNote,
+  prReadyWords,
   LESSONS_PROPOSAL_CONSEQUENCE,
   OWNER_WINDOW_SIZE,
   planBoardRowConsequence,
@@ -86,6 +90,20 @@ function plan(id: string, overrides: Partial<PlanBoardView> = {}): PlanBoardView
 }
 
 describe('owner-band row model', () => {
+  it('a ready row\'s words tell green checks, "no checks + GC\'s full test run passed" and "no checks + nothing run" apart', () => {
+    const validUntil = '2026-01-01T00:10:00.000Z';
+    expect([prReadyWords({}), prReadyNote({}), prReadyChecksEvidence({})]).toEqual([PR_READY_WORDS, null, 'CI green at that head']);
+    expect([prReadyWords({ noChecks: null }), prReadyNote({ noChecks: null })]).toEqual([PR_READY_WORDS, null]);
+    const passed = { noChecks: { testRun: 'passed' as const, validUntil } };
+    expect(prReadyWords(passed)).toEqual(['Reviewed and approved', 'No checks run on this pull request', 'GC\u2019s full test run passed', 'Can be merged']);
+    expect(prReadyNote(passed)).toBe('No checks run on this pull request. GC\u2019s full test run passed and Perkins found no blockers.');
+    expect(prReadyChecksEvidence(passed)).toBe('no checks at that head · GC test run passed');
+    const nothing = { noChecks: { testRun: 'not-run' as const, validUntil } };
+    expect(prReadyWords(nothing)).toEqual(['Reviewed and approved', 'No checks run on this pull request', 'No tests were run', 'Can be merged']);
+    expect(prReadyNote(nothing)).toBe('No checks run on this pull request, and this repository sets no test command for GC, so nothing was run. Perkins found no blockers.');
+    expect(prReadyChecksEvidence(nothing)).toBe('no checks at that head · no tests run');
+  });
+
   it('collects ONLY unacked, unresolved needs-owner rows — machine rows, acked rows and resolved rows never enter', () => {
     const rows = ownerRows(
       snapshot({

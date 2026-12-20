@@ -6121,6 +6121,13 @@ a.repo-row__name:hover {
   overflow-wrap: anywhere;
 }
 
+/* A ready pull request with no checks: what "ready" rests on instead. */
+.board-owner__basis {
+  font-size: 12px;
+  color: var(--ink);
+  overflow-wrap: anywhere;
+}
+
 /* #712: Undo on a merge GC made, and what it says before and after. */
 .board-notification__undo {
   display: flex;

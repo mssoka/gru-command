@@ -197,7 +197,28 @@ and — as the last-attached handler — terminates unclaimed upgrade paths
   and the MR read, fail closed until the host answers for the new head),
   CI observed **green at that exact sha**, and the job's NEWEST review
   round `verdict-posted` / `approved` with its frozen `targetRef` equal
-  to that sha. The GitLab signal poll re-records an unchanged observation
+  to that sha. **A pull request that runs no checks** (a repository whose
+  pull requests run no GitHub checks at all) gets its row on an observed
+  fact instead of green CI: no check run was ever observed at that head,
+  and a `github.head-checks` read the GitHub poll takes **after** the
+  newest round's approval found zero check runs and zero commit statuses,
+  each against GitHub's own total. The poll takes that read only for a
+  head that is approved and shows no check run (a hold on the job does not
+  stop it), at most 4 reads a tick across all lanes, and again every 5
+  minutes (or every poll interval, when that is longer) while the head
+  waits; a read that fails records nothing and is taken again on the next
+  tick. The board drops a proof older than two re-read periods (10 minutes
+  by default), so a check that registers late, or a poll that stopped,
+  withdraws the row. Where the head declares GC's full verify command
+  (`[verify] full` in its committed `.gru-command/worktree.toml`, or a job
+  scope named `full`), GC's newest full run at that exact head must have
+  passed; where it declares none, the row is still offered. The row says
+  which: "No checks run on this pull request. GC's full test run passed
+  and Perkins found no blockers." or "... this repository sets no test
+  command for GC, so nothing was run." A head with commit statuses but no
+  check runs, more checks than one read holds, or pending or failed checks
+  gets no row, as before; GitLab is unchanged (a merge request with no
+  pipeline gets no row: GC cannot prove "none" there). The GitLab signal poll re-records an unchanged observation
   once it is 24 hours old, so a merge request's evidence must be younger
   than 24 hours to count (the row shows the observation age); older
   evidence, a newer failed read, or a link on a host this service does not

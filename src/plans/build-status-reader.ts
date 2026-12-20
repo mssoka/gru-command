@@ -62,7 +62,8 @@ import { SET_UP_CI_SILENT_MS, setUpCiNotRunWords, setUpCiReason, setUpCiWords } 
 export type BuildStatusLedger = Pick<LedgerApi,
   | 'planBuildStatesOf' | 'planBuildCardsOf' | 'planConflictRaisers' | 'planConflictHeld' | 'listApprovedIntakeReviews' | 'listPlanBuildApprovals' | 'getPlanBlueprint' | 'planBuildSource'
   | 'pipelineEntryStatuses' | 'jobsByIds' | 'latestJobEventSeqs' | 'latestJobEventsOfKind' | 'latestEventByPayloadField'
-  | 'listRounds' | 'latestRoundEvent' | 'workRevisionState' | 'latestJobEvent' | 'listPlans' | 'planRepoCreationsOf'>;
+  | 'listRounds' | 'latestRoundEvent' | 'workRevisionState' | 'latestJobEvent' | 'listPlans' | 'planRepoCreationsOf'
+  | 'iterateJobVerificationCompleted'>;
 
 /** A plan as the reader needs it. */
 export type BuildStatusPlan = Pick<PlanRecord, 'id' | 'name' | 'repo' | 'blueprintRevision' | 'game'>;
@@ -585,7 +586,13 @@ export function createBuildStatusReader(options: BuildStatusReaderOptions): Buil
           : evidence.provider === 'gitlab' ? 'GitLab'
             : readBranchEvidence(ledger, job.id)?.state.prOpen === false && evidence.changeUrl === job.prUrl ? 'GitHub' : null;
         const observedAt = row?.provider === 'gitlab' ? Date.parse(row.checkedAt) : evidence?.provider === 'gitlab' ? Date.parse(evidence.observedAt) : Number.NaN;
-        const until = Number.isFinite(observedAt) ? observedAt + GITLAB_EVIDENCE_MAX_AGE_MS : Number.POSITIVE_INFINITY;
+        // A row that rests on "no checks run" lapses with its proof unless
+        // GC reads the head again (a new read is a new event anyway).
+        const lapses = row?.noChecks === undefined ? Number.NaN : Date.parse(row.noChecks.validUntil) + 1;
+        const until = Math.min(
+          Number.isFinite(observedAt) ? observedAt + GITLAB_EVIDENCE_MAX_AGE_MS : Number.POSITIVE_INFINITY,
+          Number.isFinite(lapses) ? lapses : Number.POSITIVE_INFINITY,
+        );
         gate = { seq, until, sha: row?.sha ?? null, closed };
         gateCache.set(job.id, gate);
       }

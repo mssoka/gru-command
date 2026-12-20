@@ -494,6 +494,17 @@ export interface OwnerPrView {
   /** Issue #746: the frozen game test checklist, for game jobs; absent on
    * software jobs and older servers. */
   readonly testChecklist?: TestChecklistView | null;
+  /** Present when no checks run on this pull request, so the row rests on
+   * that observed fact instead of green checks: whether GC's full test run
+   * passed at the head or nothing was run, and when the proof lapses.
+   * Absent on rows whose checks passed and on older servers. */
+  readonly noChecks?: OwnerPrNoChecksView | null;
+}
+
+/** What a ready row with no checks rests on. */
+export interface OwnerPrNoChecksView {
+  readonly testRun: 'passed' | 'not-run';
+  readonly validUntil: string;
 }
 
 /** One capture on the FOR YOU card; its bytes come from
@@ -1541,6 +1552,13 @@ function isTestChecklistView(value: unknown): value is TestChecklistView {
     (counts.ownerDone === undefined || (typeof counts.ownerDone === 'number' && Number.isSafeInteger(counts.ownerDone) && counts.ownerDone >= 0));
 }
 
+/** A no-checks basis names one of its two cases and a readable time; an
+ * unknown case is a server bug, never shown as one of them. */
+function isOwnerPrNoChecksView(value: unknown): value is OwnerPrNoChecksView {
+  return isRecord(value) && (value.testRun === 'passed' || value.testRun === 'not-run') &&
+    typeof value.validUntil === 'string' && Number.isFinite(Date.parse(value.validUntil));
+}
+
 function isOwnerPrView(value: unknown): value is OwnerPrView {
   if (
     !isRecord(value) ||
@@ -1555,7 +1573,8 @@ function isOwnerPrView(value: unknown): value is OwnerPrView {
     !(value.media === undefined || value.media === null || isOwnerPrMediaView(value.media, value.sha)) ||
     !(value.autoMergeNote === undefined || value.autoMergeNote === null || (typeof value.autoMergeNote === 'string' && hasVisibleCharacters(value.autoMergeNote))) ||
     !isPlanLink(value.plan) ||
-    !(value.testChecklist === undefined || value.testChecklist === null || isTestChecklistView(value.testChecklist))
+    !(value.testChecklist === undefined || value.testChecklist === null || isTestChecklistView(value.testChecklist)) ||
+    !(value.noChecks === undefined || value.noChecks === null || isOwnerPrNoChecksView(value.noChecks))
   ) {
     return false;
   }

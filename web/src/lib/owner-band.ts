@@ -110,6 +110,41 @@ export interface OwnerPrRow {
   readonly pr: OwnerPrView;
 }
 
+/** BUILD's PR row says these three facts in plain words, and PLAN's band
+ * line repeats them: a ready row whose checks passed. */
+export const PR_READY_WORDS = ['Reviewed and approved', 'Checks are green', 'Can be merged'] as const;
+
+/** The facts a ready row says, in plain words. A pull request that runs no
+ * checks says so, and whether GC's full test run passed or nothing was run
+ * (the repository sets no test command): never "Checks are green". */
+export function prReadyWords(pr: Pick<OwnerPrView, 'noChecks'>): readonly string[] {
+  const basis = pr.noChecks ?? null;
+  if (basis === null) return PR_READY_WORDS;
+  return [
+    'Reviewed and approved',
+    'No checks run on this pull request',
+    basis.testRun === 'passed' ? 'GC\u2019s full test run passed' : 'No tests were run',
+    'Can be merged',
+  ];
+}
+
+/** The row's sentence on what "ready" rests on, for a pull request with no
+ * checks; null for a row whose checks passed (its ticks say it). */
+export function prReadyNote(pr: Pick<OwnerPrView, 'noChecks'>): string | null {
+  const basis = pr.noChecks ?? null;
+  if (basis === null) return null;
+  return basis.testRun === 'passed'
+    ? 'No checks run on this pull request. GC\u2019s full test run passed and Perkins found no blockers.'
+    : 'No checks run on this pull request, and this repository sets no test command for GC, so nothing was run. Perkins found no blockers.';
+}
+
+/** The evidence line's words for the checks at the head. */
+export function prReadyChecksEvidence(pr: Pick<OwnerPrView, 'noChecks'>): string {
+  const basis = pr.noChecks ?? null;
+  if (basis === null) return 'CI green at that head';
+  return basis.testRun === 'passed' ? 'no checks at that head · GC test run passed' : 'no checks at that head · no tests run';
+}
+
 /** What Accept and Reject do for a Book of Lessons proposal — static copy,
  * never parsed out of notification prose. */
 export const LESSONS_PROPOSAL_CONSEQUENCE =
