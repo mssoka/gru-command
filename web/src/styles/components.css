@@ -5466,7 +5466,7 @@ a.repo-row__name:hover {
   margin-top: 10px;
 }
 
-.board-ask--discuss { justify-items: stretch; margin-top: 0; }
+.board-ask--discuss { justify-self: stretch; justify-items: stretch; margin-top: 4px; }
 
 .board-ask__toggle,
 .board-ask__send {
@@ -5577,10 +5577,13 @@ a.repo-row__name:hover {
   white-space: nowrap;
 }
 
-/* A row's box sits in the row's gutter on the band. */
-.board-owner__row--pr > .board-ask,
+/* A row's box sits in the row's gutter on the band, on a line of its own
+   under the row's own actions (the ready row is a wrapping flex card). */
 .board-owner__row > .board-ask { margin: 10px 14px 12px; justify-self: stretch; justify-items: start; }
+.board-owner__row--pr > .board-ask { flex: 1 1 calc(100% - 28px); margin: 0 14px; }
 .board-notification--owner > .board-ask { margin: 0 14px 12px; }
+/* A card with nothing else under its strip keeps the strip's gap. */
+.board-notification--owner > .board-notification__head + .board-ask { margin-top: 10px; }
 
 @media (max-width: 560px) {
   .board-ask__toggle,

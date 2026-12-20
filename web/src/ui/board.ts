@@ -4827,16 +4827,6 @@ export class BoardView {
           body.append(box);
           card.append(body);
         }
-        // An owner notice takes a question for Gru (it has nothing to answer).
-        if (this.snapshotIsCurrent) {
-          card.append(this.forYouAsk.render({
-            about: { kind: 'notification', id: item.id },
-            title: item.title,
-            mode: 'ask',
-            focusPrefix: `notif:${item.id}`,
-            band: bandVisible,
-          }));
-        }
       }
     } else {
       if (decision !== null) card.append(el('div', 'board-notification__context', decision.context));
@@ -4861,6 +4851,17 @@ export class BoardView {
     if (resolution !== null) card.append(el('div', 'board-notification__result', `Result: ${resolution}`));
     if (detail !== null && !detailOnFace) {
       card.append(this.detailsDisclosure(item.id, item.kind, detail, bandVisible));
+    }
+    // An owner notice takes a question for Gru at its foot (it has nothing
+    // to answer), as a ready pull request and a lesson proposal do.
+    if (ownerFace && decision === null && this.snapshotIsCurrent) {
+      card.append(this.forYouAsk.render({
+        about: { kind: 'notification', id: item.id },
+        title: item.title,
+        mode: 'ask',
+        focusPrefix: `notif:${item.id}`,
+        band: bandVisible,
+      }));
     }
     // A feed row earns a receipt-style "Mark seen" only where an ack has
     // meaning; machine and owner rows never show it.

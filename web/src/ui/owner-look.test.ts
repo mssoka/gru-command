@@ -616,7 +616,7 @@ describe('owner look — rows that are not open asks, and focus', () => {
     expect(document.activeElement).toBe(card);
   });
 
-  it('a notice whose kind has no guidance wears the strip with Details straight under it', () => {
+  it('a notice whose kind has no guidance wears the strip with Details straight under it, and Ask Gru at its foot', () => {
     const view = new BoardView(() => {});
     view.render(snapshot([notification({ id: 'bare', kind: 'test.unregistered-owner-kind', decision: null })]));
     const card = cardOf('bare');
@@ -624,6 +624,7 @@ describe('owner look — rows that are not open asks, and focus', () => {
     expect([...card.children].map((child) => child.className.split(' ')[0])).toEqual([
       'board-notification__head',
       'board-notification__details',
+      'board-ask',
     ]);
   });
 });
