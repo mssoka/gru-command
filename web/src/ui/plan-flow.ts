@@ -1502,6 +1502,7 @@ export abstract class FlowDiagram {
   private select(id: string, by: OpenedBy): void {
     if (this.layout === null || !this.layout.graph.order.includes(id)) return;
     const was = this.selected;
+    const anew = was !== id || this.panel.hidden;
     this.selected = id;
     for (const [stepId, node] of this.nodes) {
       node.g.classList.toggle('is-sel', stepId === id);
@@ -1509,6 +1510,9 @@ export abstract class FlowDiagram {
     }
     this.fillPanel(id, was !== id);
     this.paintMode();
+    // A panel longer than its room scrolls inside itself: a step opened
+    // anew shows its own from the top, however far the last was scrolled.
+    if (anew) this.panel.scrollTop = 0;
     if (by === 'key' || (by === 'pointer' && isPhone())) this.panelBody.querySelector<HTMLElement>('.plan-flow__p-title')?.focus({ preventScroll: true });
     this.ensureVisible(id);
   }

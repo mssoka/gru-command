@@ -585,6 +585,22 @@ describe("a step's panel", () => {
     expect([$('.plan-flow__panel').hidden, largeOpen()]).toEqual([true, true]);
   });
 
+  it('a step opened anew shows its panel from the top, however far the last one was scrolled; the same step kept open keeps its place', () => {
+    openLarge();
+    const panel = $('.plan-flow__panel');
+    tap(step('see'));
+    panel.scrollTop = 120;
+    tap(step('see'));
+    expect(panel.scrollTop).toBe(120);
+    tap(step('tick'));
+    expect(panel.scrollTop).toBe(0);
+    panel.scrollTop = 80;
+    key(panel, 'Escape');
+    expect(panel.hidden).toBe(true);
+    tap(step('tick'));
+    expect([panel.hidden, panel.scrollTop]).toEqual([false, 0]);
+  });
+
   it('a read keeps the focus in the box when the open step\'s facts change', () => {
     openLarge(redrawn(), [answered('data-storage'), card('sign-in')]);
     step('save').click();
