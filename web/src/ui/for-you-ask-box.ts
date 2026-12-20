@@ -7,26 +7,33 @@
  */
 
 import {
+  ASK_CONFIRM_WAIT_MS,
+  CARRIED_LINE,
   EMPTY_ASK_LINE,
   EMPTY_DRAFT,
   NOTE_READERS,
   answered,
   askKey,
   asked,
+  asking,
+  discarded,
   boxHint,
   boxLabel,
   boxPlaceholder,
   failed,
   noteOf,
   noteProblem,
+  pruned,
   sendLabel,
   sending,
   statusLine,
   toggleLabel,
+  unconfirmed,
   withOpen,
   withWords,
   type AskDraft,
   type AskMode,
+  type AskRowState,
 } from '../lib/for-you-ask.js';
 import { ChatRefusedError, ChatUnavailableError, ChatUnconfirmedError } from '../lib/chat-client.js';
 import { MAX_ABOUT_TITLE_CHARS, type ChatAbout, type ChatAboutRef } from '../lib/protocol.js';
@@ -67,6 +74,9 @@ export interface ForYouAskHooks {
   readonly openChat: () => void;
   /** HH:MM for "You asked Gru at …". */
   readonly clock: (iso: string) => string;
+  /** How long "Sending to Gru…" stands before the card says Gru has not
+   * confirmed (default {@link ASK_CONFIRM_WAIT_MS}). */
+  readonly confirmWaitMs?: number;
 }
 
 const BOX_SELECTOR = 'textarea.board-ask__box';
@@ -87,14 +97,17 @@ export class ForYouAsk {
     return this.drafts.get(askKey(about)) ?? EMPTY_DRAFT;
   }
 
-  /** The note an option press carries: the trimmed words, or null. */
+  /** The note an option press carries: the trimmed words, or null. While a
+   * question is on its way to Gru its words are the question's: none. */
   note(about: ChatAboutRef): string | null {
-    return noteOf(this.draft(about));
+    const draft = this.draft(about);
+    return asking(draft) ? null : noteOf(draft);
   }
 
   /** Why the words cannot go with an option (too long), or null. */
   noteProblem(about: ChatAboutRef): string | null {
-    return noteProblem(this.draft(about).words);
+    const draft = this.draft(about);
+    return asking(draft) ? null : noteProblem(draft.words);
   }
 
   /** The words could not go with the press: keep them, say why. */
@@ -108,13 +121,21 @@ export class ForYouAsk {
     if (draft !== undefined) this.set(about, answered(draft));
   }
 
-  /** Keep drafts only for rows still on FOR YOU; a row answered elsewhere
-   * (another tab) spends its draft as well. */
-  prune(open: ReadonlySet<string>, decided: ReadonlySet<string>): void {
+  /** After a snapshot: a draft is kept, spent, named as unsent (the card
+   * was answered without its words) or dropped with its row (see
+   * {@link pruned}). `rows` holds every row on the board, by ask key. */
+  prune(rows: ReadonlyMap<string, AskRowState>): void {
     for (const [key, draft] of [...this.drafts]) {
-      if (!open.has(key)) this.drafts.delete(key);
-      else if (decided.has(key) && (draft.words !== '' || draft.open)) this.drafts.set(key, answered(draft));
+      const next = pruned(draft, rows.get(key));
+      if (next === null) this.drafts.delete(key);
+      else if (next !== draft) this.drafts.set(key, next);
     }
+  }
+
+  /** The words the card was answered without, still waiting for the owner
+   * to send them to Gru or discard them. */
+  unsent(about: ChatAboutRef): boolean {
+    return this.draft(about).unsent !== null;
   }
 
   /** The box's words that hold the focus, before the band and the bell are
@@ -153,15 +174,18 @@ export class ForYouAsk {
     const { about, mode } = target;
     const key = askKey(about);
     const draft = this.draft(about);
-    // A discussion-only card has nothing else to press: its box is always out.
-    const open = mode === 'discuss' || draft.open;
+    // A discussion-only card has nothing else to press, and words a card was
+    // answered without wait for the owner: those boxes are always out.
+    const open = mode === 'discuss' || mode === 'unsent' || draft.open;
     this.seq += 1;
     const id = `board-ask-${this.seq}`;
     const wrap = el('div', `board-ask board-ask--${mode}`);
     wrap.dataset.askKey = key;
 
+    // A card GC carries out as pressed says so before the press.
+    if (mode === 'carried') wrap.append(el('p', 'board-ask__carried', CARRIED_LINE));
     let toggle: HTMLButtonElement | null = null;
-    if (mode !== 'discuss') {
+    if (mode !== 'discuss' && mode !== 'unsent') {
       toggle = el('button', 'board-ask__toggle');
       toggle.type = 'button';
       toggle.setAttribute('aria-expanded', String(open));
@@ -187,7 +211,7 @@ export class ForYouAsk {
     box.placeholder = boxPlaceholder(mode);
     box.value = draft.words;
     box.dataset.askKey = key;
-    box.readOnly = draft.phase === 'sending';
+    box.readOnly = asking(draft);
     const row = el('div', 'board-ask__say-row');
     const hint = el('span', 'board-ask__hint', boxHint(mode));
     hint.id = `${id}-hint`;
@@ -197,9 +221,17 @@ export class ForYouAsk {
     // A closed box's button is not a focus target (a restore would land on
     // a control nobody can see).
     if (open) this.focusKeys(send, target, 'ask-send');
-    holdButton(send, draft.phase === 'sending');
+    holdButton(send, asking(draft));
     send.addEventListener('click', () => void this.send(target, wrap));
     row.append(hint, send);
+    if (mode === 'unsent') {
+      const discard = el('button', 'board-ask__discard', 'Discard');
+      discard.type = 'button';
+      this.focusKeys(discard, target, 'ask-discard');
+      holdButton(discard, asking(draft));
+      discard.addEventListener('click', () => this.discard(target, wrap));
+      row.append(discard);
+    }
     talk.append(label, box, row);
     const described = [hint.id];
     if (mode === 'note') {
@@ -244,7 +276,7 @@ export class ForYouAsk {
         // Closes the box, keeps the words; the bell (or a sheet) stays open.
         event.preventDefault();
         event.stopPropagation();
-        if (mode === 'discuss') return;
+        if (mode === 'discuss' || mode === 'unsent') return;
         this.set(about, withOpen(this.draft(about), false));
         this.redrawThen(wrap, (root) => root.querySelector<HTMLButtonElement>(`.board-ask[data-ask-key="${CSS.escape(key)}"] .board-ask__toggle`));
         return;
@@ -273,6 +305,14 @@ export class ForYouAsk {
     const key = `${target.focusPrefix}:${suffix}`;
     node.dataset.focusKey = key;
     if (target.band) node.dataset.ownerFocusKey = key;
+  }
+
+  /** Let words the card was answered without go; the focus stays on the card. */
+  private discard(target: AskBoxTarget, wrap: HTMLElement): void {
+    if (asking(this.draft(target.about))) return;
+    const cardKey = wrap.closest<HTMLElement>('[data-focus-target="card"]')?.dataset.focusKey;
+    this.set(target.about, discarded());
+    this.redrawThen(wrap, (root) => (cardKey === undefined ? null : root.querySelector<HTMLElement>(`[data-focus-key="${CSS.escape(cardKey)}"]`)));
   }
 
   private flip(target: AskBoxTarget, toggle: HTMLButtonElement): void {
@@ -311,7 +351,8 @@ export class ForYouAsk {
   private async send(target: AskBoxTarget, from: HTMLElement): Promise<void> {
     const { about } = target;
     const draft = this.draft(about);
-    if (draft.phase === 'sending') return;
+    // One question at a time: a second press never sends it twice.
+    if (asking(draft)) return;
     const words = draft.words.trim();
     const surface = surfaceOf(from);
     const keepBox = (): void => this.focusBox(surface, about);
@@ -340,10 +381,18 @@ export class ForYouAsk {
     }
     this.set(about, sending(draft));
     this.hooks.rerender();
+    // No ack and no refusal for a while (Gru's session may be starting, or
+    // the chat waits to reconnect): say so plainly and keep the words. The
+    // message stays the chat's, so a late ack still settles the card.
+    const wait = setTimeout(() => {
+      if (this.draft(about).phase !== 'sending') return;
+      this.set(about, unconfirmed(this.draft(about)));
+      this.hooks.rerender();
+    }, this.hooks.confirmWaitMs ?? ASK_CONFIRM_WAIT_MS);
     const outcome = settled.then(
       ({ at }) => this.set(about, asked(this.draft(about), at)),
       (error: unknown) => this.set(about, failed(this.draft(about), askFailure(error))),
-    ).then(() => this.hooks.rerender());
+    ).finally(() => clearTimeout(wait)).then(() => this.hooks.rerender());
     // The chat comes into view with the owner's bubble in it; the card
     // stays where it is, open.
     this.hooks.openChat();

@@ -5451,10 +5451,6 @@ a.repo-row__name:hover {
   min-width: 0;
 }
 
-.board-notification__discuss-open {
-  justify-self: start;
-}
-
 /* FOR YOU "Add context or ask" (owner 2026-12-20): PLAN's question-deck
    box, same words, shapes and spacing, quiet until used. A toggle under the
    options opens one box; the box grows under it. */
@@ -5467,9 +5463,20 @@ a.repo-row__name:hover {
 }
 
 .board-ask--discuss { justify-self: stretch; justify-items: stretch; margin-top: 4px; }
+/* Words an answered card went without: out, full width, under the answer. */
+.board-ask--unsent { justify-self: stretch; justify-items: stretch; }
+
+/* A card GC carries out as pressed: one plain line before the press. */
+.board-ask__carried {
+  margin: 0;
+  font-size: 13px;
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
 
 .board-ask__toggle,
-.board-ask__send {
+.board-ask__send,
+.board-ask__discard {
   padding: 9px 13px;
   font: inherit;
   font-size: 13px;
@@ -5484,14 +5491,18 @@ a.repo-row__name:hover {
 }
 
 .board-ask__toggle:hover,
-.board-ask__send:hover { transform: translate(-1px, -2px); }
+.board-ask__send:hover,
+.board-ask__discard:hover { transform: translate(-1px, -2px); }
 .board-ask__toggle:active,
-.board-ask__send:active { transform: translate(2px, 3px); box-shadow: none; }
+.board-ask__send:active,
+.board-ask__discard:active { transform: translate(2px, 3px); box-shadow: none; }
 .board-ask__toggle:focus-visible,
-.board-ask__send:focus-visible { outline: 3px solid var(--work); outline-offset: 3px; }
+.board-ask__send:focus-visible,
+.board-ask__discard:focus-visible { outline: 3px solid var(--work); outline-offset: 3px; }
 
 /* Busy is shown by the cursor only: a dimmed button reads as muddy. */
-.board-ask__send[aria-disabled='true'] { cursor: progress; }
+.board-ask__send[aria-disabled='true'],
+.board-ask__discard[aria-disabled='true'] { cursor: progress; }
 
 .board-ask__talk {
   display: grid;
@@ -5587,16 +5598,20 @@ a.repo-row__name:hover {
 
 @media (max-width: 560px) {
   .board-ask__toggle,
-  .board-ask__send { min-height: 44px; }
+  .board-ask__send,
+  .board-ask__discard { min-height: 44px; }
 }
 
 @media (prefers-reduced-motion: reduce) {
   .board-ask__toggle,
-  .board-ask__send { transition: none; }
+  .board-ask__send,
+  .board-ask__discard { transition: none; }
   .board-ask__toggle:hover,
   .board-ask__send:hover,
+  .board-ask__discard:hover,
   .board-ask__toggle:active,
-  .board-ask__send:active { transform: none; }
+  .board-ask__send:active,
+  .board-ask__discard:active { transform: none; }
 }
 
 .board-notification__why,

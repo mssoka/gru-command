@@ -84,7 +84,7 @@ import { BOARD_WORDS, heistCount, megaminionCount } from '../lib/board-vocabular
 import { familyStatusBreakdown, isLiveMegaminion, subMinionTree } from '../lib/board-family.js';
 import { formatAge, formatClockTime } from '../lib/board-time.js';
 import { ForYouAsk, type ChatAsk } from './for-you-ask-box.js';
-import { askKey } from '../lib/for-you-ask.js';
+import { askKey, type AskRowState } from '../lib/for-you-ask.js';
 import { prLinkLabel } from '../lib/pr-link.js';
 import {
   jobSignal,
@@ -1278,25 +1278,33 @@ export class BoardView {
   // FOR YOU — the permanent owner-action band (owner approval 2026-09-28)
   // ------------------------------------------------------------------
 
+  /** FOR YOU drafts after a snapshot: kept while their row is on FOR YOU,
+   * spent when the card was answered with them, named on the card when it
+   * was answered without them, dropped when the row leaves the board. */
+  private pruneAskDrafts(snapshot: BoardSnapshot): void {
+    const rows = new Map<string, AskRowState>();
+    const state = (item: NotificationView, open: boolean): AskRowState => ({
+      open,
+      decided: item.decidedAt !== null && item.decidedAt !== undefined,
+      decidedNote: item.decidedNote ?? null,
+      takesNote: item.carriedOutByGc !== true,
+    });
+    // Every card on the board, FOR YOU or not: words a card was answered
+    // without stay on it (band or bell) until sent or discarded.
+    for (const item of snapshot.notifications) rows.set(askKey({ kind: 'notification', id: item.id }), state(item, false));
+    for (const row of ownerRows(snapshot)) {
+      if (row.kind === 'plan') continue;
+      if (row.kind === 'pr') rows.set(askKey({ kind: 'pr', id: row.pr.id }), { open: true, decided: false, decidedNote: null, takesNote: false });
+      else rows.set(askKey({ kind: 'notification', id: row.notification.id }), state(row.notification, true));
+    }
+    this.forYouAsk.prune(rows);
+  }
+
   /** The owner's pending obligations, always at the top of the board:
    * unacked needs-owner rows (Ack closes them on the authoritative
    * snapshot) plus the server-projected, evidence-bound ready PRs (OPEN
    * PR only — a link click never claims a merge). Viewing completes
    * nothing: the count is owed actions, not unseen rows. */
-  /** Drafts live only while their row is on FOR YOU; an answered card
-   * spends its draft (the note went with the answer). */
-  private pruneAskDrafts(snapshot: BoardSnapshot): void {
-    const open = new Set<string>();
-    const decided = new Set<string>();
-    for (const row of ownerRows(snapshot)) {
-      if (row.kind === 'plan') continue;
-      const key = row.kind === 'pr' ? askKey({ kind: 'pr', id: row.pr.id }) : askKey({ kind: 'notification', id: row.notification.id });
-      open.add(key);
-      if (row.kind !== 'pr' && row.notification.decidedAt !== null && row.notification.decidedAt !== undefined) decided.add(key);
-    }
-    this.forYouAsk.prune(open, decided);
-  }
-
   private renderOwnerActions(snapshot: BoardSnapshot): void {
     const mount = this.ownerMount;
     const rows = ownerRows(snapshot);
@@ -4762,6 +4770,13 @@ export class BoardView {
       said.append(el('span', 'board-notification__decided-note-label', 'Your note: '), document.createTextNode(note));
       return said;
     };
+    // Words the card was answered without (another tab, or the answer landed
+    // first): kept on the answered card, named, until sent or discarded.
+    const unsentBox = (): HTMLElement | null => {
+      const about = { kind: 'notification', id: item.id } as const;
+      if (!this.snapshotIsCurrent || !this.forYouAsk.unsent(about)) return null;
+      return this.forYouAsk.render({ about, title: item.title, mode: 'unsent', focusPrefix: `notif:${item.id}`, band: bandVisible });
+    };
     if (ownerFace) {
       const body = el('div', 'board-notification__body');
       if (decision !== null) {
@@ -4785,6 +4800,8 @@ export class BoardView {
           card.append(decidedLine(decision));
           const noteLine = decidedNote();
           if (noteLine !== null) card.append(noteLine);
+          const unsent = unsentBox();
+          if (unsent !== null) card.append(unsent);
           // The provider link stays on the answered card face (not hidden
           // inside the folded recap) until follow-through resolves it.
           const answeredLink = this.decisionLink(item, decision, bandVisible);
@@ -4839,6 +4856,8 @@ export class BoardView {
           card.append(decidedLine(decision));
           const noteLine = decidedNote();
           if (noteLine !== null) card.append(noteLine);
+          const unsent = unsentBox();
+          if (unsent !== null) card.append(unsent);
         }
       }
     }
@@ -5126,7 +5145,9 @@ export class BoardView {
         block.append(this.forYouAsk.render({
           about: { kind: 'notification', id: item.id },
           title: item.title,
-          mode: 'note',
+          // GC's own code carries the option out as pressed: a note would
+          // reach nobody, so the card takes a question only.
+          mode: item.carriedOutByGc === true ? 'carried' : 'note',
           focusPrefix: `notif:${item.id}`,
           band: bandVisible,
         }));
@@ -5199,15 +5220,18 @@ export class BoardView {
     const option = expectedDecision.options.find((candidate) => candidate.id === optionId);
     if (option === undefined) return; // the card no longer offers this choice
     // Words in the card's box go with the press as its note. A note past
-    // its bound is refused here by name, never cut to fit.
+    // its bound is refused here by name, never cut to fit. A card GC's own
+    // code carries out takes none, and words on their way to Gru as a
+    // question are the question's (ForYouAsk.note).
     const about = { kind: 'notification', id: item.id } as const;
-    const tooLong = this.forYouAsk.noteProblem(about);
+    const takesNote = item.carriedOutByGc !== true;
+    const tooLong = takesNote ? this.forYouAsk.noteProblem(about) : null;
     if (tooLong !== null) {
       this.forYouAsk.refuse(about, tooLong);
       this.rerenderNotifications();
       return;
     }
-    const note = this.forYouAsk.note(about);
+    const note = takesNote ? this.forYouAsk.note(about) : null;
     const submission: DecisionSubmission = {
       optionId,
       label: option.label,
@@ -5225,8 +5249,10 @@ export class BoardView {
         if (submission.generation !== this.clientGeneration) return; // re-paired: old work is dropped
         this.decisionSubmissions.delete(item.id);
         this.decisionOverrides.set(item.id, row);
-        // The note went with the answer: the box's draft is spent.
-        this.forYouAsk.answered(about);
+        // The note went with the answer: the box's draft is spent. Words
+        // that did not go (a question on its way, or a card that takes no
+        // note) are left for the snapshot to name as unsent.
+        if (note !== null) this.forYouAsk.answered(about);
         this.rerenderNotifications();
         this.focusNotification(item.id, surfaceRoot);
       })
@@ -5710,6 +5736,7 @@ function notificationIdFromFocusKey(key: string): string | null {
     if (rest.endsWith(':discuss')) return rest.slice(0, -':discuss'.length) || null;
     if (rest.endsWith(':ask')) return rest.slice(0, -':ask'.length) || null;
     if (rest.endsWith(':ask-send')) return rest.slice(0, -':ask-send'.length) || null;
+    if (rest.endsWith(':ask-discard')) return rest.slice(0, -':ask-discard'.length) || null;
     return rest || null;
   }
   const parts = key.split(':');
