@@ -61,9 +61,14 @@ async function agreedPlan(page: Page): Promise<string> {
 
 /** The Blueprint at its Build plan chapter, where the waves are (owner
  * ruling 2026-12-19, look C): a later read leaves the owner on the chapter
- * they were on, and below 1100px a plan begun from nothing opens on Margo. */
+ * they were on, and below 1100px a plan begun from nothing opens on Margo.
+ * Once approved, the walk folds to the build plan alone (owner 2026-12-20). */
 async function buildChapter(page: Page): Promise<void> {
   if (await page.locator('#plan-show-doc').isVisible()) await page.locator('#plan-show-doc').click();
+  if ((await page.locator('#plan-chapter').getAttribute('data-folded')) === 'true') {
+    await expect(page.locator('#plan-chapter-panel')).toHaveAttribute('data-chapter', 'build');
+    return;
+  }
   await page.locator('#plan-tab-build').click();
   await expect(page.locator('#plan-tab-build')).toHaveAttribute('aria-selected', 'true');
 }
@@ -125,6 +130,10 @@ test('FOR YOU says the build plan is ready; Approve says what GC does, ticks hol
   // approved and Approve the rest.
   await expect(approve.locator('.plan-waves__approved')).toHaveText('The build plan for Pantry Pal was approved. GC queued 3 heists: 2 can start now, 1 waits for others. A copy of the plan goes into the repository.');
   await expect(approve.locator('.plan-waves__lead')).toHaveText('Approve the rest of the build plan');
+  // The standing band: part of it approved, nothing said twice (lead 2026-12-20).
+  await expect(page.locator('#plan-standing-head')).toHaveText('Partly approved · version 4');
+  await expect(page.locator('#plan-standing-approve')).toHaveText('3 of 5 heists are with the minions; nothing has started yet. 2 wait for your approval.Go to Approve');
+  await expect(page.locator('#plan-standing-says')).toBeHidden();
   await expect(forYouAct(page, 'build')).toHaveAttribute('aria-expanded', 'true');
   await expect(page.locator('#plan-for-you .plan-fy__row[data-kind="answered"]')).toHaveCount(0);
   await expect(lentCard('shared-list').locator('.plan-waves__row')).toHaveText(QUEUED);
@@ -154,6 +163,81 @@ test('FOR YOU says the build plan is ready; Approve says what GC does, ticks hol
   await page.goto('/');
   await expect(page.locator('#board-owner .board-band__head')).toBeVisible();
   await expect(page.locator('#board-owner .board-owner__row--plan-build')).toHaveCount(1);
+});
+
+test('once approved the standing band says so and folds the Blueprint to the build plan; a heist begun is Being built, nothing moving under the pointer; Read the Blueprint has no Finish; a new draft opens the walk (owner 2026-12-20)', async ({ page }) => {
+  await control(page, '/__plan-build-repo?name=pantry-pal');
+  await agreedPlan(page);
+  const band = page.locator('#plan-standing');
+  const road = page.locator('#plan-road');
+  const head = page.locator('#plan-standing-head');
+  await expect(band).toBeHidden();
+  await expect(page.locator('#plan-chapter-next')).toHaveText('Finish ›');
+
+  await page.locator('#plan-build .plan-waves__go').click();
+  await expect(page.locator('#plan-build .plan-waves__approved')).toHaveText(APPROVED_ALL);
+  // Plan approved, in green, with its version; the walk folded to the build plan.
+  await expect(band).toBeVisible();
+  await expect(band).toHaveAttribute('role', 'region');
+  await expect(band).toHaveAccessibleName('Plan approved · version 4');
+  await expect(page.locator('#plan-standing-says')).toHaveText('5 heists are with the minions. Nothing has started yet.');
+  await expect(page.locator('.plan-standing__mark')).toHaveCSS('background-color', await page.evaluate(() => {
+    const probe = document.createElement('span');
+    probe.style.backgroundColor = 'var(--done)';
+    document.body.append(probe);
+    const colour = getComputedStyle(probe).backgroundColor;
+    probe.remove();
+    return colour;
+  }));
+  await expect(road).toBeHidden();
+  await expect(page.locator('.plan-chapter__foot')).toBeHidden();
+  await expect(page.locator('#plan-chapter-panel')).toHaveAttribute('data-chapter', 'build');
+  await expect(page.locator('#plan-build .plan-waves__card')).toHaveCount(5);
+  // At the top of the Blueprint pane, the build plan right under it, the
+  // band as wide as the build plan's card.
+  const [bandBox, chapterBox] = await Promise.all([band.boundingBox(), page.locator('#plan-chapter').boundingBox()]);
+  expect(bandBox!.y + bandBox!.height).toBeLessThan(chapterBox!.y);
+  expect(Math.abs(bandBox!.width - chapterBox!.width)).toBeLessThanOrEqual(1);
+
+  // A heist begun: Being built; the strip says the same; what the pointer
+  // rests on stays where it is.
+  const under = (await card(page, 'offline-ticks').boundingBox())!;
+  await page.mouse.move(under.x + under.width / 2, under.y + 12);
+  const before = await card(page, 'offline-ticks').boundingBox();
+  await control(page, '/__plan-build-state?key=shared-list&state=working');
+  await expect(head).toHaveText('Being built');
+  await expect(page.locator('#plan-standing-says')).toHaveText('0 of 5 merged. A minion is building Shared list.');
+  await expect(page.locator('#plan-stage [data-step="build"] .plan-stage__chip')).toHaveText('0 of 5 merged');
+  await expect.poll(() => card(page, 'offline-ticks').boundingBox()).toEqual(before);
+  await expect(road).toBeHidden();
+
+  // Read the Blueprint: the walk opens at the build plan, the focus stays
+  // on the toggle, and the last stop has Back and no Finish.
+  const toggle = page.locator('#plan-reader-toggle');
+  await expect(toggle).toHaveAttribute('aria-expanded', 'false');
+  await toggle.click();
+  await expect(toggle).toBeFocused();
+  await expect(toggle).toHaveAttribute('aria-expanded', 'true');
+  await expect(toggle).toHaveText(/^Fold the Blueprint/u);
+  await expect(road).toBeVisible();
+  await expect(page.locator('#plan-tab-build')).toHaveAttribute('aria-selected', 'true');
+  await expect(page.locator('#plan-chapter-next')).toBeHidden();
+  await expect(page.locator('#plan-chapter-back')).toHaveText('‹ Back: Decisions');
+  await expect(page.locator('#plan-chapter-pos')).toHaveText('6 of 6');
+  // The owner's choice holds for this plan in this browser.
+  await page.reload();
+  await expect(head).toHaveText('Being built');
+  await expect(road).toBeVisible();
+  await toggle.click();
+  await expect(road).toBeHidden();
+
+  // Margo drafts a change: the band says so and the walk opens to read it.
+  await control(page, '/__plan-draft-next');
+  await say(page, 'Add a recipe view.', 5);
+  await expect(page.locator('#plan-standing-changing')).toHaveText('Margo is drafting version 5. The minions keep building what you approved.');
+  await expect(head).toHaveText('Being built');
+  await expect(road).toBeVisible();
+  await expect(page.locator('#plan-stage [data-step="build"] .plan-stage__chip')).toHaveText('0 of 5 merged');
 });
 
 test('every refusal is shown in its own words beside Approve, with the next step', async ({ page }) => {
@@ -496,8 +580,9 @@ test('on a phone the waves are one column read top to bottom, nothing scrolls si
   await expect(build.locator('.plan-waves__approved')).toHaveText(APPROVED_ALL);
   await expect(card(page, 'shared-list').locator('.plan-waves__row')).toHaveText(QUEUED);
   // After the approval: FOR YOU's row is yellow while GC hands the heists
-  // over. A stopped heist dots Build plan in coral; a ready one is FOR
-  // YOU's green merge row, its link 44px tall.
+  // over. A stopped heist is counted in coral on the standing band (the
+  // walk, and its road's dots, folded under it: owner 2026-12-20); a ready
+  // one is FOR YOU's green merge row, its link 44px tall.
   const colour = (name: string): Promise<string> => page.evaluate((variable) => {
     const probe = document.createElement('span');
     probe.style.background = `var(${variable})`;
@@ -508,16 +593,17 @@ test('on a phone the waves are one column read top to bottom, nothing scrolls si
   }, name);
   await expect(forYouRow(page, 'answered')).toContainText('GC is on it');
   await control(page, '/__plan-build-state?key=shared-list&state=failed');
-  const dot = page.locator('#plan-tab-build .plan-road__dot');
-  await expect(dot).toBeVisible();
-  await expect(dot).toHaveAttribute('data-tone', 'wait');
+  const stopped = page.locator('#plan-standing-stopped');
+  await expect(stopped).toHaveText('1 stopped');
+  expect(await stopped.evaluate((node) => getComputedStyle(node).backgroundColor)).toBe(await colour('--alert'));
+  await expect(page.locator('#plan-road')).toBeHidden();
   await control(page, '/__plan-build-state?key=shared-list&state=ready-to-merge');
   const ready = forYouRow(page, 'pr');
   await expect(ready).toContainText('Shared list is ready to merge');
   await expect.poll(() => forYouAct(page, 'pr').evaluate((button) => (button as HTMLElement).innerText)).toBe('PR ↗');
   expect((await forYouAct(page, 'pr').boundingBox())!.height).toBeGreaterThanOrEqual(44);
   expect(await ready.evaluate((node) => getComputedStyle(node).borderLeftColor)).toBe(await colour('--done'));
-  await expect(dot).toBeHidden();
+  await expect(stopped).toBeHidden();
 });
 
 

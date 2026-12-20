@@ -296,6 +296,9 @@ export interface PlanBlueprintHost {
   showFlow(): boolean;
   /** What changed? is put away, if it is up; the focus is left where it is. */
   endComparing(): void;
+  /** Back to the latest version, an earlier one or What changed? put away;
+   * the focus is left where it is (the standing band folds the walk). */
+  showLatest(): void;
   /** Margo's turn changed: the build part says whether Approve waits. */
   setTurn(turn: BlueprintTurn): void;
   /** The way to Approve, at the latest version: false when there is
@@ -562,6 +565,9 @@ export function mountPlanBlueprint(root: HTMLElement, parts: PlanBlueprintParts 
     },
     endComparing(): void {
       if (reading.kind === 'compare') sectionsPart?.endComparing?.();
+    },
+    showLatest(): void {
+      if (reading.kind !== 'latest') sectionsPart?.showLatest?.();
     },
     showApprove(): boolean {
       if (reading.kind !== 'latest') sectionsPart?.showLatest?.();

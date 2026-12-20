@@ -37,6 +37,7 @@ import { mountPlanDeck, type PlanDeckOptions } from './plan-deck.js';
 import { ComposerBehaviorError, coarsePointerQuery, wireComposerBehavior } from './chat-composer-behavior.js';
 import {
   LAST_PLAN_KEY,
+  READER_FOLD_KEY,
   PlanRoomView,
   STUCK_READ_MS,
   allMergedOffer,
@@ -3068,29 +3069,38 @@ describe('the build in the Plan room', () => {
     expect(h.$('#plan-stage [data-step="build"] .plan-stage__chip').textContent).toBe('all 5 merged');
   });
 
-  it('names on the end card what the build waits on when that is all that waits, each with its way there; with no repository it says why it cannot be approved', async () => {
+  it('names on the end card what the build waits on before any heist is handed over; once one is, the standing band says it and the last stop has no Finish; with no repository it says why it cannot be approved', async () => {
     const h = harness();
     withAgreed(h);
     h.views.set(PLAN, { ...h.views.get(PLAN)!, questions: [] });
-    // Live updates is new in this version: Approve hands it over.
-    const fresh = buildRead({ 'shared-list': 'working' }, PLAN, true);
-    h.client.build.mockResolvedValue({ ...fresh, heists: fresh.heists.map((heist) => heist.key === 'live-updates' ? { ...heist, handover: 'new' as const, entry: null } : heist) });
+    // Nothing handed over yet, the build plan ready: Approve is the one thing.
+    const fresh = buildRead({}, PLAN, true);
+    h.client.build.mockResolvedValue({
+      ...fresh,
+      approvals: [],
+      heists: fresh.heists.map((heist) => ({ ...heist, handover: 'new' as const, entry: null })),
+      status: { ...fresh.status!, heists: fresh.status!.heists.map((heist) => ({ ...heist, state: 'planned' as const, jobId: null })), summary: { ...fresh.status!.summary, started: false } },
+    });
     await h.view.start();
     h.$<HTMLButtonElement>('#plan-tab-build').click();
+    expect(h.text('#plan-chapter-next')).toBe('Finish ›');
     h.$<HTMLButtonElement>('#plan-chapter-next').click();
     // Approve is the one thing: named, with Go to Approve.
     expect(h.text('#plan-end-waiting')).toBe('Approve the build plan.Go to Approve');
     h.$<HTMLButtonElement>('#plan-end-waiting button').click();
     expect([h.$('#plan-chapter-end').hidden, (document.activeElement as HTMLElement).textContent]).toEqual([true, 'Approve']);
-    // A pull request to merge and a heist that stopped: each named, each with its way.
+    // A pull request to merge and a heist that stopped: the band says how
+    // the build goes, a coral count for what stopped (FOR YOU lists what
+    // waits), and the last stop has Back and no Finish.
     h.client.build.mockResolvedValue(buildRead({ 'shared-list': 'merged', 'barcode-scanning': 'ready-to-merge', 'live-updates': 'failed' }, PLAN, false));
     h.stream().onEvent({ type: 'plan' });
     await h.settle();
+    expect([h.text('.plan-standing__title'), h.text('#plan-standing-says'), h.text('#plan-standing-stopped')]).toEqual(['Being built', '1 of 5 merged.', '1 stopped']);
+    h.$<HTMLButtonElement>('#plan-reader-toggle').click();
     h.$<HTMLButtonElement>('#plan-tab-build').click();
+    expect([h.$('#plan-chapter-next').hidden, h.$('#plan-chapter-back').hidden, h.text('#plan-chapter-pos')]).toEqual([true, false, '6 of 6']);
     h.$<HTMLButtonElement>('#plan-chapter-next').click();
-    expect([...h.root.querySelectorAll<HTMLElement>('#plan-end-waiting .plan-chapter__end-item')].map((item) => item.textContent))
-      .toEqual(['Merge Barcode scanning.Its pull request ↗', 'Live updates stopped.Look at it']);
-    expect(h.$('#plan-end-waiting').querySelector('b')?.textContent).toBe('2 things wait on you:');
+    expect(h.$('#plan-chapter-end').hidden).toBe(true);
     document.body.replaceChildren();
 
     // No repository, and GC creates none: the build's row says why.
@@ -3307,7 +3317,7 @@ describe('the build in the Plan room', () => {
     const row = h.$('.plan-doc__row--version');
     expect([row.contains(button), row.contains(h.$('#plan-challenge-go'))]).toEqual([true, true]);
     expect(button.compareDocumentPosition(h.$('#plan-challenge-go')) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-    expect(h.$('#plan-archive-offer').hidden).toBe(true);
+    expect(h.$('#plan-standing-done').hidden).toBe(true);
 
     button.click();
     const card = dialog()!;
@@ -3342,35 +3352,42 @@ describe('the build in the Plan room', () => {
     expect(document.activeElement).toBe(h.$('#plan-doc'));
   });
 
-  it('offers Archive in one quiet line once every heist is merged, and only then; it archives nothing by itself and goes with the archive', async () => {
+  it('says on the standing band once every heist is merged that the plan is done and stays open, with no second Archive: the header\'s Archive plan is the one; it archives nothing by itself and goes with the archive', async () => {
     const h = harness();
     withAgreed(h);
     const allMerged = buildRead(Object.fromEntries(KEYS.map((key) => [key, 'merged' as const])));
     h.client.build.mockResolvedValue(buildRead({ 'shared-list': 'merged' }));
     await h.view.start();
-    expect(h.$('#plan-archive-offer').hidden).toBe(true);
+    expect(h.$('#plan-standing-done').hidden).toBe(true);
     h.client.build.mockResolvedValue(allMerged);
     h.stream().onEvent({ type: 'plan' });
     await h.settle();
-    const offer = h.$('#plan-archive-offer');
-    expect([offer.hidden, offer.textContent]).toEqual([false, 'All 5 heists merged. Archive this plan to take it off PLANS.']);
-    // At the top of the Build plan chapter (CSS shows it there only), as the
-    // Build plan step says it; the end card says it again with its own
-    // Archive (owner ruling 2026-12-19, look C).
-    expect(offer.parentElement).toBe(h.$('#plan-doc-body'));
+    const done = h.$('#plan-standing-done');
+    // A done plan leaves PLANS by itself (lead 2026-12-20): the band says
+    // it is done and open to change, never "take it off PLANS".
+    expect([done.hidden, done.textContent]).toEqual([false, 'All 5 heists are merged, so the plan is done. It stays open: Change the plan reopens it.']);
+    expect([h.text('.plan-standing__title'), h.$('#plan-standing-says').hidden]).toEqual(['Built', true]);
+    expect(h.$('#plan-standing').contains(done)).toBe(true);
     expect(h.$('#plan-stage [data-step="build"] .plan-stage__chip').textContent).toBe('all 5 merged');
-    h.$<HTMLButtonElement>('#plan-tab-build').click();
-    h.$<HTMLButtonElement>('#plan-chapter-next').click();
-    expect(h.text('#plan-end-archive')).toBe('All 5 heists merged. Archive this plan to take it off PLANS.Archive plan');
+    // One Archive: the header's, where it always is; none on the band.
+    const archive = h.$<HTMLButtonElement>('#plan-archive-open');
+    expect([h.$('#plan-archive').hidden, archive.textContent]).toEqual([false, 'Archive plan']);
+    expect([...h.$('#plan-standing').querySelectorAll('button')].map((button) => button.textContent)).toEqual(['Go to Approve', 'Read the Blueprint', 'Change the plan']);
+    // No end card to say it again: the last stop has no Finish.
+    h.$<HTMLButtonElement>('#plan-reader-toggle').click();
+    expect(h.$('#plan-chapter-next').hidden).toBe(true);
     // Not a FOR YOU row: nothing more waits on the owner.
     expect(h.$('.plan-doc__row--wait').dataset['count']).toBe('3');
     expect(h.client.archive).not.toHaveBeenCalled();
 
-    h.$<HTMLButtonElement>('#plan-end-archive button').click();
+    archive.focus();
+    archive.click();
     expect([...dialog()!.querySelectorAll('.gru-modal__point')].map((point) => point.textContent)).toEqual(['3 cards still waiting stay unanswered.']);
     dialog()!.querySelector<HTMLButtonElement>('.gru-modal__confirm')!.click();
     await h.settle();
-    expect([h.$('#plan-archive').hidden, h.$('#plan-archive-offer').hidden]).toEqual([true, true]);
+    expect([h.$('#plan-archive').hidden, h.$('#plan-standing').hidden]).toEqual([true, true]);
+    // The focus stays in the pane the button stood in.
+    expect(document.activeElement).toBe(h.$('#plan-doc'));
   });
 
   it('says GC\'s words in the notice when the archive is refused, and leaves the plan open with Archive pressable again', async () => {
@@ -3437,8 +3454,169 @@ describe('the build in the Plan room', () => {
     expect(archiveWords('Pantry Pal', unknown).points.at(-1)).toBe('GC can\'t tell how its build stands right now: heists being built keep going, and any held on a plan conflict are binned.');
     expect(() => archiveEffects(view, buildRead({}, OTHER), null)).toThrow(`archiveEffects: the build view is plan "${OTHER}"'s, not "${PLAN}"'s`);
     const summaryOf = (total: number, merged: number, unreadable = false): BuildSummary => ({ total, merged, ready: 0, failed: 0, held: 0, started: true, unreadable });
-    expect(allMergedOffer(summaryOf(1, 1))).toBe('Its one heist is merged. Archive this plan to take it off PLANS.');
+    expect(allMergedOffer(summaryOf(1, 1))).toBe('Its one heist is merged, so the plan is done. It stays open: Change the plan reopens it.');
     expect([allMergedOffer(summaryOf(5, 4)), allMergedOffer(summaryOf(0, 0)), allMergedOffer(summaryOf(5, 5, true)), allMergedOffer(null)]).toEqual([null, null, null, null]);
+  });
+
+  describe('the standing band (owner 2026-12-20)', () => {
+    const road = (h: ReturnType<typeof harness>): boolean => h.$('#plan-road').hidden;
+    const toggle = (h: ReturnType<typeof harness>): HTMLButtonElement => h.$<HTMLButtonElement>('#plan-reader-toggle');
+    const event = async (h: ReturnType<typeof harness>, read: PlanBuildJson): Promise<void> => {
+      h.client.build.mockResolvedValue(read);
+      h.stream().onEvent({ type: 'plan' });
+      await h.settle();
+    };
+
+    it('says Plan approved once a build plan is approved and nothing has started, and folds the Blueprint under it to the build plan', async () => {
+      const h = harness();
+      withAgreed(h);
+      h.client.build.mockResolvedValue(buildRead());
+      await h.view.start();
+      const band = h.$('#plan-standing');
+      // A labelled region at the top of the Blueprint pane, before its header.
+      expect([band.hidden, band.getAttribute('role'), band.getAttribute('aria-labelledby'), band.dataset['tone']]).toEqual([false, 'region', 'plan-standing-head', 'done']);
+      expect(band.nextElementSibling).toBe(h.$('.plan-doc__head'));
+      expect([h.text('#plan-standing-head'), h.text('#plan-standing-says')]).toEqual(['Plan approved · version 3', '5 heists are with the minions. Nothing has started yet.']);
+      expect([h.$('#plan-standing-stopped').hidden, h.$('#plan-standing-approve').hidden, h.$('#plan-standing-changing').hidden, h.$('#plan-standing-done').hidden]).toEqual([true, true, true, true]);
+      // Folded: no road, no chapter heading, no Back / N of 6 / Next; the
+      // build plan right under the band.
+      expect([road(h), h.$('.plan-chapter__head').hidden, h.$('.plan-chapter__foot').hidden]).toEqual([true, true, true]);
+      expect([h.$('#plan-chapter').dataset['folded'], h.$('#plan-chapter-panel').dataset['chapter']]).toEqual(['true', 'build']);
+      expect([toggle(h).textContent, toggle(h).getAttribute('aria-expanded'), toggle(h).getAttribute('aria-controls')]).toEqual(['Read the Blueprint', 'false', 'plan-road plan-chapter']);
+      expect([h.text('#plan-change'), h.$('#plan-change').getAttribute('aria-describedby'), h.text('#plan-change-hint')])
+        .toEqual(['Change the plan', 'plan-change-hint', `Tell ${PLANNER_NAME} what to change. A change comes back as a new version for you to approve.`]);
+      // The strip says the same: the build plan has begun, nothing merged.
+      expect(h.$('#plan-stage [data-step="build"] .plan-stage__chip').textContent).toBe('0 of 5 merged');
+    });
+
+    it('unfolds and folds on Read / Fold the Blueprint with the focus kept on it, keeps that choice for the plan while the standing holds, and has no Finish at the build plan', async () => {
+      const h = harness();
+      withAgreed(h);
+      h.client.build.mockResolvedValue(buildRead());
+      await h.view.start();
+      toggle(h).focus();
+      toggle(h).click();
+      expect([road(h), toggle(h).textContent, toggle(h).getAttribute('aria-expanded'), document.activeElement]).toEqual([false, 'Fold the Blueprint', 'true', toggle(h)]);
+      expect(JSON.parse(h.store.get(READER_FOLD_KEY)!)).toEqual({ [PLAN]: { at: '3:3::', folded: false } });
+      // Unfolded at the build plan, its last stop: Back, and no Finish.
+      expect([h.$('#plan-chapter-back').hidden, h.$('#plan-chapter-next').hidden, h.text('#plan-chapter-pos')]).toEqual([false, true, '6 of 6']);
+      h.$<HTMLButtonElement>('#plan-chapter-back').click();
+      expect([h.$('#plan-chapter-next').hidden, h.text('#plan-chapter-next')]).toEqual([false, 'Next: Build plan ›']);
+      // A heist is being built: the choice stands (the same approval).
+      await event(h, buildRead({ 'shared-list': 'working' }));
+      expect([h.text('#plan-standing-head'), h.text('#plan-standing-says'), road(h)]).toEqual(['Being built', '0 of 5 merged. A minion is building Shared list.', false]);
+      toggle(h).focus();
+      toggle(h).click();
+      expect([road(h), document.activeElement, JSON.parse(h.store.get(READER_FOLD_KEY)!)[PLAN].folded]).toEqual([true, toggle(h), true]);
+      toggle(h).click();
+      // A page opened again keeps it.
+      document.body.replaceChildren();
+      const again = harness();
+      withAgreed(again);
+      again.store.set(READER_FOLD_KEY, h.store.get(READER_FOLD_KEY)!);
+      again.client.build.mockResolvedValue(buildRead({ 'shared-list': 'working' }));
+      await again.view.start();
+      expect([road(again), toggle(again).textContent]).toEqual([false, 'Fold the Blueprint']);
+    });
+
+    it('opens the Blueprint for whatever leads into it: a note to send, a Challenge finding, a card\'s link', async () => {
+      const h = harness();
+      withAgreed(h);
+      h.client.build.mockResolvedValue(buildRead());
+      await h.view.start();
+      const view = h.views.get(PLAN)!;
+      h.views.set(PLAN, { ...view, notes: [{ id: 'N1', from: 'owner', finding: null, research: null, text: 'Two lists.', on: { part: 'section', key: 'what', quote: null, occurrence: null, revision: 3 }, status: 'draft', addedAt: 't', sent: null, closing: null, earlier: [] }] });
+      h.stream().onEvent({ type: 'plan' });
+      await h.settle();
+      expect(road(h)).toBe(true);
+      h.$<HTMLButtonElement>('#plan-notes-waiting').click();
+      expect([road(h), toggle(h).getAttribute('aria-expanded')]).toEqual([false, 'true']);
+      // Not kept: a page opened again folds by the standing.
+      expect(h.store.get(READER_FOLD_KEY)).toBeUndefined();
+      toggle(h).click();
+      expect(road(h)).toBe(true);
+      document.body.replaceChildren();
+      const linked = harness({ cardAsked: 'data-storage' });
+      withAgreed(linked);
+      linked.client.build.mockResolvedValue(buildRead());
+      await linked.view.start();
+      await linked.settle();
+      expect([road(linked), linked.$('#plan-standing').hidden]).toEqual([false, false]);
+    });
+
+    it('says Partly approved while more heists wait for approval and none has started, keeps the Blueprint open, and leads to Approve', async () => {
+      const h = harness();
+      withAgreed(h);
+      const read = buildRead({}, PLAN, true);
+      const keep = ['shared-list', 'barcode-scanning', 'quick-add'];
+      h.client.build.mockResolvedValue({
+        ...read,
+        heists: read.heists.map((heist) => (keep.includes(heist.key) ? heist : { ...heist, handover: 'new' as const, entry: null })),
+        approvals: [{ ...read.approvals[0]!, selected: keep }],
+        status: { ...read.status!, heists: read.status!.heists.map((heist) => (keep.includes(heist.key) ? heist : { ...heist, state: 'planned' as const, jobId: null })) },
+      });
+      await h.view.start();
+      expect([h.text('#plan-standing-head'), h.$('#plan-standing-says').hidden, h.text('#plan-standing-approve')])
+        .toEqual(['Partly approved · version 3', true, '3 of 5 heists are with the minions; nothing has started yet. 2 wait for your approval.Go to Approve']);
+      expect([road(h), toggle(h).textContent]).toEqual([false, 'Fold the Blueprint']);
+      h.$<HTMLButtonElement>('#plan-standing-go-approve').click();
+      expect((document.activeElement as HTMLElement).textContent).toBe('Approve');
+    });
+
+    it('says Margo is drafting the next version while the minions keep building what was approved, with the Blueprint open; the strip still counts the build', async () => {
+      const h = harness();
+      withAgreed(h);
+      const view = h.views.get(PLAN)!;
+      h.views.set(PLAN, { ...view, plan: { ...view.plan, blueprintRevision: 4 }, blueprint: { planId: PLAN, revision: 4, createdAt: 't', format: 2, document: { ...agreed, shape: 'drafting' } } });
+      h.client.build.mockResolvedValue({ ...buildRead({ 'shared-list': 'merged', 'barcode-scanning': 'working' }), revision: 4, shape: 'drafting' });
+      await h.view.start();
+      expect([h.text('#plan-standing-head'), h.text('#plan-standing-says'), h.text('#plan-standing-changing')])
+        .toEqual(['Being built', '1 of 5 merged. A minion is building Barcode scanning.', `${PLANNER_NAME} is drafting version 4. The minions keep building what you approved.`]);
+      expect(road(h)).toBe(false);
+      expect(h.$('#plan-stage [data-step="build"] .plan-stage__chip').textContent).toBe('1 of 5 merged');
+    });
+
+    it('draws no band and folds nothing on a plan with nothing handed over, an archived plan, or a build GC can\'t read: the walk ends at Finish as before', async () => {
+      const h = harness();
+      withAgreed(h);
+      await h.view.start();
+      expect([h.$('#plan-standing').hidden, h.$('#plan-standing').hasAttribute('role'), road(h)]).toEqual([true, false, false]);
+      h.$<HTMLButtonElement>('#plan-tab-build').click();
+      expect(h.text('#plan-chapter-next')).toBe('Finish ›');
+      const unreadable = buildRead({ 'shared-list': 'working' });
+      await event(h, { ...unreadable, status: { ...unreadable.status!, summary: { ...unreadable.status!.summary, unreadable: true } } });
+      expect([h.$('#plan-standing').hidden, road(h), h.text('#plan-chapter-next')]).toEqual([true, false, 'Finish ›']);
+      document.body.replaceChildren();
+      const archived = harness();
+      withAgreed(archived);
+      const kept = archived.views.get(PLAN)!;
+      archived.views.set(PLAN, { ...kept, plan: { ...kept.plan, status: 'archived' } });
+      archived.client.build.mockResolvedValue(buildRead(Object.fromEntries(KEYS.map((key) => [key, 'merged' as const]))));
+      await archived.view.start();
+      expect([archived.$('#plan-standing').hidden, road(archived)]).toEqual([true, false]);
+    });
+
+    it('says a change of standing once, politely, and not the standing a plan opens with', async () => {
+      const h = harness();
+      withAgreed(h);
+      h.client.build.mockResolvedValue(buildRead());
+      await h.view.start();
+      const voice = h.$('.plan-standing__voice');
+      expect([voice.getAttribute('role'), voice.getAttribute('aria-live'), voice.textContent]).toEqual(['status', 'polite', '']);
+      await event(h, buildRead({ 'shared-list': 'working' }));
+      expect(voice.textContent).toBe('Being built. 0 of 5 merged. A minion is building Shared list.');
+      await event(h, buildRead({ 'shared-list': 'working', 'barcode-scanning': 'working' }));
+      expect(voice.textContent).toBe('Being built. 0 of 5 merged. A minion is building Shared list.');
+    });
+
+    it('puts the focus in Margo\'s composer on Change the plan', async () => {
+      const h = harness();
+      withAgreed(h);
+      h.client.build.mockResolvedValue(buildRead());
+      await h.view.start();
+      h.$<HTMLButtonElement>('#plan-change').click();
+      expect(document.activeElement).toBe(h.$('#plan-input'));
+    });
   });
 });
 

@@ -24,6 +24,11 @@
  * - ← → move between the stops and show each; Home and End go to the ends.
  *   Tab reaches the chosen stop once.
  * - A link into a section (`reveal`) opens its chapter and flashes the spot.
+ * - Folded (owner 2026-12-20, an approved plan): the road, the chapter's
+ *   heading and the footer go, and Build plan stays on screen under the
+ *   page's standing band; anything that leads into a section (`show`,
+ *   `reveal`, What changed?) unfolds first. Without an end (`setEndless`)
+ *   the last stop has no Finish and no end card: the band says what it said.
  */
 
 import type { BlueprintBlockKey } from '../lib/plan-blueprint.js';
@@ -130,6 +135,9 @@ export interface PlanChaptersOptions {
   readonly version: () => number | null;
   /** Another chapter is on screen, or the end card. */
   readonly onChange?: (key: ChapterKey, ending: boolean) => void;
+  /** A link, What changed? or code showed a chapter while folded: the walk
+   * is open again (`folded` is false by now). */
+  readonly onUnfold?: () => void;
 }
 
 export interface ShowHow {
@@ -183,6 +191,10 @@ export class PlanChapters {
   /** While What changed? is up, paged: the chapters with a change, each
    * with a blue mark on its stop; null otherwise. */
   private changes: ReadonlySet<ChapterKey> | null = null;
+  /** The walk is put away: Build plan alone, under the standing band. */
+  private foldedNow = false;
+  /** No end card and no Finish: an approved plan's band says it all. */
+  private endless = false;
 
   constructor(options: PlanChaptersOptions) {
     this.options = options;
@@ -323,10 +335,51 @@ export class PlanChapters {
     return this.ending;
   }
 
+  /** The walk is folded away: Build plan alone shows. */
+  get folded(): boolean {
+    return this.foldedNow;
+  }
+
+  /** Fold the walk away (Build plan alone, no road, heading or footer) or
+   * open it again where Build plan is. The caller says why; `onUnfold` is
+   * for the walk opened by a link. */
+  fold(folded: boolean): void {
+    if (folded === this.foldedNow) return;
+    this.foldedNow = folded;
+    if (folded) {
+      const moved = this.key !== 'build' || this.ending;
+      this.key = 'build';
+      this.ending = false;
+      if (moved) this.panel.scrollTop = 0;
+      this.paint();
+      if (moved) this.options.onChange?.(this.key, false);
+      return;
+    }
+    this.paint();
+  }
+
+  /** No end card and no Finish at the last stop (`true`), or as before. An
+   * end card up when it goes gives its place to Build plan; the focus it
+   * had goes to the chapter's heading. */
+  setEndless(endless: boolean): void {
+    if (endless === this.endless) return;
+    this.endless = endless;
+    if (endless && this.ending) {
+      const hadFocus = this.end.contains(document.activeElement);
+      this.ending = false;
+      this.paint();
+      this.options.onChange?.(this.key, false);
+      if (hadFocus) this.focusHeading();
+      return;
+    }
+    this.paint();
+  }
+
   /** Show `key`'s chapter: the stop chosen, the card on it, the focus where
-   * `how` says. */
+   * `how` says. Folded, the walk opens first. */
   show(key: ChapterKey, how: ShowHow): void {
     chapterAt(key);
+    this.unfold();
     const moved = key !== this.key || this.ending;
     this.key = key;
     this.ending = false;
@@ -340,7 +393,8 @@ export class PlanChapters {
     else if (how.focus === 'tab') this.tabs.get(key)!.tab.focus({ preventScroll: true });
   }
 
-  /** Next: the next chapter, or the end card from the last. */
+  /** Next: the next chapter, or the end card from the last (none without
+   * an end). */
   next(): void {
     const { index } = chapterAt(this.key);
     if (this.ending) return;
@@ -349,6 +403,7 @@ export class PlanChapters {
       this.show(after.key, { focus: 'heading', slide: 'next' });
       return;
     }
+    if (this.endless) return;
     this.ending = true;
     this.paint();
     this.slide('next');
@@ -391,9 +446,18 @@ export class PlanChapters {
    * outside every chapter (the notes' tray, the line over an earlier
    * version) is on every one. */
   reveal(target: Element): void {
+    this.unfold();
     const key = this.chapterOf(target);
     if (key !== null && (key !== this.key || this.ending)) this.show(key, { focus: 'none' });
     this.flash(target);
+  }
+
+  /** Open the walk again for a link (or What changed?), if it is folded. */
+  unfold(): void {
+    if (!this.foldedNow) return;
+    this.foldedNow = false;
+    this.paint();
+    this.options.onUnfold?.();
   }
 
   /** Light `target` up for a moment: the spot a link went to. A whole mount
@@ -455,7 +519,14 @@ export class PlanChapters {
       this.empty.textContent = chapter.empty;
       if (this.empty.nextElementSibling !== this.body) this.body.before(this.empty);
     }
-    this.head.hidden = !paged || !ownHead;
+    this.head.hidden = !paged || !ownHead || this.foldedNow;
+    // What changed? pages through every chapter: it needs the walk.
+    if (comparing && paged && this.foldedNow) {
+      this.paged = paged;
+      this.changes = changes;
+      this.unfold();
+      return;
+    }
     if (paged !== this.paged || !sameChapters(changes, this.changes)) {
       this.paged = paged;
       this.changes = changes;
@@ -488,9 +559,11 @@ export class PlanChapters {
   private paint(): void {
     const { chapter, index } = chapterAt(this.key);
     const paged = this.paged;
-    this.road.hidden = !paged;
-    this.foot.hidden = !paged || this.ending;
+    const folded = paged && this.foldedNow;
+    this.road.hidden = !paged || folded;
+    this.foot.hidden = !paged || this.ending || folded;
     this.card.dataset['paged'] = String(paged);
+    this.card.dataset['folded'] = String(folded);
     if (paged) this.body.dataset['chapter'] = chapter.key;
     else delete this.body.dataset['chapter'];
     this.panel.dataset['chapter'] = chapter.key;
@@ -525,6 +598,8 @@ export class PlanChapters {
     this.backButton.hidden = before === undefined;
     this.backName.textContent = before === undefined ? '' : `: ${before.name}`;
     const after = CHAPTERS[index + 1];
+    // Without an end the last stop has no Finish: Back stays.
+    this.nextButton.hidden = after === undefined && this.endless;
     this.nextName.textContent = after === undefined ? 'Finish' : `Next: ${after.name}`;
     if (this.ending) this.fillEnd();
     this.sync();

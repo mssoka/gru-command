@@ -97,6 +97,13 @@ export function planStepTable(facts: PlanStepFacts): readonly PlanStepView[] {
   return steps(shape, decide, buildStep(facts, agreed, stage === 'build'));
 }
 
+/** Every heist of the newest version's build plan is merged (the Build plan
+ * step's "all 5 merged"): the one reading the strip, the Plan room's
+ * standing band and its Archive offer share. */
+export function allMerged(build: BuildSummary | null | undefined): boolean {
+  return build !== null && build !== undefined && !build.unreadable && build.total > 0 && build.merged === build.total;
+}
+
 /**
  * The Build plan step (#693 phase 3). Once heists are handed over it counts
  * what is merged ("2 of 8 merged"; "all 8 merged", passed, once every heist
@@ -109,16 +116,19 @@ function buildStep(facts: PlanStepFacts, agreed: boolean, current: boolean): Ste
   const build = facts.build ?? null;
   // GC can't read this build (its log says why; Gru looks): say so.
   if (build?.unreadable === true) return { state: current ? 'now' : 'going', tone: 'dash', word: 'GC can\'t tell how it stands' };
-  if (!agreed) return { state: 'next', tone: 'dash', word: 'not yet' };
   // "ready for you" only when there is something to approve, by the same
   // answer the page and FOR YOU read (`BuildSummary.approvable`; absent: no).
+  // Only an agreed Blueprint's build plan is the stage.
   if (current && build?.approvable === true) return { state: 'now', tone: 'work', word: 'ready for you' };
+  // Handed over: counted whatever the shape, so a draft of a change never
+  // unsays the work going on (the Plan room's band says "Being built").
   if (build !== null && build.started) {
-    if (build.total > 0 && build.merged === build.total) return { state: current ? 'done' : 'going', tone: 'done', word: `all ${build.total} merged` };
+    if (allMerged(build)) return { state: current ? 'done' : 'going', tone: 'done', word: `all ${build.total} merged` };
     // While Margo drafts a change or a card waits, the build goes on beside
     // the step that is the stage.
     return { state: current ? 'now' : 'going', tone: 'work', word: `${build.merged} of ${build.total} merged` };
   }
+  if (!agreed) return { state: 'next', tone: 'dash', word: 'not yet' };
   // A card that waits on an agreed plan is the stage: the build is next.
   if (!current) return { state: 'next', tone: 'dash', word: 'next up' };
   if (build?.approvable === true) return { state: 'now', tone: 'work', word: 'ready for you' };
@@ -167,7 +177,7 @@ function archivedStepTable(facts: PlanStepFacts): readonly PlanStepView[] {
   const build = facts.build ?? null;
   const built: StepLook = build === null || build.unreadable || !build.started || build.total === 0
     ? { state: 'held', tone: 'dash', word: 'not yet' }
-    : build.merged === build.total
+    : allMerged(build)
       ? { state: 'done', tone: 'done', word: `all ${build.total} merged` }
       : { state: 'held', tone: 'quiet', word: `${build.merged} of ${build.total} merged` };
   return steps(shape, decide, built);

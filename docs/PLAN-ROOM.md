@@ -318,8 +318,10 @@ line after its first paragraph) shows whole, as before.
   "A minion is building X." or, on a plan with no repository that GC
   creates none for, "Pantry Pal has no repository yet, so its build can't
   start.", with **See the build plan**), **‹ Back: Build plan** and **Start again from
-  The idea**. Once every heist is merged, the all-merged Archive offer
-  stands beside the build plan's state with its own **Archive plan**.
+  The idea**. The end card is for a plan with nothing handed over yet:
+  once the owner has approved a build plan the standing band says how it
+  stands, and Build plan has **Back** and no Finish (see "The standing
+  band").
 - **Where it opens.** A plan opens on Build plan once it is approved, else
   on The idea. A dot no longer picks the chapter: what waits on the owner
   is FOR YOU's, above the room, whatever chapter shows (owner ruling
@@ -381,14 +383,13 @@ line after its first paragraph) shows whole, as before.
   on the Blueprint pane. A refusal says GC's words in the page's notice ("Pantry
   Pal was not archived. …") and the button can be pressed again, with the
   focus back on it (the browser drops it while it is disabled).
-- **The all-merged offer.** Once the build has heists and every one is
-  merged (the Build plan step's "all 5 merged"), one quiet line at the
-  top of the Build plan chapter says "All 5 heists merged. Archive this
-  plan to take it off PLANS." ("Its one heist is merged." for one) in
-  muted text, and the end card says it again under the build plan's
-  state, with its own **Archive plan**. It only
-  offers: nothing archives a plan without the owner's press, and it is
-  no FOR YOU row (coral is for questions only the owner can answer).
+- **Once every heist is merged.** The standing band says **Built** and "All
+  5 heists are merged, so the plan is done. It stays open: Change the
+  plan reopens it." ("Its one heist is merged, …" for one). The band
+  has no Archive of its own: **Archive plan** in the header stays the one
+  Archive (lead 2026-12-20). A done plan leaves PLANS by itself; nothing
+  archives a plan without the owner's press, and it is no FOR YOU row
+  (coral is for questions only the owner can answer).
 
 FOR YOU's **Answer the questions** (and the end card's **Answer the
 deck**) puts the question deck over the page on a solid backdrop; nothing outside it, the top bar included, takes the focus until
@@ -456,6 +457,60 @@ plan is not archived; otherwise the page opens as usual. The page takes
 reload or a copied link does not open the deck again. A bare
 `/plan?deck=1` names no plan and opens no deck, and the deck stays shut
 when the owner picks another plan before the named one is read.
+
+### The standing band
+
+Once the owner approves a build plan, the Plan room says so in one place
+(owner 2026-12-20): a band at the top of the Blueprint pane, under FOR
+YOU, the whole width of the pane (`web/src/ui/plan-standing.ts`). Where
+the plan stands is one pure rule (`planStanding` in
+`web/src/lib/plan-standing.ts`) read from the same facts as "Where this
+stands", so the strip, the band and FOR YOU never disagree:
+
+| Standing | When | Band |
+| --- | --- | --- |
+| open | no heist handed over (`summary.started` not true), GC can't read the build, or the plan is archived | none: the page as before, Finish and the end card |
+| approved | heists handed over, none begun (each waiting or queued) | green ✓ **Plan approved** · version N: "5 heists are with the minions. Nothing has started yet." |
+| building | a handed-over heist is working, with Perkins, ready to merge, merging, merged, stopped or held, and not every heist is merged | yellow pulsing dot **Being built**: "2 of 5 merged. Minions are building Shared list and Export." |
+| built | every heist of the newest version merged | green ✓ **Built** and the done words (Archive stays the header's **Archive plan**) |
+
+Two flags add a line. **More to approve** (`summary.approvable` after a
+first approval) with **Go to Approve**: approved with more to approve is
+**Partly approved** · version N, its two counts one pair that says nothing
+twice ("3 of 5 heists are with the minions; nothing has started yet. 2
+wait for your approval."); Being built keeps its headline and adds "3 of
+5 heists are approved. 2 wait for your approval." ("Version 4 waits for
+your approval." when Approve offers none of them). **Changing** (the newest version is newer than the
+newest approval's and not agreed): "Margo is drafting version 4. The
+minions keep building what you approved." (on a built plan, "What you
+approved stays built.", and not the done words). A heist that stopped or
+is held is one coral count beside the headline ("1 stopped, 2 held"); FOR
+YOU lists what waits on the owner, not the band.
+
+- **Read the Blueprint / Fold the Blueprint.** Approved, being built or
+  built, with no flag, the walk folds by itself: no road, no chapter
+  heading, no Back / N of 6 / Next, the build plan right under the band.
+  The toggle (`aria-expanded`, controlling the road and the chapter)
+  opens and folds it with the focus kept on it; the choice is kept for
+  the plan in this browser (`gru-plan-reader`, 20 plans) until the
+  standing changes: a new draft opens the walk, the next full approval
+  folds it again, heists moving on keep it. With more to approve or a
+  change drafting, the band shows and the walk stays open.
+- **Anything that leads into the Blueprint opens it first:** FOR YOU's
+  links, notes to send, Challenge's findings, What changed?, an earlier
+  version, `?card=`, `?build=1`, a link to a spot. Such an opening is not
+  kept: the page opened again folds by the owner's choice.
+- **No Finish once approved.** Unfolded, Build plan has Back and no Next;
+  there is no end card (the band says what it said). An end card up when
+  the plan is approved gives its place to Build plan.
+- **Change the plan** puts the focus in Margo's composer (her pane first
+  on a phone), with "Tell Margo what to change. A change comes back as a
+  new version for you to approve." The composer is hers, unchanged.
+- The band is a labelled region; a change of standing is said once,
+  politely (not the standing a plan opens with). Its height changes only
+  with what it says, what the pointer rests on stays put when it does
+  (as a Challenge finding's arrival keeps it), it neither scrolls nor
+  sticks, and the dot is still under reduced motion.
 
 ### How it works
 
@@ -1442,8 +1497,8 @@ merged" in green. Heists that wait for nothing stand side by side.
 there is something to approve (`BuildSummary.approvable`), "1 of 5 merged"
 while the build goes, "all 5 merged" at the end. FOR YOU lists the build
 plan to approve and each pull request to merge, as BUILD does; a heist
-that stopped or is held dots Build plan, and the end card names it with
-**Look at it**. A build view that could not be read says so
+that stopped or is held is counted in coral on the standing band, and
+dots Build plan while the walk is open. A build view that could not be read says so
 over the build plan, with Try again.
 
 Keyboard, screen reader, text at 200%, dark mode, forced colours and
