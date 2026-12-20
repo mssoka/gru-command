@@ -162,6 +162,27 @@ test('PLAN\'s Margo pane and BUILD\'s chat pane are the same box at 1440 by 900:
   expect({ planTop, planScrolled, buildTop, buildScrolled }).toEqual({ planTop: expected, planScrolled: expected, buildTop: expected, buildScrolled: expected });
 });
 
+test('BUILD with a banner showing: it stands above the console 16px under the bar and pushes the panes down, and the chat pane is that much shorter, its foot still 16px above the window\'s (2026-12-20)', async ({ page }) => {
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await pair(page);
+  // A chat socket that never answers: "Connecting to Gru…" stays up.
+  await page.routeWebSocket((url) => url.pathname === '/ws', () => undefined);
+  await page.reload();
+  await expect(page.locator('#banners .banner')).toBeVisible();
+  await expect(page.locator('#chat-view')).toBeVisible();
+  await expect.poll(async () => {
+    const bar = await page.evaluate(() => document.getElementById('command-bar')!.offsetHeight);
+    const box = await boxes(page, ['#banners', '#console', '#chat-view']);
+    return {
+      banner: box['#banners']!.top - bar,
+      console: box['#console']!.top - box['#banners']!.bottom,
+      chatTop: box['#chat-view']!.top - box['#console']!.top,
+      chatFoot: 900 - box['#chat-view']!.bottom,
+    };
+  }).toEqual({ banner: 16, console: 16, chatTop: 0, chatFoot: 16 });
+});
+
 test('a board open under its row: the wheel over the Blueprint, the road, the chapter, the band, the board and Margo scrolls the page, and Margo\'s pane does not move (owner 2026-12-20)', async ({ page }) => {
   await page.emulateMedia({ reducedMotion: 'reduce' });
   await page.setViewportSize({ width: 1440, height: 900 });

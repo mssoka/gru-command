@@ -252,7 +252,11 @@ owns the numbers; CSS mirrors them):
   (Home resets). Minimums: chat 420px, board 480px, rail 240px — at the
   1100px edge the three numbers sum past the viewport, so the board (the
   `1fr` remainder) takes the soft squeeze rather than the page
-  overflowing. The chat pane defaults to ~30% of the viewport and
+  overflowing. The chat pane is pinned 16px under the command bar and
+  16px above the window's foot, the same box as the Plan room's Margo pane
+  (no empty banner row above it; the two-line health pill takes 2px of
+  the bar's padding rather than making the bar taller than PLAN's). The
+  chat pane defaults to ~30% of the viewport and
   collapses to the slim 🧠 rail (persisted: `gru-chat-pane-collapsed`),
   which shows the unread count while it is collapsed. The cockpit has no
   Gru FAB (owner 2026-12-20: "remove the brain button. we already have

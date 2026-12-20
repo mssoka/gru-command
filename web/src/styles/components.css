@@ -1229,6 +1229,13 @@ body {
     display: none;
   }
 
+  /* While one shows, the chat pane is that much (and the gap after it)
+     shorter, so its composer stays above the window's foot at the top of
+     the page (--banners-h: chrome-height.ts). */
+  .app-main:has(> .banner-stack > *) .console__chat {
+    height: calc(100vh - var(--chrome-h, 100px) - 32px - var(--banners-h, 0px) - 16px);
+  }
+
   /* Chat pane: full height and pinned — the board scrolls, chat does not
      leave the corner of the eye. --chrome-h is the measured command bar
      height (main.ts), 100px until measured. 16px under the bar and 16px
