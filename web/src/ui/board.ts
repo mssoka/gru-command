@@ -83,6 +83,8 @@ import {
 import { BOARD_WORDS, heistCount, megaminionCount } from '../lib/board-vocabulary.js';
 import { familyStatusBreakdown, isLiveMegaminion, subMinionTree } from '../lib/board-family.js';
 import { formatAge, formatClockTime } from '../lib/board-time.js';
+import { ForYouAsk, type ChatAsk } from './for-you-ask-box.js';
+import { askKey } from '../lib/for-you-ask.js';
 import { prLinkLabel } from '../lib/pr-link.js';
 import {
   jobSignal,
@@ -510,6 +512,9 @@ export class BoardView {
    * never in the DOM). Entries are generation-scoped — a re-pair drops
    * work begun for the old client. */
   private readonly decisionSubmissions = new Map<string, DecisionSubmission>();
+  /** FOR YOU "Add context or ask": each row's box and draft, shared by the
+   * band and the bell (a push rebuilds both and keeps the words). */
+  private readonly forYouAsk: ForYouAsk;
   private receiptsNextOffset = 0;
   private receiptsLoading = false;
   private receiptsExhausted = false;
@@ -551,6 +556,11 @@ export class BoardView {
     openChat: (() => void) | null = null,
   ) {
     this.openChat = openChat;
+    this.forYouAsk = new ForYouAsk({
+      rerender: () => this.rerenderNotifications(),
+      openChat: () => this.openChatComposer(),
+      clock: formatClockTime,
+    });
     this.mount = mustGet('board-jobs');
     this.ownerMount = mustGet('board-owner');
     document.addEventListener('visibilitychange', () => this.releaseHeldShown());
@@ -603,6 +613,12 @@ export class BoardView {
         this.markNotificationPanelShown(this.snapshot?.notifications ?? []);
       }
     });
+  }
+
+  /** FOR YOU "Ask Gru": the chat console's one method the board calls to
+   * send the owner's words about a row (main binds ChatClient.ask). */
+  bindChatAsk(ask: ChatAsk | null): void {
+    this.forYouAsk.bind(ask);
   }
 
   /** E7: wire the live toast surface (main wires toasts + browser
@@ -1056,6 +1072,9 @@ export class BoardView {
     // steals focus or resets a disclosure mid-interaction.
     const focusKey = this.captureFocusKey();
     const ownerFocus = captureOwnerFocusKey(this.ownerMount);
+    // A FOR YOU box being typed in keeps its words, caret and focus.
+    const askFocus = this.forYouAsk.capture([this.ownerMount, mustGet('notification-list')]);
+    this.pruneAskDrafts(effective);
     this.currentSections = null; // one fresh derivation per render
     this.currentPlans = null;
     this.pruneBoardRows(effective);
@@ -1072,6 +1091,7 @@ export class BoardView {
     this.breakRoom.render(effective.breakRoom);
     this.renderNotifications(effective);
     restoreOwnerFocusKey(ownerFocus, this.ownerMount);
+    this.forYouAsk.restore(askFocus);
     this.landBoardFocus();
     this.surfaceNewNotifications(previous, effective.notifications);
     // A link to one job (`/?job=<id>`, the Plan page's link to a heist
@@ -1263,6 +1283,20 @@ export class BoardView {
    * snapshot) plus the server-projected, evidence-bound ready PRs (OPEN
    * PR only — a link click never claims a merge). Viewing completes
    * nothing: the count is owed actions, not unseen rows. */
+  /** Drafts live only while their row is on FOR YOU; an answered card
+   * spends its draft (the note went with the answer). */
+  private pruneAskDrafts(snapshot: BoardSnapshot): void {
+    const open = new Set<string>();
+    const decided = new Set<string>();
+    for (const row of ownerRows(snapshot)) {
+      if (row.kind === 'plan') continue;
+      const key = row.kind === 'pr' ? askKey({ kind: 'pr', id: row.pr.id }) : askKey({ kind: 'notification', id: row.notification.id });
+      open.add(key);
+      if (row.kind !== 'pr' && row.notification.decidedAt !== null && row.notification.decidedAt !== undefined) decided.add(key);
+    }
+    this.forYouAsk.prune(open, decided);
+  }
+
   private renderOwnerActions(snapshot: BoardSnapshot): void {
     const mount = this.ownerMount;
     const rows = ownerRows(snapshot);
@@ -1680,6 +1714,17 @@ export class BoardView {
       void load().catch(() => {});
     }
     const node = this.lessonProposalCard(row, current, focusBase);
+    // A question for Gru about the proposed change (Accept and Reject stay
+    // the answer).
+    if (this.snapshotIsCurrent && current.recorded === null) {
+      node.append(this.forYouAsk.render({
+        about: { kind: 'notification', id: item.id },
+        title: item.title,
+        mode: 'ask',
+        focusPrefix: focusBase,
+        band: bandVisible,
+      }));
+    }
     if (current.open) this.renderLessonSheet(item.id, current);
     if (bandVisible) this.sendShown(item, 'web-board', () => drawnInPage(node));
     return node;
@@ -2136,6 +2181,16 @@ export class BoardView {
       node.append(this.testChecklistNode(pr.testChecklist, { jobId: pr.jobId, waive: true }));
     }
     if (pr.media !== undefined && pr.media !== null) node.append(this.ownerPrMedia(pr.media, pr.provider, surface));
+    // A question for Gru about this pull request (merging stays the owner's).
+    if (this.snapshotIsCurrent) {
+      node.append(this.forYouAsk.render({
+        about: { kind: 'pr', id: pr.id },
+        title: pr.jobTitle,
+        mode: 'ask',
+        focusPrefix: row.actionId,
+        band: surface === 'band',
+      }));
+    }
     return node;
   }
 
@@ -4685,7 +4740,7 @@ export class BoardView {
         'div',
         `board-notification__submission board-notification__submission--${submission.phase}`,
         submission.phase === 'submitting'
-          ? `Recording “${submission.label}”…`
+          ? `Recording “${submission.label}”${submission.noted ? ' with your note' : ''}…`
           : (submission.message ?? 'The outcome is unconfirmed — the board will show the recorded state.'),
       );
       status.setAttribute('role', submission.phase === 'submitting' || submission.phase === 'reconciling' ? 'status' : 'alert');
@@ -4699,6 +4754,14 @@ export class BoardView {
           ? `Decision recorded: “${decidedOptionLabel(shown, item.decidedOption)}” — awaiting follow-through.`
           : `Decision recorded: “${decidedOptionLabel(shown, item.decidedOption)}” — follow-through resolved.`,
       );
+    // The note the owner sent with the answer, as they wrote it.
+    const decidedNote = (): HTMLElement | null => {
+      const note = item.decidedNote ?? null;
+      if (note === null) return null;
+      const said = el('div', 'board-notification__decided-note');
+      said.append(el('span', 'board-notification__decided-note-label', 'Your note: '), document.createTextNode(note));
+      return said;
+    };
     if (ownerFace) {
       const body = el('div', 'board-notification__body');
       if (decision !== null) {
@@ -4720,6 +4783,8 @@ export class BoardView {
           // Answered: the recorded choice leads, and the ask itself folds
           // under a recap — the ball is with Gru now, the record stays.
           card.append(decidedLine(decision));
+          const noteLine = decidedNote();
+          if (noteLine !== null) card.append(noteLine);
           // The provider link stays on the answered card face (not hidden
           // inside the folded recap) until follow-through resolves it.
           const answeredLink = this.decisionLink(item, decision, bandVisible);
@@ -4762,6 +4827,16 @@ export class BoardView {
           body.append(box);
           card.append(body);
         }
+        // An owner notice takes a question for Gru (it has nothing to answer).
+        if (this.snapshotIsCurrent) {
+          card.append(this.forYouAsk.render({
+            about: { kind: 'notification', id: item.id },
+            title: item.title,
+            mode: 'ask',
+            focusPrefix: `notif:${item.id}`,
+            band: bandVisible,
+          }));
+        }
       }
     } else {
       if (decision !== null) card.append(el('div', 'board-notification__context', decision.context));
@@ -4770,7 +4845,11 @@ export class BoardView {
         card.append(this.decisionBlock(item, decision, submission, bandVisible, !receipt && item.routing === 'needs-owner', false));
         const status = submissionStatus();
         if (status !== null) card.append(status);
-        if (decided) card.append(decidedLine(decision));
+        if (decided) {
+          card.append(decidedLine(decision));
+          const noteLine = decidedNote();
+          if (noteLine !== null) card.append(noteLine);
+        }
       }
     }
     // What the card was closed with (#523): the follow-through's result, or a
@@ -4981,23 +5060,23 @@ export class BoardView {
       // A discussion-only decision: chat is the supported way forward, and
       // the action actually OPENS the composer — the card stays pending
       // until a choice is recorded through the typed path.
+      // Its box is out from the start: the words go to Gru's chat with the
+      // card, so Gru knows which decision the conversation is about.
       const discuss = el('div', 'board-notification__discuss');
       discuss.append(
         el(
           'div',
           'board-notification__discuss-text',
-          'This decision needs a conversation with Gru — open the chat and agree the options. The card stays pending until a choice is recorded.',
+          'This decision needs a conversation with Gru — write your first words here and agree the options in the chat. The card stays pending until a choice is recorded.',
         ),
+        this.forYouAsk.render({
+          about: { kind: 'notification', id: item.id },
+          title: item.title,
+          mode: 'discuss',
+          focusPrefix: `notif:${item.id}`,
+          band: bandVisible,
+        }),
       );
-      const chat = document.createElement('button');
-      chat.type = 'button';
-      chat.className = 'board-notification__option-button board-notification__discuss-open';
-      chat.textContent = 'Discuss with Gru';
-      const key = `notif:${item.id}:discuss`;
-      chat.dataset.focusKey = key;
-      if (bandVisible) chat.dataset.ownerFocusKey = key;
-      chat.addEventListener('click', () => this.openChatComposer());
-      discuss.append(chat);
       block.append(discuss);
     } else if (open) {
       const options = el('div', 'board-notification__options');
@@ -5040,6 +5119,17 @@ export class BoardView {
         options.append(optionNode);
       }
       block.append(options);
+      // Under the options, quiet until used: words that go with the press
+      // as its note, or a question for Gru first (PLAN's box).
+      if (split) {
+        block.append(this.forYouAsk.render({
+          about: { kind: 'notification', id: item.id },
+          title: item.title,
+          mode: 'note',
+          focusPrefix: `notif:${item.id}`,
+          band: bandVisible,
+        }));
+      }
     } else if (decision.options.length > 0) {
       // Read-only rows keep the options and their consequences visible.
       const options = el('div', 'board-notification__options board-notification__options--readonly');
@@ -5107,9 +5197,20 @@ export class BoardView {
     if (expectedDecision === undefined || expectedDecision === null) return;
     const option = expectedDecision.options.find((candidate) => candidate.id === optionId);
     if (option === undefined) return; // the card no longer offers this choice
+    // Words in the card's box go with the press as its note. A note past
+    // its bound is refused here by name, never cut to fit.
+    const about = { kind: 'notification', id: item.id } as const;
+    const tooLong = this.forYouAsk.noteProblem(about);
+    if (tooLong !== null) {
+      this.forYouAsk.refuse(about, tooLong);
+      this.rerenderNotifications();
+      return;
+    }
+    const note = this.forYouAsk.note(about);
     const submission: DecisionSubmission = {
       optionId,
       label: option.label,
+      noted: note !== null,
       generation: this.clientGeneration,
       phase: 'submitting',
       message: null,
@@ -5118,11 +5219,13 @@ export class BoardView {
     this.decisionSubmissions.set(item.id, submission);
     this.rerenderNotifications();
     void client
-      .decideNotification(item.id, optionId, expectedDecision, item.kind)
+      .decideNotification(item.id, optionId, expectedDecision, item.kind, note)
       .then((row) => {
         if (submission.generation !== this.clientGeneration) return; // re-paired: old work is dropped
         this.decisionSubmissions.delete(item.id);
         this.decisionOverrides.set(item.id, row);
+        // The note went with the answer: the box's draft is spent.
+        this.forYouAsk.answered(about);
         this.rerenderNotifications();
         this.focusNotification(item.id, surfaceRoot);
       })
@@ -5538,6 +5641,8 @@ interface ProposalRowState {
 interface DecisionSubmission {
   readonly optionId: string;
   readonly label: string;
+  /** The owner's note rides the press. */
+  readonly noted: boolean;
   readonly generation: number;
   phase: 'submitting' | 'refused' | 'unconfirmed' | 'reconciling';
   message: string | null;
@@ -5602,6 +5707,8 @@ function notificationIdFromFocusKey(key: string): string | null {
     if (rest.endsWith(':seen')) return rest.slice(0, -':seen'.length) || null;
     if (rest.endsWith(':card')) return rest.slice(0, -':card'.length) || null;
     if (rest.endsWith(':discuss')) return rest.slice(0, -':discuss'.length) || null;
+    if (rest.endsWith(':ask')) return rest.slice(0, -':ask'.length) || null;
+    if (rest.endsWith(':ask-send')) return rest.slice(0, -':ask-send'.length) || null;
     return rest || null;
   }
   const parts = key.split(':');

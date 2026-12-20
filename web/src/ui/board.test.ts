@@ -3307,7 +3307,7 @@ describe('FOR YOU owner band (permanent, top of board)', () => {
     expect(band.querySelector<HTMLButtonElement>('[data-action-id="notif:decide-me:option:keep"]')!.disabled).toBe(true);
     expect(band.querySelector('.board-notification__submission--submitting')?.textContent).toContain('ecording');
     busy.click(); // duplicate click on the in-flight option: no second request
-    await vi.waitFor(() => expect(failing.decideNotification).toHaveBeenCalledWith('decide-me', 'approve', stop.decision, 'gru.owner-escalation'));
+    await vi.waitFor(() => expect(failing.decideNotification).toHaveBeenCalledWith('decide-me', 'approve', stop.decision, 'gru.owner-escalation', null));
     expect(failing.decideNotification).toHaveBeenCalledTimes(1);
     await vi.waitFor(() => expect(band.querySelector('.board-notification__submission--unconfirmed')).not.toBeNull());
     // Ambiguous transport failure → the copy must NOT claim nothing was
@@ -3458,7 +3458,7 @@ describe('FOR YOU owner band (permanent, top of board)', () => {
     expect(panel.textContent).not.toContain('Ack');
   });
 
-  it('a discussion-only decision offers the chat route and opens a collapsed chat pane', () => {
+  it('a discussion-only decision carries its words into the chat about the card and opens a collapsed chat pane', async () => {
     const consoleRoot = document.createElement('div');
     consoleRoot.id = 'console';
     const fab = document.createElement('button');
@@ -3485,12 +3485,15 @@ describe('FOR YOU owner band (permanent, top of board)', () => {
     });
     shell.setCollapsed(true);
     const view = new BoardView(() => {}, null, null, () => shell.openChat());
+    const ask = vi.fn((_text: string, _about: unknown) => Promise.resolve({ at: '2026-12-20T10:15:00.000Z' }));
+    view.bindChatAsk(ask);
     view.render(
       snapshot({
         notifications: [
           notification('discuss', {
             routing: 'needs-owner',
             kind: 'gru.owner-escalation',
+            title: 'Pick the payment provider',
             detail: 'evidence',
             decision: ownerDecision({ options: [], discussion: true }),
           }),
@@ -3499,20 +3502,37 @@ describe('FOR YOU owner band (permanent, top of board)', () => {
     );
     const band = document.getElementById('board-owner')!;
     expect(band.querySelector('.board-notification__discuss-text')?.textContent).toContain('conversation with Gru');
-    // No invented one-click option: the single control is the real chat
-    // action, and clicking it focuses the composer (a genuine route, not
-    // a dead paragraph).
-    expect(band.querySelectorAll('.board-notification__option-button')).toHaveLength(1);
-    expect(band.querySelector('.board-notification__discuss-open')?.textContent).toBe('Discuss with Gru');
+    // No invented one-click option: the card's one control is its box, out
+    // from the start, and "Discuss with Gru" sends the words about the card.
+    expect(band.querySelectorAll('.board-notification__option-button')).toHaveLength(0);
+    expect(band.querySelector('.board-ask__toggle')).toBeNull();
+    const talk = band.querySelector<HTMLElement>('.board-notification__discuss .board-ask__talk')!;
+    expect(talk.hidden).toBe(false);
+    const send = talk.querySelector<HTMLButtonElement>('.board-ask__send')!;
+    expect(send.textContent).toBe('Discuss with Gru');
     expect(band.querySelector('.board-notification__ack')).toBeNull();
     const chatInput = document.createElement('textarea');
     chatInput.id = 'chat-input';
     document.body.append(chatInput);
     expect(shell.collapsed).toBe(true);
-    band.querySelector<HTMLButtonElement>('.board-notification__discuss-open')!.click();
+    // Nothing typed: nothing is sent, the chat stays shut, and the card says
+    // what to do.
+    send.click();
+    expect(ask).not.toHaveBeenCalled();
+    expect(shell.collapsed).toBe(true);
+    expect(band.querySelector('.board-ask__status--problem')?.textContent).toBe('Write your question in the box first.');
+    const box = band.querySelector<HTMLTextAreaElement>('.board-notification__discuss .board-ask__box')!;
+    box.value = '  Stripe or Adyen — which costs less for us?  ';
+    box.dispatchEvent(new Event('input'));
+    band.querySelector<HTMLButtonElement>('.board-notification__discuss .board-ask__send')!.click();
+    expect(ask).toHaveBeenCalledWith('Stripe or Adyen — which costs less for us?', { kind: 'notification', id: 'discuss', title: 'Pick the payment provider' });
     expect(shell.collapsed).toBe(false);
     expect(consoleRoot.classList.contains('console--chat-collapsed')).toBe(false);
     expect(document.activeElement).toBe(chatInput);
+    await vi.waitFor(() => expect(band.querySelector('.board-ask__status--info')?.textContent).toContain('You asked Gru at'));
+    // Sent: the draft is spent, and the card stays (it waits for a choice).
+    expect(band.querySelector<HTMLTextAreaElement>('.board-notification__discuss .board-ask__box')!.value).toBe('');
+    expect(band.querySelector('[data-notification-id="discuss"]')).not.toBeNull();
     chatInput.remove();
     consoleRoot.remove();
     fab.remove();
@@ -6336,7 +6356,7 @@ describe('R1: shared decision submissions, read-only gating and focus', () => {
       )?.textContent,
     ).toBe('Approve the replacement route');
     currentChoice?.click();
-    expect(newClient.decideNotification).toHaveBeenCalledWith('shared-decision-id', 'approve', replacement.decision, 'test.notice');
+    expect(newClient.decideNotification).toHaveBeenCalledWith('shared-decision-id', 'approve', replacement.decision, 'test.notice', null);
   });
 
   it('a re-pair drops in-flight work begun for the old client (late replies change nothing)', async () => {
@@ -6449,7 +6469,7 @@ describe('R1: shared decision submissions, read-only gating and focus', () => {
     view.render(snapshot({ notifications: [discussion] }));
     const button = document
       .getElementById('board-owner')!
-      .querySelector<HTMLButtonElement>('.board-notification__discuss-open')!;
+      .querySelector<HTMLButtonElement>('.board-notification__discuss .board-ask__send')!;
     button.focus();
     // Gru attached agreed options through the bridge: the push replaces the
     // chat action with the real options, and focus stays inside the item.
@@ -7499,5 +7519,284 @@ describe('FOR YOU decision board row (#745)', () => {
     expect(active?.isConnected).toBe(true);
     expect(document.querySelector('#board-owner')!.contains(active)).toBe(true);
     expect(active?.matches('a.board-owner__open')).toBe(true);
+  });
+});
+
+describe('FOR YOU "Add context or ask" (owner 2026-12-20)', () => {
+  beforeEach(mountBoardDom);
+
+  const askDecision = (overrides: Partial<NotificationView> = {}): NotificationView =>
+    notification('ask-me', {
+      routing: 'needs-owner',
+      kind: 'gru.owner-escalation',
+      title: 'Merge the payment retry fix?',
+      decision: ownerDecision(),
+      ...overrides,
+    });
+
+  function fakeClient(decide: (...args: unknown[]) => Promise<NotificationView>) {
+    return {
+      ackNotification: vi.fn(() => Promise.resolve()),
+      markNotificationShown: vi.fn(() => Promise.resolve(true)),
+      decideNotification: vi.fn(decide),
+    } as unknown as BoardClient & { decideNotification: ReturnType<typeof vi.fn> };
+  }
+
+  const band = (): HTMLElement => document.getElementById('board-owner')!;
+  const card = (id = 'ask-me'): HTMLElement => band().querySelector<HTMLElement>(`[data-notification-id="${id}"]`)!;
+  const type = (box: HTMLTextAreaElement, words: string): void => {
+    box.value = words;
+    box.dispatchEvent(new Event('input'));
+  };
+
+  it('a decision card carries a quiet toggle under its options; the box opens with PLAN\'s words, labelled with the card', () => {
+    const view = new BoardView(() => {});
+    view.render(snapshot({ notifications: [askDecision()] }));
+    const toggle = card().querySelector<HTMLButtonElement>('.board-notification__decision .board-ask__toggle')!;
+    // Under the options, closed: one quiet button.
+    expect(card().querySelector('.board-notification__options + .board-ask')).not.toBeNull();
+    expect(toggle.textContent).toBe('💬 Add context or ask');
+    expect(toggle.getAttribute('aria-expanded')).toBe('false');
+    const talk = card().querySelector<HTMLElement>('.board-ask__talk')!;
+    expect(talk.hidden).toBe(true);
+    expect(toggle.getAttribute('aria-controls')).toBe(talk.id);
+    toggle.click();
+    const opened = card().querySelector<HTMLButtonElement>('.board-ask__toggle')!;
+    expect(opened.textContent).toBe('💬 Hide the box');
+    expect(opened.getAttribute('aria-expanded')).toBe('true');
+    const box = card().querySelector<HTMLTextAreaElement>('.board-ask__box')!;
+    expect(box.closest('[hidden]')).toBeNull();
+    expect(document.activeElement).toBe(box);
+    const label = card().querySelector<HTMLLabelElement>(`label[for="${box.id}"]`)!;
+    expect(label.textContent).toBe('Your words on this one — Merge the payment retry fix?');
+    expect(card().querySelector('.board-ask__hint')?.textContent).toBe('Press an option and these words go with your answer as a note.');
+    expect(card().querySelector('.board-ask__note-who')?.textContent).toBe('Gru reads your note with your answer.');
+    expect(card().querySelector('.board-ask__send')?.textContent).toBe('Ask Gru first');
+    // No silent cut: the box has no maxLength.
+    expect(box.maxLength).toBe(-1);
+  });
+
+  it('words in the box say "Note added" when it closes, and Escape closes it keeping the words', () => {
+    const view = new BoardView(() => {});
+    view.render(snapshot({ notifications: [askDecision()] }));
+    card().querySelector<HTMLButtonElement>('.board-ask__toggle')!.click();
+    const box = card().querySelector<HTMLTextAreaElement>('.board-ask__box')!;
+    type(box, 'Only after Friday’s demo');
+    const escape = new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true });
+    box.dispatchEvent(escape);
+    expect(escape.defaultPrevented).toBe(true);
+    const toggle = card().querySelector<HTMLButtonElement>('.board-ask__toggle')!;
+    expect(card().querySelector<HTMLElement>('.board-ask__talk')!.hidden).toBe(true);
+    expect(toggle.textContent).toBe('💬 Note added');
+    expect(document.activeElement).toBe(toggle);
+    toggle.click();
+    expect(card().querySelector<HTMLTextAreaElement>('.board-ask__box')!.value).toBe('Only after Friday’s demo');
+  });
+
+  it('an option press carries the trimmed note; the answered card shows it and the draft is spent', async () => {
+    const decided = (note: string | null): NotificationView =>
+      askDecision({ decidedAt: '2026-12-20T10:00:00.000Z', decidedBy: 'web', decidedOption: 'approve', decidedNote: note });
+    const client = fakeClient(() => Promise.resolve(decided('Only after Friday’s demo')));
+    const view = new BoardView(() => {}, client);
+    view.render(snapshot({ notifications: [askDecision()] }));
+    card().querySelector<HTMLButtonElement>('.board-ask__toggle')!.click();
+    type(card().querySelector<HTMLTextAreaElement>('.board-ask__box')!, '  Only after Friday’s demo \n');
+    card().querySelector<HTMLButtonElement>('[data-action-id="notif:ask-me:option:approve"]')!.click();
+    expect(client.decideNotification).toHaveBeenCalledWith('ask-me', 'approve', askDecision().decision, 'gru.owner-escalation', 'Only after Friday’s demo');
+    expect(card().querySelector('.board-notification__submission')?.textContent).toBe('Recording “Approve the slim contract” with your note…');
+    await vi.waitFor(() => expect(card().querySelector('.board-notification__decided-note')?.textContent).toBe('Your note: Only after Friday’s demo'));
+    // The answered card has no box, and the bell's copy shows the note too.
+    expect(card().querySelector('.board-ask')).toBeNull();
+    expect(document.querySelector('#notification-list [data-notification-id="ask-me"] .board-notification__decided-note')?.textContent).toBe('Your note: Only after Friday’s demo');
+  });
+
+  it('no words means no note; blank words are no note either', () => {
+    const client = fakeClient(() => new Promise(() => {}));
+    const view = new BoardView(() => {}, client);
+    view.render(snapshot({ notifications: [askDecision()] }));
+    card().querySelector<HTMLButtonElement>('.board-ask__toggle')!.click();
+    type(card().querySelector<HTMLTextAreaElement>('.board-ask__box')!, '   \n ');
+    card().querySelector<HTMLButtonElement>('[data-action-id="notif:ask-me:option:keep"]')!.click();
+    expect(client.decideNotification).toHaveBeenCalledWith('ask-me', 'keep', askDecision().decision, 'gru.owner-escalation', null);
+  });
+
+  it('a note past 1000 characters is refused by name before any request, and the words stay', () => {
+    const client = fakeClient(() => new Promise(() => {}));
+    const view = new BoardView(() => {}, client);
+    view.render(snapshot({ notifications: [askDecision()] }));
+    card().querySelector<HTMLButtonElement>('.board-ask__toggle')!.click();
+    const long = 'x'.repeat(1001);
+    type(card().querySelector<HTMLTextAreaElement>('.board-ask__box')!, long);
+    // Said while typing, never cut to fit.
+    expect(card().querySelector<HTMLElement>('.board-ask__over')!.hidden).toBe(false);
+    expect(card().querySelector('.board-ask__over')?.textContent).toBe('Your note is 1,001 characters; a note holds up to 1,000. Shorten it, or ask Gru first.');
+    card().querySelector<HTMLButtonElement>('[data-action-id="notif:ask-me:option:approve"]')!.click();
+    expect(client.decideNotification).not.toHaveBeenCalled();
+    expect(card().querySelector('.board-ask__status--problem')?.textContent).toContain('a note holds up to 1,000');
+    expect(card().querySelector('.board-ask__status--problem')?.getAttribute('role')).toBe('alert');
+    expect(card().querySelector<HTMLTextAreaElement>('.board-ask__box')!.value).toBe(long);
+    // Exactly 1000 goes.
+    type(card().querySelector<HTMLTextAreaElement>('.board-ask__box')!, 'y'.repeat(1000));
+    expect(card().querySelector<HTMLElement>('.board-ask__over')!.hidden).toBe(true);
+    card().querySelector<HTMLButtonElement>('[data-action-id="notif:ask-me:option:approve"]')!.click();
+    expect(client.decideNotification).toHaveBeenCalledWith('ask-me', 'approve', askDecision().decision, 'gru.owner-escalation', 'y'.repeat(1000));
+  });
+
+  it('a failed answer keeps the words and says what happened', async () => {
+    const client = fakeClient(() => Promise.reject(new BoardApiError('/decision', 400, 'bad_note', 'note has characters GC does not accept')));
+    const view = new BoardView(() => {}, client);
+    view.render(snapshot({ notifications: [askDecision()] }));
+    card().querySelector<HTMLButtonElement>('.board-ask__toggle')!.click();
+    type(card().querySelector<HTMLTextAreaElement>('.board-ask__box')!, 'Ship it on Monday');
+    card().querySelector<HTMLButtonElement>('[data-action-id="notif:ask-me:option:approve"]')!.click();
+    await vi.waitFor(() => expect(card().querySelector('.board-notification__submission--refused')?.textContent).toContain('note has characters GC does not accept'));
+    expect(card().querySelector<HTMLTextAreaElement>('.board-ask__box')!.value).toBe('Ship it on Monday');
+  });
+
+  it('Ask Gru first sends the words about the card through the chat, opens the chat, and the card stays open saying when', async () => {
+    let settle!: (value: { at: string | null }) => void;
+    const ask = vi.fn((_text: string, _about: unknown) => new Promise<{ at: string | null }>((resolve) => { settle = resolve; }));
+    const openChat = vi.fn();
+    const view = new BoardView(() => {}, fakeClient(() => new Promise(() => {})), null, openChat);
+    view.bindChatAsk(ask);
+    view.render(snapshot({ notifications: [askDecision()] }));
+    card().querySelector<HTMLButtonElement>('.board-ask__toggle')!.click();
+    type(card().querySelector<HTMLTextAreaElement>('.board-ask__box')!, '  Is the retry path covered by tests?  ');
+    card().querySelector<HTMLButtonElement>('.board-ask__send')!.click();
+    expect(ask).toHaveBeenCalledWith('Is the retry path covered by tests?', { kind: 'notification', id: 'ask-me', title: 'Merge the payment retry fix?' });
+    expect(openChat).toHaveBeenCalledTimes(1);
+    expect(card().querySelector('.board-ask__status')?.textContent).toBe('Sending to Gru…');
+    expect(card().querySelector('.board-ask__status')?.getAttribute('role')).toBe('status');
+    // A second press while it is on its way sends nothing more.
+    card().querySelector<HTMLButtonElement>('.board-ask__send')!.click();
+    expect(ask).toHaveBeenCalledTimes(1);
+    settle({ at: '2026-12-20T09:41:00.000Z' });
+    await vi.waitFor(() => expect(card().querySelector('.board-ask__status')?.textContent).toMatch(/^You asked Gru at .+\. The answer is in the chat\.$/u));
+    // Not an answer: the options are still live, the box is empty and shut.
+    expect(card().querySelector('[data-action-id="notif:ask-me:option:approve"]')).not.toBeNull();
+    expect(card().querySelector<HTMLElement>('.board-ask__talk')!.hidden).toBe(true);
+    expect(card().querySelector<HTMLTextAreaElement>('.board-ask__box')!.value).toBe('');
+  });
+
+  it('when the chat cannot take the words or the server refuses the card, the words stay and one line says why', async () => {
+    const { ChatRefusedError, ChatUnavailableError } = await import('../lib/chat-client.js');
+    const openChat = vi.fn();
+    const view = new BoardView(() => {}, null, null, openChat);
+    view.bindChatAsk(() => { throw new ChatUnavailableError('Gru’s chat is not connected, so nothing was sent.'); });
+    view.render(snapshot({ notifications: [askDecision()] }));
+    card().querySelector<HTMLButtonElement>('.board-ask__toggle')!.click();
+    type(card().querySelector<HTMLTextAreaElement>('.board-ask__box')!, 'Why now?');
+    card().querySelector<HTMLButtonElement>('.board-ask__send')!.click();
+    expect(openChat).not.toHaveBeenCalled();
+    const line = card().querySelector('.board-ask__status--problem')!;
+    expect(line.textContent).toBe('Gru’s chat is not connected, so nothing was sent.');
+    expect(line.getAttribute('role')).toBe('alert');
+    expect(card().querySelector<HTMLTextAreaElement>('.board-ask__box')!.value).toBe('Why now?');
+    expect(document.activeElement).toBe(card().querySelector('.board-ask__box'));
+    // Refused by the server after it left: same, the words come back.
+    view.bindChatAsk(() => Promise.reject(new ChatRefusedError('about_not_open', 'This card is closed, so nothing was sent')));
+    card().querySelector<HTMLButtonElement>('.board-ask__send')!.click();
+    await vi.waitFor(() => expect(card().querySelector('.board-ask__status--problem')?.textContent).toBe('This card is closed, so nothing was sent'));
+    expect(card().querySelector<HTMLTextAreaElement>('.board-ask__box')!.value).toBe('Why now?');
+    // Typing again clears the line.
+    type(card().querySelector<HTMLTextAreaElement>('.board-ask__box')!, 'Why now, then?');
+    expect(card().querySelector('.board-ask__status--problem')).toBeNull();
+  });
+
+  it('the open box, its words, the caret and the focus survive a snapshot push, on the band and in the bell', () => {
+    const view = new BoardView(() => {});
+    view.render(snapshot({ notifications: [askDecision()] }));
+    card().querySelector<HTMLButtonElement>('.board-ask__toggle')!.click();
+    const box = card().querySelector<HTMLTextAreaElement>('.board-ask__box')!;
+    type(box, 'Only after the demo');
+    box.setSelectionRange(5, 9);
+    box.focus();
+    const focusSpy = vi.spyOn(HTMLElement.prototype, 'focus');
+    view.render(snapshot({ notifications: [askDecision({ ts: '2026-01-01T00:01:00.000Z' })] }));
+    const after = card().querySelector<HTMLTextAreaElement>('.board-ask__box')!;
+    expect(after).not.toBe(box);
+    expect(after.value).toBe('Only after the demo');
+    expect(after.closest('[hidden]')).toBeNull();
+    expect(document.activeElement).toBe(after);
+    expect([after.selectionStart, after.selectionEnd]).toEqual([5, 9]);
+    // Put back without moving the page.
+    expect(focusSpy.mock.calls.filter((_call, index) => focusSpy.mock.contexts[index] === after)).toEqual([[{ preventScroll: true }]]);
+    focusSpy.mockRestore();
+    // The bell's copy of the card shares the draft and keeps its own focus.
+    document.getElementById('notification-panel')!.hidden = false;
+    const bell = document.getElementById('notification-list')!;
+    const bellCard = bell.querySelector<HTMLElement>('[data-notification-id="ask-me"]')!;
+    expect(bellCard.querySelector<HTMLTextAreaElement>('.board-ask__box')!.value).toBe('Only after the demo');
+    const bellBox = bellCard.querySelector<HTMLTextAreaElement>('.board-ask__box')!;
+    bellBox.focus();
+    bellBox.setSelectionRange(2, 2);
+    type(bellBox, 'Only after the demo on Friday');
+    bellBox.setSelectionRange(3, 3);
+    view.render(snapshot({ notifications: [askDecision({ ts: '2026-01-01T00:02:00.000Z' })] }));
+    const bellAfter = bell.querySelector<HTMLTextAreaElement>('[data-notification-id="ask-me"] .board-ask__box')!;
+    expect(document.activeElement).toBe(bellAfter);
+    expect(bellAfter.selectionStart).toBe(3);
+    // Typing on one surface reaches the other without a rebuild.
+    expect(card().querySelector<HTMLTextAreaElement>('.board-ask__box')!.value).toBe('Only after the demo on Friday');
+  });
+
+  it('a card answered elsewhere spends its draft; a card that leaves FOR YOU drops it', () => {
+    const view = new BoardView(() => {});
+    view.render(snapshot({ notifications: [askDecision()] }));
+    card().querySelector<HTMLButtonElement>('.board-ask__toggle')!.click();
+    type(card().querySelector<HTMLTextAreaElement>('.board-ask__box')!, 'a draft');
+    view.render(snapshot({ notifications: [askDecision({ decidedAt: '2026-12-20T10:00:00.000Z', decidedBy: 'cli', decidedOption: 'keep' })] }));
+    view.render(snapshot({ notifications: [askDecision()] }));
+    expect(card().querySelector<HTMLButtonElement>('.board-ask__toggle')!.textContent).toBe('💬 Add context or ask');
+    card().querySelector<HTMLButtonElement>('.board-ask__toggle')!.click();
+    type(card().querySelector<HTMLTextAreaElement>('.board-ask__box')!, 'another');
+    view.render(snapshot({ notifications: [] }));
+    view.render(snapshot({ notifications: [askDecision()] }));
+    expect(card().querySelector<HTMLElement>('.board-ask__talk')!.hidden).toBe(true);
+    expect(card().querySelector<HTMLButtonElement>('.board-ask__toggle')!.textContent).toBe('💬 Add context or ask');
+  });
+
+  it('notices, Book of Lessons proposals and ready pull requests take the ask half; plan rows do not', async () => {
+    const ask = vi.fn((_text: string, _about: unknown) => Promise.resolve({ at: null }));
+    const view = new BoardView(() => {}, null, null, vi.fn());
+    view.bindChatAsk(ask);
+    view.render(snapshot({
+      notifications: [notification('notice-1', { routing: 'needs-owner', kind: 'test.owner-notice', title: 'Your disk is nearly full' })],
+      ownerPrs: [{
+        id: 'owner-pr:job-ready', jobId: 'job-ready', jobTitle: 'Fix the payment retry loop', repo: 'demo',
+        prUrl: 'https://github.com/example/demo/pull/7', sha: 'aaaa1111bbbb2222cccc3333dddd4444eeee5555', checkedAt: '2026-01-01T00:05:00.000Z',
+      }],
+    }));
+    const notice = card('notice-1');
+    const noticeToggle = notice.querySelector<HTMLButtonElement>('.board-ask__toggle')!;
+    expect(noticeToggle.textContent).toBe('💬 Ask Gru about this');
+    noticeToggle.click();
+    expect(card('notice-1').querySelector('.board-ask__send')?.textContent).toBe('Ask Gru');
+    expect(card('notice-1').querySelector('.board-ask__note-who')).toBeNull();
+    type(card('notice-1').querySelector<HTMLTextAreaElement>('.board-ask__box')!, 'What can I delete?');
+    card('notice-1').querySelector<HTMLButtonElement>('.board-ask__send')!.click();
+    expect(ask).toHaveBeenLastCalledWith('What can I delete?', { kind: 'notification', id: 'notice-1', title: 'Your disk is nearly full' });
+    const pr = band().querySelector<HTMLElement>('.board-owner__row--pr')!;
+    pr.querySelector<HTMLButtonElement>('.board-ask__toggle')!.click();
+    const prBox = band().querySelector<HTMLTextAreaElement>('.board-owner__row--pr .board-ask__box')!;
+    // ⌘/Ctrl+Enter sends a question.
+    type(prBox, 'What did Perkins check?');
+    prBox.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', ctrlKey: true, bubbles: true, cancelable: true }));
+    expect(ask).toHaveBeenLastCalledWith('What did Perkins check?', { kind: 'pr', id: 'owner-pr:job-ready', title: 'Fix the payment retry loop' });
+    // Plain Enter is a new line, never a send.
+    await vi.waitFor(() => expect(band().querySelector('.board-owner__row--pr .board-ask__status')?.textContent).toContain('You asked Gru'));
+    band().querySelector<HTMLButtonElement>('.board-owner__row--pr .board-ask__toggle')!.click();
+    const again = band().querySelector<HTMLTextAreaElement>('.board-owner__row--pr .board-ask__box')!;
+    type(again, 'More?');
+    again.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+    expect(ask).toHaveBeenCalledTimes(2);
+  });
+
+  it('a stale board offers no box: nothing is sent from a snapshot that may be out of date', () => {
+    const view = new BoardView(() => {});
+    view.render(snapshot({ notifications: [askDecision(), notification('notice-2', { routing: 'needs-owner', kind: 'test.owner-notice' })] }));
+    expect(band().querySelectorAll('.board-ask')).toHaveLength(2);
+    view.markSnapshotStale();
+    expect(band().querySelectorAll('.board-ask')).toHaveLength(0);
   });
 });

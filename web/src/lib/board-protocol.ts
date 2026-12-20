@@ -249,6 +249,9 @@ export interface NotificationView {
   readonly decidedAt?: string | null;
   readonly decidedBy?: string | null;
   readonly decidedOption?: string | null;
+  /** The owner's note with the recorded decision (FOR YOU "Add context or
+   * ask"); optional on pre-upgrade servers, null when none. */
+  readonly decidedNote?: string | null;
 }
 
 export function isNotificationView(value: unknown): value is NotificationView {
@@ -273,7 +276,8 @@ export function isNotificationView(value: unknown): value is NotificationView {
     (value.decision === undefined || value.decision === null || isNotificationDecisionView(value.decision)) &&
     (value.decidedAt === undefined || value.decidedAt === null || typeof value.decidedAt === 'string') &&
     (value.decidedBy === undefined || value.decidedBy === null || typeof value.decidedBy === 'string') &&
-    (value.decidedOption === undefined || value.decidedOption === null || typeof value.decidedOption === 'string')
+    (value.decidedOption === undefined || value.decidedOption === null || typeof value.decidedOption === 'string') &&
+    (value.decidedNote === undefined || value.decidedNote === null || typeof value.decidedNote === 'string')
   );
 }
 

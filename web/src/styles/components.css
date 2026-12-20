@@ -1598,6 +1598,12 @@ body {
   border-style: dashed;
 }
 
+/* An "Ask Gru" message the server would not take (its FOR YOU row is
+   closed): the words stay readable, dashed like a message never sent. */
+.msg--refused {
+  border-style: dashed;
+}
+
 .msg--streaming::after {
   content: '▍';
   margin-left: 2px;
@@ -5449,6 +5455,147 @@ a.repo-row__name:hover {
   justify-self: start;
 }
 
+/* FOR YOU "Add context or ask" (owner 2026-12-20): PLAN's question-deck
+   box, same words, shapes and spacing, quiet until used. A toggle under the
+   options opens one box; the box grows under it. */
+.board-ask {
+  display: grid;
+  gap: 8px;
+  justify-items: start;
+  min-width: 0;
+  margin-top: 10px;
+}
+
+.board-ask--discuss { justify-items: stretch; margin-top: 0; }
+
+.board-ask__toggle,
+.board-ask__send {
+  padding: 9px 13px;
+  font: inherit;
+  font-size: 13px;
+  font-weight: 800;
+  color: var(--ink);
+  background: var(--card);
+  border: var(--outline);
+  border-radius: var(--radius-sm);
+  box-shadow: var(--shadow-btn);
+  cursor: pointer;
+  transition: transform 0.14s var(--ease-pop), box-shadow 0.12s;
+}
+
+.board-ask__toggle:hover,
+.board-ask__send:hover { transform: translate(-1px, -2px); }
+.board-ask__toggle:active,
+.board-ask__send:active { transform: translate(2px, 3px); box-shadow: none; }
+.board-ask__toggle:focus-visible,
+.board-ask__send:focus-visible { outline: 3px solid var(--work); outline-offset: 3px; }
+
+/* Busy is shown by the cursor only: a dimmed button reads as muddy. */
+.board-ask__send[aria-disabled='true'] { cursor: progress; }
+
+.board-ask__talk {
+  display: grid;
+  gap: 6px;
+  justify-self: stretch;
+  min-width: 0;
+  padding-top: 12px;
+  border-top: 2.5px dashed var(--line);
+}
+
+.board-ask__talk[hidden] { display: none; }
+
+.board-ask__label { color: var(--muted); }
+
+.board-ask__box {
+  width: 100%;
+  min-width: 0;
+  box-sizing: border-box;
+  padding: 9px 12px;
+  font: inherit;
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--ink);
+  background: var(--soft);
+  border: var(--outline-thin);
+  border-radius: var(--radius-sm);
+  resize: vertical;
+}
+
+.board-ask__box:focus-visible { outline: 3px solid var(--work); outline-offset: 2px; }
+
+.board-ask__say-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.board-ask__hint {
+  min-width: 0;
+  flex: 1 1 16em;
+  font-size: 13px;
+  color: var(--muted);
+}
+
+.board-ask__note-who,
+.board-ask__over,
+.board-ask__status {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.board-ask__note-who { font-size: 12.5px; color: var(--muted); }
+.board-ask__over { font-size: 13px; font-weight: 700; color: var(--danger); }
+.board-ask__over[hidden] { display: none; }
+
+/* What happened to the words: quiet when asked, a dashed line on a
+   failure (the words stay in the box). */
+.board-ask__status {
+  font-size: 13px;
+  color: var(--muted);
+}
+
+.board-ask__status--problem {
+  padding: 8px 12px;
+  font-size: 13.5px;
+  font-weight: 700;
+  color: var(--ink);
+  background: var(--soft);
+  border: var(--outline-thin);
+  border-style: dashed;
+  border-radius: var(--radius-sm);
+}
+
+/* Words for a screen reader only: the card the box is about. */
+.board-ask__sr {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+/* A row's box sits in the row's gutter on the band. */
+.board-owner__row--pr > .board-ask,
+.board-owner__row > .board-ask { margin: 10px 14px 12px; justify-self: stretch; justify-items: start; }
+.board-notification--owner > .board-ask { margin: 0 14px 12px; }
+
+@media (max-width: 560px) {
+  .board-ask__toggle,
+  .board-ask__send { min-height: 44px; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .board-ask__toggle,
+  .board-ask__send { transition: none; }
+  .board-ask__toggle:hover,
+  .board-ask__send:hover,
+  .board-ask__toggle:active,
+  .board-ask__send:active { transform: none; }
+}
+
 .board-notification__why,
 .board-notification__decided,
 .board-notification__result,
@@ -5855,6 +6002,23 @@ a.repo-row__name:hover {
    line under the strip keeps a gap from it. */
 .board-notification--owner > .board-notification__head + .board-notification__details {
   margin-top: 10px;
+}
+
+/* The note the owner sent with the answer, under the recorded choice. */
+.board-notification__decided-note {
+  color: var(--ink);
+  font-size: 13px;
+  white-space: pre-line;
+  overflow-wrap: anywhere;
+}
+
+.board-notification__decided-note-label {
+  color: var(--muted);
+  font-weight: 700;
+}
+
+.board-notification--owner > .board-notification__decided-note {
+  margin: -4px 14px 10px 42px;
 }
 
 /* Answered: the recorded choice leads, with a green tick. */
@@ -6328,6 +6492,36 @@ a.repo-row__name:hover {
 .msg--user .attach-chip {
   background: transparent;
   border-style: dashed;
+}
+
+/* The FOR YOU card an "Ask Gru" message is about: one quiet line above the
+   words, the title shortened to the bubble's width. */
+.about-chip {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  max-width: 100%;
+  width: fit-content;
+  margin-bottom: 6px;
+  padding: 2px 9px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: var(--card);
+  color: var(--ink);
+  font-size: 12px;
+  font-weight: 700;
+  line-height: 1.4;
+  white-space: nowrap;
+}
+
+.about-chip__icon,
+.about-chip__label { flex: none; }
+.about-chip__label { color: var(--muted); }
+
+.about-chip__title {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .msg__text {

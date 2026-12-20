@@ -619,17 +619,22 @@ export class BoardClient {
    *
    * `kind` is the card's kind: an owner-reserved action's proposal (#523,
    * #565) records its decider as `owner` so the server's follow-through may
-   * carry the action out, and every other card keeps `web`. */
+   * carry the action out, and every other card keeps `web`.
+   *
+   * `note` is the owner's words from the card's "Add context or ask" box,
+   * sent only when there are some (the server trims, bounds and stores it). */
   async decideNotification(
     id: string,
     optionId: string,
     expectedDecision: NotificationDecisionView,
     kind: string,
+    note: string | null = null,
   ): Promise<NotificationView> {
     const { body } = await this.postApiWithStatus(`/api/notifications/${encodeURIComponent(id)}/decision`, {
       optionId,
       by: OWNER_RESERVED_DECISION_KINDS.has(kind) ? 'owner' : 'web',
       expectedDecision,
+      ...(note === null ? {} : { note }),
     });
     if (!isNotificationView(body)) throw new Error('decision reply is malformed');
     return body;

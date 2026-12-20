@@ -6,14 +6,14 @@
 import './styles/tokens.css';
 import './styles/components.css';
 
-import { ChatClient, type ConnectionState } from './lib/chat-client.js';
+import { ChatClient, ChatUnavailableError, type ConnectionState } from './lib/chat-client.js';
 import { migrateLegacyOutbox, safeStorage } from './lib/chat-storage.js';
 import { AttachClient, readFileBytes } from './lib/attach-client.js';
 import { IntakeClient } from './lib/intake-client.js';
 import { PlanClient } from './lib/plan-client.js';
 import { PAIRING_TOKEN_KEY } from './lib/pairing-token.js';
 import { IntakeView } from './ui/intake.js';
-import { WS_PATH, type LoggedFrame } from './lib/protocol.js';
+import { WS_PATH, type ChatAbout, type LoggedFrame } from './lib/protocol.js';
 import { BoardClient } from './lib/board-client.js';
 import { ownerRows } from './lib/owner-band.js';
 import { roomCounts } from './lib/plan-for-you.js';
@@ -338,6 +338,13 @@ function startChat(token: string): void {
   startBoard(token);
 }
 
+/** FOR YOU "Ask Gru": the board's one way into the chat, through this
+ * pairing's client (the same socket, outbox and acks as a typed message). */
+function askGru(text: string, about: ChatAbout): Promise<{ readonly at: string | null }> {
+  if (client === null) throw new ChatUnavailableError('Gru’s chat is not connected, so nothing was sent.');
+  return client.ask(text, about);
+}
+
 /** Transcript refresh is signature-gated: only agent identity/file
  * changes (not every snapshot push) warrant re-listing transcripts. */
 let transcriptSignature = '';
@@ -358,6 +365,7 @@ function startBoard(token: string): void {
     storage, // card disclosure persists per job (safeStorage-wrapped localStorage)
     () => consoleShell.openChat(), // "Discuss with Gru"
   );
+  boardView.bindChatAsk(askGru);
   boardClient?.stop();
   // The stop above reports `offline` while the old client is still current:
   // the command bar starts this pairing's RADAR fresh.
