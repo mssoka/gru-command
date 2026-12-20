@@ -1834,4 +1834,14 @@ export const MIGRATIONS: readonly Migration[] = [
       ALTER TABLE plans ADD COLUMN game INTEGER NOT NULL DEFAULT 0;
     `,
   },
+  {
+    // The owner's note with a recorded decision (FOR YOU "Add context or
+    // ask", 2026-12-20): what the owner wrote in the card's box when they
+    // pressed an option. Nullable: every earlier decision carries none.
+    id: 49,
+    name: 'notification-decided-note',
+    sql: `
+      ALTER TABLE notifications ADD COLUMN decided_note TEXT;
+    `,
+  },
 ];

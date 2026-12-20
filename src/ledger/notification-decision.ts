@@ -1,4 +1,4 @@
-import { hasVisibleCharacters } from '../notifications/owner-language.js';
+import { hasRefusedReasonChars, hasVisibleCharacters } from '../notifications/owner-language.js';
 
 /**
  * Typed owner-decision metadata (owner release 2026-10-11).
@@ -410,4 +410,52 @@ function withoutDanglingMark(raw: unknown): unknown {
 
 export function serializeNotificationDecision(decision: NotificationDecision): string {
   return JSON.stringify(decision);
+}
+
+/** The longest note an owner may send with a decision (FOR YOU "Add context
+ * or ask"): the same bound as a Plan room card's note (`PLAN_NOTE_MAX_CHARS`
+ * in src/ledger/plans.ts), so the two boxes hold the same words. */
+export const DECISION_NOTE_MAX_CHARS = 1_000;
+
+export type DecisionNoteRefusalCode = 'note_not_text' | 'note_bad_characters' | 'note_too_long' | 'note_not_taken';
+
+/** A card GC's own code carries out the moment its option is recorded
+ * (`producerFollowsDecisionThrough`) takes no note: nobody would read it.
+ * Thrown by the center and again at the ledger's write boundary. */
+export function noteNotTaken(id: string): DecisionNoteError {
+  return new DecisionNoteError(
+    'note_not_taken',
+    `GC carries out the option you press on "${id}" as it is, so a note would reach nobody. ` +
+      'Press the option without a note, or ask Gru first to change what happens',
+  );
+}
+
+/** A decision note GC will not store. Nothing is recorded when it is thrown:
+ * the board keeps the owner's words and says what to change. */
+export class DecisionNoteError extends Error {
+  constructor(readonly code: DecisionNoteRefusalCode, message: string) {
+    super(message);
+    this.name = 'DecisionNoteError';
+  }
+}
+
+/** The owner's note as stored: absent, null or blank after trimming is no
+ * note (null). Anything else is plain text of at most
+ * {@link DECISION_NOTE_MAX_CHARS} characters after trimming, line breaks and
+ * tabs allowed, never cut to fit: a longer note is refused by name. */
+export function parseDecisionNote(value: unknown): string | null {
+  if (value === undefined || value === null) return null;
+  if (typeof value !== 'string') throw new DecisionNoteError('note_not_text', 'note must be text');
+  const trimmed = value.replaceAll('\r\n', '\n').trim();
+  if (trimmed === '') return null;
+  if (hasRefusedReasonChars(trimmed)) {
+    throw new DecisionNoteError('note_bad_characters', 'note must not contain control or text-direction characters');
+  }
+  if (trimmed.length > DECISION_NOTE_MAX_CHARS) {
+    throw new DecisionNoteError(
+      'note_too_long',
+      `note is ${trimmed.length} characters; a note holds at most ${DECISION_NOTE_MAX_CHARS}. Shorten it, or ask Gru in the chat instead`,
+    );
+  }
+  return trimmed;
 }

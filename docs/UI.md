@@ -261,8 +261,9 @@ owns the numbers; CSS mirrors them):
   which shows the unread count while it is collapsed. The cockpit has no
   Gru FAB (owner 2026-12-20: "remove the brain button. we already have
   gru always on the left."): the pane head collapses it, the rail and
-  "Discuss with Gru" open it, and the page's foot keeps the normal 16px
-  gap, not the FAB's room.
+  FOR YOU's "Ask Gru" buttons (Ask Gru first, Discuss with Gru, Ask Gru
+  about this: docs/BOARD.md, "Add context or ask") open it, and the
+  page's foot keeps the normal 16px gap, not the FAB's room.
 
   **One scrollbar: the page's** (owner 2026-12-20: "what am I
   scrolling?"). Nothing on BUILD outside Gru's chat scrolls on its own.

@@ -9,6 +9,8 @@ import { EventBus } from '../src/events/bus.js';
 import { BoardEngine, OLD_PAGE_DECISIONS_FIELD } from '../src/board/engine.js';
 import { createBoardServer } from '../src/board/server.js';
 import { LedgerApi } from '../src/ledger/api.js';
+import { DECISION_NOTE_MAX_CHARS } from '../src/ledger/notification-decision.js';
+import { PLAN_NOTE_MAX_CHARS } from '../src/ledger/plans.js';
 import { LedgerDb } from '../src/ledger/db.js';
 import { branchStatePayload } from '../src/dispatch/github-poll.js';
 import { NotificationCenter } from '../src/notifications/center.js';
@@ -650,6 +652,92 @@ describe('board server — HTTP API', () => {
     expect(followThrough).toMatchObject([
       { payload: { by: 'gru', owner_decision: 'approve', credential: 'shared-bearer', declaredActor: 'gru' } },
     ]);
+  });
+
+  it("records the owner's note with the decision: blank is none, a long one is refused by name, Gru's snapshot carries it", async () => {
+    const { api, port } = harness;
+    const path = '/api/notifications/needs-owner';
+    const decision = ownerMergeDecision();
+    const post = async (title: string): Promise<string> =>
+      ((await postJson(port, path, 'board-test-token', { title, detail: 'evidence', decision })).body as { id: string }).id;
+    const decide = (id: string, body: Record<string, unknown>) =>
+      postJson(port, `/api/notifications/${id}/decision`, 'board-test-token', { optionId: 'approve', by: 'web', expectedDecision: decision, ...body });
+    // FOR YOU "Add context or ask": one over the Plan room's bound is
+    // refused by name and records nothing; the owner's words stay theirs.
+    const long = await post('Note too long');
+    const refused = await decide(long, { note: 'n'.repeat(1_001) });
+    expect(refused).toMatchObject({ status: 400, body: { error: 'bad_note', code: 'note_too_long' } });
+    expect((refused.body as { detail: string }).detail).toContain('at most 1000');
+    expect(api.getNotification(long)).toMatchObject({ decidedAt: null, decidedOption: null, decidedNote: null });
+    for (const note of [5, { text: 'x' }]) {
+      expect(await decide(long, { note })).toMatchObject({ status: 400, body: { error: 'bad_note', code: 'note_not_text' } });
+    }
+    expect(await decide(long, { note: 'ok\u0007' })).toMatchObject({ status: 400, body: { error: 'bad_note', code: 'note_bad_characters' } });
+    // Trimmed, line breaks kept; the reply, the row, the event and the
+    // snapshot all carry it.
+    const noted = await post('Noted');
+    const decided = await decide(noted, { note: '  Only after Friday.\r\nKeep the flag.  ' });
+    expect(decided).toMatchObject({ status: 200, body: { decidedOption: 'approve', decidedNote: 'Only after Friday.\nKeep the flag.' } });
+    const event = api.listEvents({ limit: 200 }).find((entry) => entry.kind === 'notification.decision' && (entry.payload as { id?: string }).id === noted);
+    expect(event?.payload).toMatchObject({ optionId: 'approve', note: 'Only after Friday.\nKeep the flag.' });
+    const board = (await getJson(port, '/api/board', 'board-test-token')).body as { notifications: { id: string; decidedNote?: string | null }[] };
+    expect(board.notifications.find((entry) => entry.id === noted)?.decidedNote).toBe('Only after Friday.\nKeep the flag.');
+    // The same choice and note replays; another note is refused, never swapped in.
+    expect((await decide(noted, { note: 'Only after Friday.\nKeep the flag.' })).status).toBe(200);
+    expect(await decide(noted, { note: 'Something else' })).toMatchObject({ status: 409, body: { code: 'decision_recorded' } });
+    expect(api.getNotification(noted)?.decidedNote).toBe('Only after Friday.\nKeep the flag.');
+    // Blank and absent are no note.
+    const blank = await post('Blank note');
+    expect(await decide(blank, { note: '   \n ' })).toMatchObject({ status: 200, body: { decidedNote: null } });
+    const absent = await post('No note');
+    expect(await decide(absent, {})).toMatchObject({ status: 200, body: { decidedNote: null } });
+    expect(DECISION_NOTE_MAX_CHARS).toBe(PLAN_NOTE_MAX_CHARS);
+  });
+
+  it("refuses a note on a card GC's own code carries out, at the route and at the ledger, and says so on the board", async () => {
+    const { api, port, notifications } = harness;
+    const decision = ownerMergeDecision();
+    // GC's own code carries the option out the moment it is recorded: a
+    // note there would be read by nobody, so it is refused by name.
+    const disk = notifications.post({ kind: 'disk.reclaim-proposal', routing: 'needs-owner', severity: 'error', title: 'Free disk space?', detail: 'evidence', decision });
+    const refused = await postJson(port, `/api/notifications/${disk.id}/decision`, 'board-test-token', { optionId: 'approve', by: 'web', expectedDecision: decision, note: 'Only after Friday.' });
+    expect(refused).toMatchObject({ status: 400, body: { error: 'bad_note', code: 'note_not_taken' } });
+    expect((refused.body as { detail: string }).detail).toContain('ask Gru first');
+    expect(api.getNotification(disk.id)).toMatchObject({ decidedAt: null, decidedOption: null, decidedNote: null });
+    // The ledger's write boundary refuses it again, for any caller.
+    expect(() => api.recordNotificationDecision(disk.id, 'approve', 'web', undefined, 'Only after Friday.'))
+      .toThrow(expect.objectContaining({ name: 'DecisionNoteError', code: 'note_not_taken' }));
+    expect(api.getNotification(disk.id)).toMatchObject({ decidedAt: null, decidedNote: null });
+    // The board learns which cards these are from the server.
+    const gruCard = ((await postJson(port, '/api/notifications/needs-owner', 'board-test-token', { title: 'Gru carries this', detail: 'evidence', decision })).body as { id: string }).id;
+    const board = (await getJson(port, '/api/board', 'board-test-token')).body as { notifications: { id: string; carriedOutByGc?: boolean }[] };
+    expect(board.notifications.find((entry) => entry.id === disk.id)?.carriedOutByGc).toBe(true);
+    expect(board.notifications.find((entry) => entry.id === gruCard)?.carriedOutByGc).toBe(false);
+    // Without a note the option records as before.
+    expect(await postJson(port, `/api/notifications/${disk.id}/decision`, 'board-test-token', { optionId: 'approve', by: 'web', expectedDecision: decision }))
+      .toMatchObject({ status: 200, body: { decidedOption: 'approve', decidedNote: null } });
+  });
+
+  it('a replay on a pre-upgrade row that records the option without a time stores the note it carries, or refuses another one', async () => {
+    const { api, port } = harness;
+    const decision = ownerMergeDecision();
+    const db = (api as unknown as { db: { prepare(sql: string): { run(...args: unknown[]): unknown } } }).db;
+    const post = async (title: string): Promise<string> =>
+      ((await postJson(port, '/api/notifications/needs-owner', 'board-test-token', { title, detail: 'evidence', decision })).body as { id: string }).id;
+    const decide = (id: string, body: Record<string, unknown>) =>
+      postJson(port, `/api/notifications/${id}/decision`, 'board-test-token', { optionId: 'approve', by: 'web', expectedDecision: decision, ...body });
+    const partial = await post('Option only, no time');
+    db.prepare("UPDATE notifications SET decided_option = 'approve' WHERE id = ?").run(partial);
+    const replay = await decide(partial, { note: 'Only after Friday.' });
+    expect(replay).toMatchObject({ status: 200, body: { decidedOption: 'approve', decidedAt: expect.any(String), decidedNote: 'Only after Friday.' } });
+    expect(api.getNotification(partial)?.decidedNote).toBe('Only after Friday.');
+    const event = api.listEvents({ limit: 500 }).filter((entry) => entry.kind === 'notification.decision' && (entry.payload as { id?: string }).id === partial);
+    expect(event.map((entry) => entry.payload)).toMatchObject([{ optionId: 'approve', note: 'Only after Friday.' }]);
+    // A row that somehow holds a note already keeps it: another is refused.
+    const noted = await post('Option and note, no time');
+    db.prepare("UPDATE notifications SET decided_option = 'approve', decided_note = 'First words.' WHERE id = ?").run(noted);
+    expect(await decide(noted, { note: 'Other words.' })).toMatchObject({ status: 409, body: { code: 'decision_recorded' } });
+    expect(api.getNotification(noted)).toMatchObject({ decidedAt: null, decidedNote: 'First words.' });
   });
 
   it('needs-owner carries an optional https decision link with a plain label, refuses unsafe ones and projects it in the board snapshot', async () => {

@@ -695,3 +695,32 @@ it('does not replace an outstanding chooser target and accepts a fresh chooser a
   device.click(); input.dispatchEvent(new Event('cancel')); device.click(); input.dispatchEvent(new Event('change'));
   await vi.waitFor(() => expect(current).toHaveBeenCalledOnce()); expect(upload).toHaveBeenCalledOnce();
 });
+
+describe('FOR YOU "Ask Gru": the bubble names the card it is about', () => {
+  it('draws an About chip from the message and from a replayed frame, and says plainly when the server refused it', () => {
+    const view = new ChatView(() => true);
+    const about = { kind: 'notification', id: 'n-7', title: 'Merge the payment retry fix?' } as const;
+    view.upsertMessage({ client_msg_id: 'm1', text: 'Is the retry path covered?', about, status: 'sent' });
+    const bubble = document.querySelector<HTMLElement>('#chat-log .msg--user')!;
+    const chip = bubble.querySelector<HTMLElement>('.about-chip')!;
+    expect(chip.textContent).toBe('🔔About: Merge the payment retry fix?');
+    expect(chip.dataset.aboutId).toBe('n-7');
+    expect(chip.querySelector('.about-chip__icon')?.getAttribute('aria-hidden')).toBe('true');
+    // The chip leads, then the words.
+    expect(bubble.firstElementChild).toBe(chip);
+    expect(bubble.querySelector('.msg__text')?.textContent).toBe('Is the retry path covered?');
+    // Refused: the words stay readable and the bubble says it was not sent.
+    view.upsertMessage({ client_msg_id: 'm1', text: 'Is the retry path covered?', about, status: 'refused', refusal: 'This card is closed, so nothing was sent' });
+    expect(bubble.classList.contains('msg--refused')).toBe(true);
+    expect(bubble.querySelector('.msg__meta')?.textContent).toBe('not sent — This card is closed, so nothing was sent');
+    // A replayed frame (another page, or a reload) carries the server's title.
+    const frame = parseServerFrame(JSON.stringify({
+      type: 'user', text: 'What did Perkins check?', client_msg_id: 'm2', seq: 4,
+      about: { kind: 'pr', id: 'owner-pr:job-ready', title: 'Fix the payment retry loop' },
+    }));
+    if (frame === null || frame.type !== 'user') throw new Error('fixture frame did not parse');
+    view.addFrame(frame, false);
+    const replayed = [...document.querySelectorAll<HTMLElement>('#chat-log .about-chip')].at(-1)!;
+    expect(replayed.textContent).toBe('🔀About: Fix the payment retry loop');
+  });
+});

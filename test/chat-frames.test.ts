@@ -18,6 +18,43 @@ import {
  * a loosened server validator, a tightened web one — fails this suite.
  */
 
+/** FOR YOU "Ask Gru" (2026-12-20): `about` on a user frame and the
+ * per-sender `refused` frame. Each entry says whether it is valid, so a
+ * parser that refused everything could not pass by agreeing with itself. */
+const ABOUT_CLIENT_VERDICTS: readonly (readonly [unknown, boolean])[] = [
+  [{ type: 'user', text: 'Why hold it?', client_msg_id: 'a-1', epoch: 0, about: { kind: 'notification', id: 'notif-1' } }, true],
+  [{ type: 'user', text: 'Merge it?', client_msg_id: 'a-2', epoch: 1, about: { kind: 'pr', id: 'owner-pr:j-1' } }, true],
+  // A title the browser adds is not part of the reference: dropped.
+  [{ type: 'user', text: 'x', client_msg_id: 'a-3', epoch: 0, about: { kind: 'notification', id: 'n', title: 'forged' } }, true],
+  [{ type: 'user', text: 'x', client_msg_id: 'a-4', epoch: 0, about: { kind: 'notification', id: 'n'.repeat(256) } }, true],
+  [{ type: 'user', text: 'x', client_msg_id: 'a-5', epoch: 0, about: { kind: 'notification', id: 'n'.repeat(257) } }, false],
+  [{ type: 'user', text: 'x', client_msg_id: 'a-6', epoch: 0, about: { kind: 'plan', id: 'p' } }, false],
+  [{ type: 'user', text: 'x', client_msg_id: 'a-7', epoch: 0, about: { kind: 'notification', id: '' } }, false],
+  [{ type: 'user', text: 'x', client_msg_id: 'a-8', epoch: 0, about: { kind: 'notification' } }, false],
+  [{ type: 'user', text: 'x', client_msg_id: 'a-9', epoch: 0, about: 'notif-1' }, false],
+  [{ type: 'user', text: 'x', client_msg_id: 'a-10', epoch: 0, about: null }, false],
+  // A question about a row is words: chips alone do not carry one.
+  [{ type: 'user', text: ' ', client_msg_id: 'a-11', epoch: 0, attachments: [{ path: '/x.png', name: 'x.png', kind: 'image' }], about: { kind: 'notification', id: 'n' } }, false],
+];
+const ABOUT_SERVER_VERDICTS: readonly (readonly [unknown, boolean])[] = [
+  [{ type: 'user', text: 'Why?', client_msg_id: 'a-1', epoch: 0, seq: 3, about: { kind: 'notification', id: 'notif-1', title: 'Merge #42?' } }, true],
+  [{ type: 'user', text: 'Why?', client_msg_id: 'a-2', seq: 4, at: '2026-12-20T10:00:00.000Z', about: { kind: 'pr', id: 'owner-pr:j-1', title: 'Fix the login' } }, true],
+  [{ type: 'user', text: 'Why?', client_msg_id: 'a-3', seq: 5, about: { kind: 'notification', id: 'n', title: 't'.repeat(300) } }, true],
+  [{ type: 'user', text: 'Why?', client_msg_id: 'a-4', seq: 5, about: { kind: 'notification', id: 'n', title: 't'.repeat(301) } }, false],
+  // The logged form always carries the server's title.
+  [{ type: 'user', text: 'Why?', client_msg_id: 'a-5', seq: 5, about: { kind: 'notification', id: 'n' } }, false],
+  [{ type: 'user', text: 'Why?', client_msg_id: 'a-6', seq: 5, about: { kind: 'notification', id: 'n', title: '' } }, false],
+  [{ type: 'refused', client_msg_id: 'a-7', code: 'about_not_open', message: 'This card is closed, so nothing was sent' }, true],
+  [{ type: 'refused', client_msg_id: 'a-8', code: 'about_not_found', message: 'gone' }, true],
+  [{ type: 'refused', client_msg_id: 'a-9', code: 'about_unreadable', message: 'unreadable' }, true],
+  [{ type: 'refused', client_msg_id: 'a-10', code: 'busy', message: 'x' }, false],
+  [{ type: 'refused', client_msg_id: '', code: 'about_not_open', message: 'x' }, false],
+  [{ type: 'refused', client_msg_id: 'a-11', code: 'about_not_open', message: '' }, false],
+  [{ type: 'refused', client_msg_id: 'a-12', code: 'about_not_open' }, false],
+];
+const ABOUT_CLIENT_CORPUS = ABOUT_CLIENT_VERDICTS.map(([frame]) => frame);
+const ABOUT_SERVER_CORPUS = ABOUT_SERVER_VERDICTS.map(([frame]) => frame);
+
 const CLIENT_CORPUS: readonly unknown[] = [
   // valid exemplars
   { type: 'auth', token: 'tok' },
@@ -41,6 +78,7 @@ const CLIENT_CORPUS: readonly unknown[] = [
   // valid: extra keys are ignored
   { type: 'auth', token: 'tok', extra: true },
   { type: 'user', text: 'x', client_msg_id: 'id', epoch: 4, future: 'field' },
+  ...ABOUT_CLIENT_CORPUS,
   // invalid
   { type: 'auth' },
   { type: 'auth', token: '' },
@@ -122,6 +160,7 @@ const SERVER_CORPUS: readonly unknown[] = [
     attachments: [{ path: '/data/uploads/1-shot.png', name: 'shot.png', kind: 'image' }],
   },
   { type: 'user', text: '', client_msg_id: 'id-3', seq: 16, attachments: [{ path: '/x.png', name: 'x.png', kind: 'image' }] },
+  ...ABOUT_SERVER_CORPUS,
   { type: 'delta', text: 'chunk', seq: 4 },
   { type: 'delta', text: '', seq: 5 }, // empty delta text is valid
   { type: 'tool', name: 'bash', state: 'start', seq: 6 },
@@ -223,6 +262,21 @@ describe('chat frame parser parity with the web contract module', () => {
     for (const [index, input] of SERVER_CORPUS.entries()) {
       expectParity(`server corpus #${index}`, input, web.parseServerFrame, parseServerFrame);
     }
+  });
+
+  it('about and refused frames: the stated verdicts, and the browser never supplies a title', () => {
+    for (const [index, [input, valid]] of ABOUT_CLIENT_VERDICTS.entries()) {
+      expect(parseClientFrame(input) !== null, `about client #${index}`).toBe(valid);
+    }
+    for (const [index, [input, valid]] of ABOUT_SERVER_VERDICTS.entries()) {
+      expect(parseServerFrame(input) !== null, `about server #${index}`).toBe(valid);
+    }
+    expect(parseClientFrame(ABOUT_CLIENT_VERDICTS[2]![0])).toEqual({
+      type: 'user', text: 'x', client_msg_id: 'a-3', epoch: 0, about: { kind: 'notification', id: 'n' },
+    });
+    // The server builds the logged form with the resolved title; it parses whole.
+    const logged = withSeq({ type: 'user', text: 'Why?', client_msg_id: 'a-1', epoch: 0, about: { kind: 'notification', id: 'notif-1', title: 'Merge #42?' } }, 9);
+    expect(web.parseServerFrame(logged)).toEqual(logged);
   });
 
   it('every frame the server can emit validates against the WEB validator', () => {

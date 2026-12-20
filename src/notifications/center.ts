@@ -1,9 +1,10 @@
 import { randomUUID } from 'node:crypto';
 import type { LogLevel } from '../logger.js';
 import type { BusEvent, EventBus } from '../events/bus.js';
-import { requiresTypedDecision, resolveNotificationRouting } from './attention.js';
+import { producerFollowsDecisionThrough, requiresTypedDecision, resolveNotificationRouting } from './attention.js';
 import { assertOwnerCardLanguage, assertOwnerDecisionLanguage, assertOwnerOptionsLanguage } from './owner-language.js';
 import {
+  noteNotTaken,
   parseNotificationDecision,
   type NotificationDecision,
   type NotificationDecisionOption,
@@ -261,14 +262,19 @@ export class NotificationCenter {
     return created(this.post(input));
   }
 
-  /** Record the owner's typed decision (see LedgerApi.recordNotificationDecision). */
+  /** Record the owner's typed decision (see LedgerApi.recordNotificationDecision),
+   * with the owner's note when they wrote one. */
   decide(
     id: string,
     optionId: string,
     by: string,
     expectedDecision?: NotificationDecision,
+    note: string | null = null,
   ): NotificationRecord | null {
-    return this.ledger.recordNotificationDecision(id, optionId, by, expectedDecision);
+    // A card GC's own code carries out takes no note: refused before the
+    // ledger, which refuses it again at its write boundary.
+    if (note !== null && producerFollowsDecisionThrough(this.ledger.getNotification(id)?.kind ?? '')) throw noteNotTaken(id);
+    return this.ledger.recordNotificationDecision(id, optionId, by, expectedDecision, note);
   }
 
   /** Attach agreed options to a discussion-only decision (see
