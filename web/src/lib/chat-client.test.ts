@@ -1193,4 +1193,24 @@ describe('FOR YOU "Ask Gru": a message about a row (ChatClient.ask)', () => {
     await waitFor(() => h.statuses.some((m) => m.client_msg_id === 'kept' && m.status === 'acked'));
     expect(server.userFrames.map((f) => [f.client_msg_id, f.about])).toEqual([['kept', { kind: 'notification', id: 'n-7' }]]);
   });
+
+  it("a question about a step of Gru's drawing names the step on the wire; only that kind has a step, and it must", async () => {
+    const step = { kind: 'explainer', id: 'exp-a1b2c3d4e5f6', step: 'review', title: 'How a heist gets merged · Does Perkins pass it?' } as const;
+    const storage = memStorage();
+    storage.setItem('gru-outbox', JSON.stringify([
+      { client_msg_id: 'stepped', text: 'Still there?', about: step, status: 'queued' },
+      { client_msg_id: 'no-step', text: 'x', about: { kind: 'explainer', id: 'exp-a1b2c3d4e5f6', title: 't' }, status: 'queued' },
+      { client_msg_id: 'stray-step', text: 'y', about: { ...about, step: 'review' }, status: 'queued' },
+      { client_msg_id: 'long-step', text: 'z', about: { ...step, step: 's'.repeat(65) }, status: 'queued' },
+    ]));
+    const h = await connected(storage);
+    await waitFor(() => h.statuses.some((m) => m.client_msg_id === 'stepped' && m.status === 'acked'));
+    await h.client.ask('What does Perkins look at first?', step);
+    expect(server.userFrames.map((f) => f.about)).toEqual([
+      { kind: 'explainer', id: 'exp-a1b2c3d4e5f6', step: 'review' },
+      { kind: 'explainer', id: 'exp-a1b2c3d4e5f6', step: 'review' },
+    ]);
+    expect(() => h.client.ask('No step', { kind: 'explainer', id: 'exp-a1b2c3d4e5f6', title: 't' })).toThrow('invalid about (bad kind, id, step or title)');
+    expect(() => h.client.ask('Stray step', { ...about, step: 'review' })).toThrow('invalid about (bad kind, id, step or title)');
+  });
 });

@@ -559,3 +559,52 @@ describe('chat timestamps', () => {
       .toEqual(['Today', '1 h 29 min later']);
   });
 });
+
+describe("Gru's How it works card in the stream", () => {
+  const drawing = (at?: number): LoggedFrame =>
+    ({ type: 'explainer', id: 'exp-a1b2c3d4e5f6', title: 'How a heist gets merged', steps: 7, seq: (seq += 1), ...stamp(at) });
+
+  function told(view: ChatView): void {
+    view.addFrame(user('how does a heist get merged?', local(3, 14, 5)), false);
+    view.addFrame(turn('start', local(3, 14, 5, 1)), false);
+    view.addFrame(delta('Here is the road, boss.'), false);
+    view.addFrame(drawing(local(3, 14, 5, 30)), false);
+    view.addFrame(delta('Ask me about any step.'), false);
+    view.addFrame(turn('end', local(3, 14, 6)), false);
+  }
+
+  it('sits at its place in the stream with Gru’s time under it, and a replay draws it again', () => {
+    const view = new ChatView(() => true);
+    view.reset();
+    told(view);
+    const expected = [
+      '-- Today --',
+      'user: how does a heist get merged?',
+      `user time ${formatClock(local(3, 14, 5))}`,
+      // The card splits Gru's words as a message does: each part dated.
+      'gru: Here is the road, boss.',
+      `gru time ${formatClock(local(3, 14, 5, 30))}`,
+      // Not bound to a page's chat here, so its picture says why not.
+      'gru-card is-failed',
+      `gru time ${formatClock(local(3, 14, 5, 30))}`,
+      'gru: Ask me about any step.',
+      `gru time ${formatClock(local(3, 14, 6))} · 54 min ago`,
+    ];
+    expect(outline()).toEqual(expected);
+    const card = log().querySelector<HTMLElement>('.gru-card')!;
+    expect(card.dataset.explainer).toBe('exp-a1b2c3d4e5f6');
+    expect(card.getAttribute('aria-label')).toBe('How it works: How a heist gets merged');
+    view.reset();
+    told(view);
+    expect(outline()).toEqual(expected);
+    expect(log().querySelectorAll('.gru-card')).toHaveLength(1);
+  });
+
+  it('a live card counts as unread while the chat is away', () => {
+    const view = new ChatView(() => true);
+    view.reset();
+    view.setPaneCollapsed(true);
+    view.addFrame(drawing(local(3, 14, 5)), true);
+    expect(document.getElementById('chat-badge')!.textContent).toBe('1');
+  });
+});
