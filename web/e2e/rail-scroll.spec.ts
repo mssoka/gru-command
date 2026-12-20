@@ -80,8 +80,8 @@ test.describe('BUILD has one scrollbar', () => {
       await page.setViewportSize({ width, height });
       await expect(page.locator('#rail-tab-agents')).toHaveAttribute('aria-selected', 'true');
       expect(await innerScrollers(page), `inner scrollbars at ${width}x${height}`).toEqual([]);
-      // The crew shows its first seven rows and "Show all 24".
-      await expect(page.locator('#board-agents .board-agent')).toHaveCount(7);
+      // The crew shows its first four rows and "Show all 24".
+      await expect(page.locator('#board-agents .board-agent')).toHaveCount(4);
       await expect(crewAll).toHaveText('Show all 24');
       expect(await page.evaluate(() => document.documentElement.scrollHeight > document.documentElement.clientHeight), 'the page scrolls').toBe(true);
       await crewAll.click();

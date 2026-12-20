@@ -1152,6 +1152,8 @@ test.describe('board (E6, mock feed)', () => {
     // Crew-heist-labels (#141): minion rows display their heist name, not
     // the raw fixture label, so identify the held row by its stable agent
     // id (the same identity the transcript selection keys on).
+    // The held lane sits past the folded crew's first four rows: show them all.
+    await rail.locator('[data-section="crew-all"]').click();
     const held = rail.locator('[data-agent-id="mock-minion-held"]');
     await expect(held.locator('.board-agent__supervision--alert')).toHaveText('⛔ stopped');
     await expect(rail.locator(".board-agent-toggle[data-section='disposed']")).toContainText('1 disposed');

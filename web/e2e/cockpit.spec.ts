@@ -1338,8 +1338,8 @@ for (const [width, height] of [[1000, 700], [1500, 700]] as const) {
     const send = await harness(page, board(40));
     const rail = page.locator('#board-agents');
     const toggle = rail.locator('[data-section="crew-all"]');
-    // The crew shows its first seven rows by count (2026-12-20).
-    await expect(rail.locator('.board-agent')).toHaveCount(7);
+    // The crew shows its first four rows by count (2026-12-20).
+    await expect(rail.locator('.board-agent')).toHaveCount(4);
     await toggle.click();
     await expect(toggle).toHaveText('Show fewer');
     await expect(rail.locator('.board-agent')).toHaveCount(40);

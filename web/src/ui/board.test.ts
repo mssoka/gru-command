@@ -229,7 +229,9 @@ describe('minion heist identity in the crew rail', () => {
     ];
     const board = snapshot({ jobs, agents });
     view.render(board);
-    document.querySelector<HTMLButtonElement>('.board-agent-toggle')?.click();
+    // Seven live rows fold to four: show them all, then the disposed one.
+    document.querySelector<HTMLButtonElement>('.board-agent-toggle[data-section="crew-all"]')?.click();
+    document.querySelector<HTMLButtonElement>('.board-agent-toggle[data-section="disposed"]')?.click();
     const rows = [...document.querySelectorAll<HTMLButtonElement>('#board-agents .board-agent')];
     const byId = (id: string) => rows.find((row) => row.title.includes(id))!;
     for (const id of ['worker-1234dec9', 'worker-5678dec9', 'worker-9999dec9']) {
@@ -6683,19 +6685,19 @@ describe('crew rail — show all (owner pick 2026-11-20; by count since 2026-12-
     Array.from({ length: count }, (_, index) => agent(`crew-${String(index + 1).padStart(2, '0')}`, { role: 'minion', label: `worker ${index + 1}`, jobId: null }));
   const rowIds = (rail: HTMLElement): string[] => [...rail.querySelectorAll<HTMLElement>('.board-agent')].map((row) => row.dataset.agentId ?? '');
 
-  it('a crew of up to eight shows every row, with no control', () => {
+  it('a crew of up to five shows every row, with no control', () => {
     const rail = document.getElementById('board-agents')!;
-    new BoardView(() => {}).render(snapshot({ jobs: [], agents: crewOf(8) }));
-    expect(rail.querySelectorAll('.board-agent')).toHaveLength(8);
+    new BoardView(() => {}).render(snapshot({ jobs: [], agents: crewOf(5) }));
+    expect(rail.querySelectorAll('.board-agent')).toHaveLength(5);
     expect(rail.querySelector('[data-section="crew-all"]')).toBeNull();
   });
 
-  it('a crew of 24 shows its first seven rows and "Show all 24", which opens the rest in place and folds back', () => {
+  it('a crew of 24 shows its first four rows and "Show all 24", which opens the rest in place and folds back', () => {
     const rail = document.getElementById('board-agents')!;
     const crew = crewOf(24);
     const view = new BoardView(() => {});
     view.render(snapshot({ jobs: [], agents: crew }));
-    expect(rowIds(rail)).toEqual(crew.slice(0, 7).map((entry) => entry.id));
+    expect(rowIds(rail)).toEqual(crew.slice(0, 4).map((entry) => entry.id));
     let toggle = rail.querySelector<HTMLButtonElement>('[data-section="crew-all"]')!;
     expect(toggle.textContent).toBe('Show all 24');
     expect(toggle.getAttribute('aria-expanded')).toBe('false');
@@ -6714,7 +6716,7 @@ describe('crew rail — show all (owner pick 2026-11-20; by count since 2026-12-
     expect(toggle.textContent).toBe('Show fewer');
     expect(document.activeElement).toBe(toggle);
     toggle.click();
-    expect(rowIds(rail)).toHaveLength(7);
+    expect(rowIds(rail)).toHaveLength(4);
     toggle = rail.querySelector<HTMLButtonElement>('[data-section="crew-all"]')!;
     expect(toggle.textContent).toBe('Show all 24');
     expect(document.activeElement).toBe(toggle);
@@ -6729,7 +6731,7 @@ describe('crew rail — show all (owner pick 2026-11-20; by count since 2026-12-
     ];
     new BoardView(() => {}).render(snapshot({ jobs: [], agents: crew }));
     const sections = [...rail.children].map((node) => (node as HTMLElement).dataset.section ?? (node as HTMLElement).dataset.agentId);
-    expect(sections).toEqual([...crew.slice(0, 7).map((entry) => entry.id), 'crew-all', 'history', 'disposed']);
+    expect(sections).toEqual([...crew.slice(0, 4).map((entry) => entry.id), 'crew-all', 'history', 'disposed']);
     expect(rail.querySelector('[data-section="crew-all"]')?.textContent).toBe('Show all 10');
     rail.querySelector<HTMLButtonElement>('[data-section="history"]')!.click();
     expect(rail.querySelectorAll('.board-agent--historical')).toHaveLength(1);
@@ -6798,7 +6800,7 @@ describe('crew rail — show all (owner pick 2026-11-20; by count since 2026-12-
       rowsWhenBlurred = rail.querySelectorAll('.board-agent').length;
     });
     view.render(snapshot({ jobs: [], agents: crew }));
-    expect(rowsWhenBlurred).toBe(7);
+    expect(rowsWhenBlurred).toBe(4);
     const next = rail.querySelector<HTMLButtonElement>('[data-section="crew-all"]')!;
     expect(next).not.toBe(first);
     expect(document.activeElement).toBe(next);

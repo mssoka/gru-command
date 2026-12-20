@@ -537,8 +537,9 @@ pass):
 - **Crew rail.** The line under a name is ordinary case at 11px and wraps
   rather than cutting the role, and no chip on it is wider than the rail;
   the name gets the room before the ID code, which keeps four characters;
-  a crew longer than seven live rows shows its first seven and a
-  `Show all N` control under them (2026-12-20: no scrollbar of its own).
+  a crew longer than five live rows shows its first four and a
+  `Show all N` control under them (2026-12-20: no scrollbar of its own;
+  four, so the Break Room under the crew needs no scroll).
 - **FOR GRU.** Its counts use real singular and plural forms.
 - **Chat replies.** The parts of a reply used to run together across tool
   calls. Text that resumes after tool work is now joined by a rule

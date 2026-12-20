@@ -32,7 +32,7 @@ const UNICODE_ID = 'mock-minion-unicode';
 test('crew rail names: short authored, long/Unicode, full identity, no overflow', async ({ page }, testInfo) => {
   await pair(page);
   const rail = page.locator('#board-agents');
-  // The demo rows sit past the folded crew's first seven: show them all.
+  // The demo rows sit past the folded crew's first four: show them all.
   await rail.locator('[data-section="crew-all"]').click();
   await expect(rail.locator('[data-section="crew-all"]')).toHaveText('Show fewer');
   // The long FALLBACK row (title-derived name, no authored display_name):
@@ -125,7 +125,7 @@ test('crew rail names: short authored, long/Unicode, full identity, no overflow'
   }
 });
 
-test('crew rail: a crew longer than seven rows shows its first seven and "Show all", which opens the rest in place and folds them back, with no scrollbar of its own', async ({ page }) => {
+test('crew rail: a crew longer than five rows shows its first four and "Show all", which opens the rest in place and folds them back, with no scrollbar of its own', async ({ page }) => {
   await page.setViewportSize({ width: 1280, height: 900 });
   await pair(page);
   const rail = page.locator('#board-agents');
@@ -133,17 +133,17 @@ test('crew rail: a crew longer than seven rows shows its first seven and "Show a
   const rows = rail.locator('.board-agent');
   const size = (): Promise<{ client: number; scroll: number; scrollWidth: number; clientWidth: number; overflowY: string }> =>
     rail.evaluate((node) => ({ client: node.clientHeight, scroll: node.scrollHeight, scrollWidth: node.scrollWidth, clientWidth: node.clientWidth, overflowY: getComputedStyle(node).overflowY }));
-  // The mock's live crew is ten rows: seven show, then the control.
+  // The mock's live crew is ten rows: four show, then the control.
   await expect(toggle).toBeVisible();
   await expect(toggle).toHaveText('Show all 10');
   await expect(toggle).toHaveAttribute('aria-expanded', 'false');
-  await expect(rows).toHaveCount(7);
+  await expect(rows).toHaveCount(4);
   // The list is as tall as its rows: nothing to scroll inside it.
   const folded = await size();
   expect(folded.overflowY).toBe('visible');
   expect(folded.scroll).toBeLessThanOrEqual(folded.client + 1);
   // The control closes the live crew; the history and disposed toggles follow.
-  expect(await rail.evaluate((node) => [...node.children].slice(7).map((child) => (child as HTMLElement).dataset.section))).toEqual(['crew-all', 'history', 'disposed']);
+  expect(await rail.evaluate((node) => [...node.children].slice(4).map((child) => (child as HTMLElement).dataset.section))).toEqual(['crew-all', 'history', 'disposed']);
   // No chip on any row is wider than the rail.
   expect(folded.scrollWidth).toBeLessThanOrEqual(folded.clientWidth + 1);
 
@@ -160,6 +160,6 @@ test('crew rail: a crew longer than seven rows shows its first seven and "Show a
   await toggle.click();
   await expect(toggle).toHaveText('Show all 10');
   await expect(toggle).toBeFocused();
-  await expect(rows).toHaveCount(7);
+  await expect(rows).toHaveCount(4);
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth)).toBe(true);
 });
