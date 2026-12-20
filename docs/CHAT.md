@@ -25,7 +25,7 @@ configuration in production.
 | Frame | Fields | Notes |
 |---|---|---|
 | `auth` | `token`, `last_seen_seq?` | MUST be the first frame, within 5 s of connect |
-| `user` | `epoch`, `text`, `client_msg_id`, `attachments?`, `about?` | a chat message stamped with the sender's authoritative epoch; stale epochs are rejected before logging or delivery, and `(epoch, client_msg_id)` dedupes re-sends. `attachments` (SPEC ruling 19): 1–8 chips `{path, name, kind: file\|image}` — PATH references from the one attach flow; an attachment-only frame (empty `text` + chips) is legal, a frame with neither is malformed. `about` (FOR YOU "Ask Gru", see below): `{kind: notification\|pr, id}` — the FOR YOU row the words are about, by id only (a browser `title` is dropped); it needs non-empty `text` |
+| `user` | `epoch`, `text`, `client_msg_id`, `attachments?`, `about?` | a chat message stamped with the sender's authoritative epoch; stale epochs are rejected before logging or delivery, and `(epoch, client_msg_id)` dedupes re-sends. `attachments` (SPEC ruling 19): 1–8 chips `{path, name, kind: file\|image}` — PATH references from the one attach flow; an attachment-only frame (empty `text` + chips) is legal, a frame with neither is malformed. `about` (FOR YOU "Ask Gru", see below): `{kind: notification\|pr, id}` — the FOR YOU row the words are about, by id only (a browser `title` is dropped); or `{kind: explainer, id, step}` — a step of one of Gru's How it works drawings ("Ask Gru about this step", see below); `step` (1–64 characters) is required with `explainer` and refused with the other kinds; it needs non-empty `text` |
 | `control` | `action: compact\|new_chat`, `request_id` | fixed product controls only; writer-only and accepted only while the chat is idle |
 
 ### Server → client
@@ -49,8 +49,9 @@ died (a turn settled by a running server is stamped normally). A malformed
 |---|---|---|
 | `auth_ok` | `seq` | auth accepted; `seq` = the log high-water mark |
 | `ack` | `client_msg_id`, `seq`, `at?` | a user message was received (precedes any runtime work) |
-| `user` | `text`, `client_msg_id`, `attachments?`, `about?`, `seq`, `at?` | a message the writer sent — live to other clients, replayed on reconnect (chips replay with it; `about` carries the row's `title` as the server resolved it, so a replay draws the bubble's About chip) |
-| `refused` | `client_msg_id`, `code: about_not_found\|about_not_open\|about_unreadable`, `message` | ephemeral, to the sender only: a `user` frame's `about` names no open FOR YOU row, so nothing was logged, acked or delivered; the client drops that message from its outbox for good |
+| `user` | `text`, `client_msg_id`, `attachments?`, `about?`, `seq`, `at?` | a message the writer sent — live to other clients, replayed on reconnect (chips replay with it; `about` carries the row's `title` as the server resolved it, so a replay draws the bubble's About chip; a drawing's step keeps its `step`, and its title reads `<drawing title> · <step title>`) |
+| `refused` | `client_msg_id`, `code: about_not_found\|about_not_open\|about_unreadable`, `message` | ephemeral, to the sender only: a `user` frame's `about` names no open FOR YOU row (or no stored drawing or step), so nothing was logged, acked or delivered; the client drops that message from its outbox for good |
+| `explainer` | `id`, `title`, `steps`, `seq`, `at?` | one of Gru's How it works drawings, posted as a card ([EXPLAINERS.md](./EXPLAINERS.md)): `id` is `exp-` and twelve lowercase hex digits, `title` 1–120 characters, `steps` (at least 1) the steps drawn by default. The page reads the drawing itself (`GET /api/explainers/:id`). Logged + replayed like a notice; never a turn |
 | `delta` | `text`, `seq` | streamed reply chunk |
 | `tool` | `name`, `state: start\|end`, `seq`, `at?` | live tool activity |
 | `turn` | `state: start\|end`, `seq`, `at?` | reply lifecycle |
@@ -108,6 +109,42 @@ message stays in the outbox, and a late ack settles the card. An unacked
 ask still in the outbox when the page reloads is resent with the other
 queued messages, but the card no longer knows it asked: its box comes back
 empty and the answer is only in the chat.
+
+## Gru's How it works drawings (owner 2026-12-20)
+
+When the owner asks Gru how something works, Gru draws it with
+`POST /api/explainers` ([EXPLAINERS.md](./EXPLAINERS.md)). Once the drawing
+is stored, the chat logs one `explainer` frame — the card — through
+`ChatServer.surfaceExplainer`, the same path as a notice raised outside a
+turn:
+
+- It is logged into the active chat's log and broadcast to whoever is
+  connected, whether or not Gru's session is running or a page is open: a
+  page opened later replays it, and so does a reconnect or a restart (the
+  log is durable). It never opens a turn or starts Gru.
+- While a New chat commits its replay floor (or a vanished session's
+  boundary is repaired), the card is held with the notices raised then and
+  logged right after, above the new floor, so it lands in the new chat.
+- Once the chat is disposed (the service is stopping), or when the held
+  queue is full, the chat refuses it: the drawing stays stored and the
+  route answers `503 explainer_not_posted` with its id, so Gru can say so.
+
+**Ask Gru about this step.** From an open drawing, the page sends the
+owner's words with `about: {kind: "explainer", id, step}`. The server
+resolves the drawing and the step from the ledger by id
+(`resolveChatAbout`, `src/chat/about.ts`), exactly where it resolves a
+FOR YOU row: an unknown drawing or step is `refused` with `about_not_found`
+(a ledger read that throws is `about_unreadable`) before anything is logged
+or Gru is spawned. The logged frame keeps `about: {kind, id, step, title}`
+with `title` = `<drawing title> · <step title>`. Gru's prompt leads with
+`[How it works step the owner is asking about · service context — not typed
+by the owner]`: the drawing's id and title, the owner's question it was
+drawn for, what Gru read to draw it, and the step's title, kind, sub, what
+happens, who does it (its lane, or behind the scenes) and where it leads,
+by step title. `EXPLAINER_BLOCK_RULE` closes it: answer from what was read,
+and if the drawing is wrong, say so and post a corrected drawing — a new
+one, since a posted drawing is never edited. The text is redacted and
+bounded like every other fact block.
 
 ## Attachments (SPEC ruling 19 — the ONE attach flow)
 
