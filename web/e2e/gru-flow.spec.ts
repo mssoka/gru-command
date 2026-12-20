@@ -66,6 +66,44 @@ async function fitsTheChat(card: Locator): Promise<void> {
 
 const panelTitle = (page: Page): Locator => page.locator(`${LAYER} .plan-flow__p-title`);
 
+/** The large view shows whole: nothing scrolled or left to scroll, and
+ * Play (or Pause), a decision's ways when it waits at one, and the foot's
+ * "Drawn from" line all inside the window. The road is redrawn after a
+ * resize, so it is waited for. */
+async function wholeInWindow(page: Page, ways: boolean): Promise<void> {
+  const layer = page.locator(LAYER);
+  await expect.poll(() => layer.evaluate((node) => [node.scrollTop, Math.max(0, node.scrollHeight - node.clientHeight)])).toEqual([0, 0]);
+  const shown = [layer.locator('.plan-flow__play'), layer.locator('.gru-flow__from')];
+  if (ways) shown.push(layer.locator('.plan-flow__branch button').first(), layer.locator('.plan-flow__branch button').last());
+  for (const target of shown) await expect(target).toBeInViewport({ ratio: 1 });
+}
+
+/** How tall the road is drawn, in px. */
+const roadHeight = (page: Page): Promise<number> => page.locator(`${LAYER} .plan-flow__canvas`).evaluate((node) => Math.round(node.getBoundingClientRect().height));
+
+/** The card's Tab stops in order, from the stop before it to the one after:
+ * what Tab reaches inside it, and that Shift+Tab from its first stop and
+ * Tab from its last leave it. */
+async function cardStops(page: Page, card: Locator, first: Locator): Promise<string[]> {
+  const inCard = (): Promise<string | null> => card.evaluate((node) => {
+    const active = document.activeElement as HTMLElement | null;
+    return active !== null && node.contains(active) ? active.getAttribute('aria-label') ?? active.textContent : null;
+  });
+  await first.focus();
+  await page.keyboard.press('Shift+Tab');
+  expect(await inCard()).toBeNull();
+  await expect(card).not.toBeFocused();
+  const stops: string[] = [];
+  for (;;) {
+    await page.keyboard.press('Tab');
+    const label = await inCard();
+    if (label === null) break;
+    stops.push(label);
+    expect(stops.length).toBeLessThan(10);
+  }
+  return stops;
+}
+
 test.describe("Gru's How it works", () => {
   test.beforeEach(async ({ page }) => {
     await post(page, '/__reset');
@@ -89,6 +127,31 @@ test.describe("Gru's How it works", () => {
     await expect(page.locator(CARD)).toHaveCount(1);
     await expect(page.locator(CARD).locator('.plan-flow__svg')).toBeVisible();
     expect(errors).toEqual([]);
+  });
+
+  test('the card adds Open and Play to the Tab order, Try again before them when it failed; the picture is no stop and is read as one summary', async ({ page }) => {
+    await ready(page);
+    const card = await cardDrawn(page);
+    const open = card.getByRole('button', { name: `Open ${TITLE}` });
+    expect(await cardStops(page, card, open)).toEqual([`Open ${TITLE}`, `Play ${TITLE}`]);
+    // The picture's steps are not read one by one: no step, lane or road
+    // word of the drawing is in the card's accessibility tree, only the
+    // one summary of the road.
+    const tree = (await card.ariaSnapshot()).split('\n').map((line) => line.trim());
+    expect(tree).toHaveLength(5);
+    expect(tree[0]).toBe(`- 'article "How it works: ${TITLE}"':`);
+    expect(tree[1]).toBe(`- paragraph: ${TITLE} · 7 steps`);
+    expect(tree[2]).toMatch(/^- paragraph: "How a heist gets merged, drawn as a road through five lanes, .* Open it to play it through and open each step\."$/u);
+    expect(tree.slice(3)).toEqual([`- button "Open ${TITLE}": Open`, `- button "Play ${TITLE}": Play`]);
+    await post(page, '/__explainer', { id: 'exp-0000000000ff' });
+    const failed = page.locator('#chat-log .gru-card[data-explainer="exp-0000000000ff"]');
+    const again = failed.getByRole('button', { name: 'Try again to show the picture of How the nightly backup works' });
+    await expect(again).toBeVisible();
+    expect(await cardStops(page, failed, again)).toEqual([
+      'Try again to show the picture of How the nightly backup works',
+      'Open How the nightly backup works',
+      'Play How the nightly backup works',
+    ]);
   });
 
   test('before the picture comes the card says so; when it cannot come it says why and tries again', async ({ page }) => {
@@ -120,7 +183,7 @@ test.describe("Gru's How it works", () => {
     await open.click();
     const layer = page.getByRole('dialog', { name: TITLE });
     await expect(layer).toBeVisible();
-    await expect(layer.locator('.plan-flow__head-note')).toHaveText('YouGruMinionsPerkinsGitHub');
+    await expect(layer.locator('.plan-flow__head-note')).toHaveText('YouGruMinionsPerkinsGC');
     await expect(layer.locator('.gru-flow__from')).toHaveText(/^Drawn from: docs\/HEISTS\.md, src\/dispatch\/perkins-review\/policy\.ts, the board · Gru drew it on 20 December 2026 at \d\d:\d\d$/u);
     await expect(layer.locator('.plan-flow__step')).toHaveCount(7);
     await expect(layer.locator('.plan-flow__badge, .plan-flow__tag, .plan-flow__notes:not([hidden])')).toHaveCount(0);
@@ -145,9 +208,18 @@ test.describe("Gru's How it works", () => {
     await expect(layer.getByRole('button', { name: 'Pause' })).toBeFocused();
     const ways = layer.locator('.plan-flow__branch button');
     await expect(ways).toHaveText(['Passes', 'Needs work'], { timeout: 15_000 });
-    await expect(layer.locator('.plan-flow__caption')).toHaveText('4Does Perkins pass it? Pick a way to go on:');
-    await ways.first().scrollIntoViewIfNeeded();
+    await expect(layer.locator('.plan-flow__caption')).toHaveText('4Perkins passes it? Pick a way to go on:');
+    // The whole view fits 1440x900 without scrolling: Pause, the ways, the foot.
+    await wholeInWindow(page, true);
     await shot(page, 'play-decision-1440-light');
+    // A window made taller draws the road taller; back to 900 it fits again.
+    const at900 = await roadHeight(page);
+    await page.setViewportSize({ width: 1440, height: 1000 });
+    await expect.poll(() => roadHeight(page)).toBeGreaterThan(at900);
+    await wholeInWindow(page, true);
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await expect.poll(() => roadHeight(page)).toBe(at900);
+    await wholeInWindow(page, true);
     await ways.first().click();
     await expect(layer.locator('.plan-flow__node.is-lit')).toHaveAttribute('data-step', 'pr', { timeout: 10_000 });
     // The pressed way is gone once picked (the Blueprint's behaviour too):
@@ -161,9 +233,13 @@ test.describe("Gru's How it works", () => {
     await ready(page);
     const card = await cardDrawn(page);
     await card.getByRole('button', { name: `Open ${TITLE}` }).click();
+    await wholeInWindow(page, false);
     await page.locator(`${LAYER} .plan-flow__step[data-step="review"]`).click();
+    // With a step's panel open beside it the whole view still fits.
+    await wholeInWindow(page, false);
+    await expect(page.locator(`${LAYER} .plan-flow__panel`)).toBeInViewport({ ratio: 1 });
     const panel = page.locator(`${LAYER} .plan-flow__panel`);
-    await expect(panelTitle(page)).toHaveText('Does Perkins pass it?');
+    await expect(panelTitle(page)).toHaveText('Perkins passes it?');
     await expect(panel).toContainText('Perkins reviews the change against the heist and the review policy.');
     await expect(panel.locator('.gru-flow__facts')).toHaveText('Who does itPerkinsWhere it leadsIt goes one of two ways:Passes → A pull request opensNeeds work → A minion builds it in a copy of the repository');
     await expect(panel).not.toContainText('Change this step');
@@ -179,7 +255,7 @@ test.describe("Gru's How it works", () => {
     const box = page.getByRole('textbox', { name: 'Ask Gru about this step' });
     await box.fill('What does Perkins look at first?');
     await shot(page, 'ask-before-1440-light');
-    await page.getByRole('button', { name: 'Ask Gru about: Does Perkins pass it?' }).click();
+    await page.getByRole('button', { name: 'Ask Gru about: Perkins passes it?' }).click();
     const status = page.locator(`${LAYER} .plan-flow__talk-status`);
     await expect(status).toHaveText('Sent. Gru answers in the chat, under your question.');
     await expect(box).toHaveValue('');
@@ -189,7 +265,7 @@ test.describe("Gru's How it works", () => {
     await toChat.click();
     await expect(page.locator(LAYER)).toHaveCount(0);
     const bubble = page.locator('#chat-log .msg--user', { hasText: 'What does Perkins look at first?' });
-    await expect(bubble.locator('.about-chip')).toHaveText(`🗺About: ${TITLE} · Does Perkins pass it?`);
+    await expect(bubble.locator('.about-chip')).toHaveText(`🗺About: ${TITLE} · Perkins passes it?`);
     await expect(page.locator('#chat-input')).toBeFocused();
     await expect(page.locator('#chat-log .msg--gru', { hasText: 'What does Perkins look at first?' })).toBeVisible();
   });
@@ -343,7 +419,7 @@ test.describe("Gru's How it works", () => {
     await page.locator(`${LAYER} .plan-flow__step[data-step="review"]`).click();
     await page.getByRole('textbox', { name: 'Ask Gru about this step' }).fill('What does Perkins look at first?');
     await shot(page, 'ask-before-1440-dark');
-    await page.getByRole('button', { name: 'Ask Gru about: Does Perkins pass it?' }).click();
+    await page.getByRole('button', { name: 'Ask Gru about: Perkins passes it?' }).click();
     await expect(page.locator(`${LAYER} .plan-flow__talk-status`)).toHaveText('Sent. Gru answers in the chat, under your question.');
     await shot(page, 'ask-after-1440-dark');
   });

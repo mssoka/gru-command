@@ -115,6 +115,12 @@ export class GruFlow extends FlowDiagram {
     return this.hooks.home() ?? super.homeFocus();
   }
 
+  /** A drawing shows whole in the window when it can: Play, the road, a
+   * decision's ways and the foot without scrolling (lead, round 2). */
+  protected override wholeInWindow(): boolean {
+    return true;
+  }
+
   // ── What the layer says ──
 
   protected stateOf(step: FlowStep): StepState {
