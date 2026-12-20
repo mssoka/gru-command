@@ -11,6 +11,7 @@
 
 import {
   MAX_ABOUT_ID_CHARS,
+  MAX_ABOUT_STEP_CHARS,
   MAX_ABOUT_TITLE_CHARS,
   MAX_ATTACHMENTS_PER_MESSAGE,
   MAX_ATTACHMENT_NAME_CHARS,
@@ -19,6 +20,7 @@ import {
   parseServerFrame,
   type AttachmentChip,
   type ChatAbout,
+  type ChatAboutRef,
   type RefusedFrame,
   type UserRefusalCode,
   type ContextEventFrame,
@@ -146,11 +148,20 @@ export class ChatUnconfirmedError extends Error {
   }
 }
 
-/** A stored `about` (outbox restore): the logged shape, bounded. */
+/** What goes on the wire: the reference alone (the server resolves the title). */
+function aboutRef(about: ChatAbout): ChatAboutRef {
+  return about.step === undefined ? { kind: about.kind, id: about.id } : { kind: about.kind, id: about.id, step: about.step };
+}
+
+/** A stored `about` (outbox restore): the logged shape, bounded. A step of
+ * one of Gru's drawings is named with its drawing; no other kind has one. */
 export function aboutValid(value: unknown): value is ChatAbout {
   if (typeof value !== 'object' || value === null || Array.isArray(value)) return false;
   const about = value as Record<string, unknown>;
-  return (about.kind === 'notification' || about.kind === 'pr') &&
+  const step = about.kind === 'explainer'
+    ? typeof about.step === 'string' && about.step !== '' && about.step.length <= MAX_ABOUT_STEP_CHARS
+    : about.step === undefined;
+  return (about.kind === 'notification' || about.kind === 'pr' || about.kind === 'explainer') && step &&
     typeof about.id === 'string' && about.id !== '' && about.id.length <= MAX_ABOUT_ID_CHARS &&
     typeof about.title === 'string' && about.title !== '' && about.title.length <= MAX_ABOUT_TITLE_CHARS;
 }
@@ -991,7 +1002,7 @@ export class ChatClient {
         epoch: this.currentEpoch,
         ...(message.attachments !== undefined ? { attachments: message.attachments } : {}),
         // The row by id only: the server resolves its facts and title.
-        ...(message.about !== undefined ? { about: { kind: message.about.kind, id: message.about.id } } : {}),
+        ...(message.about !== undefined ? { about: aboutRef(message.about) } : {}),
       };
       const previousEpoch = message.epoch;
       message.status = 'sent';
