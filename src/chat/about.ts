@@ -7,8 +7,7 @@
  * owner row is refused by name before anything is logged or delivered.
  */
 
-import type { NotificationRecord } from '../ledger/api.js';
-import type { OwnerPrView } from '../board/owner-actions.js';
+import type { NotificationDecision } from '../ledger/notification-decision.js';
 import { redactedText } from '../redaction.js';
 import {
   MAX_ABOUT_TITLE_CHARS,
@@ -28,11 +27,39 @@ export type ChatAboutResolution =
   | { readonly ok: true; readonly about: ChatAbout; readonly facts: string }
   | { readonly ok: false; readonly code: UserRefusalCode; readonly message: string };
 
+/** The fields of a notification row the resolver reads (the ledger's
+ * NotificationRecord has them). Structural, so the dev mock can resolve
+ * with the same code without the ledger. */
+export interface AboutNotificationRow {
+  readonly id: string;
+  readonly title: string;
+  readonly kind: string;
+  readonly routing: string;
+  readonly detail: string | null;
+  readonly ackedAt: string | null;
+  readonly resolvedAt: string | null;
+  readonly decision: NotificationDecision | null;
+  readonly decidedOption: string | null;
+  readonly decidedNote: string | null;
+}
+
+/** The fields of a ready pull request the resolver reads (the board's
+ * OwnerPrView has them). */
+export interface AboutPrRow {
+  readonly id: string;
+  readonly jobId: string;
+  readonly jobTitle: string;
+  readonly repo: string;
+  readonly prUrl: string;
+  readonly sha: string;
+  readonly autoMergeNote?: string | null;
+}
+
 export interface ChatAboutSources {
   /** The ledger's row for a notification id, or null. */
-  readonly notification: (id: string) => NotificationRecord | null;
+  readonly notification: (id: string) => AboutNotificationRow | null;
   /** The board's ready pull requests (the FOR YOU projection), read now. */
-  readonly ownerPrs: () => readonly OwnerPrView[];
+  readonly ownerPrs: () => readonly AboutPrRow[];
 }
 
 /** Facts are external data: bounded and redacted like every other row text
@@ -52,7 +79,7 @@ function refused(code: UserRefusalCode, message: string): ChatAboutResolution {
   return { ok: false, code, message };
 }
 
-function notificationFacts(row: NotificationRecord): string {
+function notificationFacts(row: AboutNotificationRow): string {
   const lines = [ABOUT_BLOCK_HEADER, `card: [${row.id}] title=${safe(row.title)} (kind ${JSON.stringify(row.kind)})`];
   const decision = row.decision;
   if (decision !== null) {
@@ -82,7 +109,7 @@ function notificationFacts(row: NotificationRecord): string {
   return lines.join('\n');
 }
 
-function prFacts(pr: OwnerPrView): string {
+function prFacts(pr: AboutPrRow): string {
   return [
     ABOUT_BLOCK_HEADER,
     `card: [${pr.id}] a pull request ready for the owner to merge (job ${JSON.stringify(pr.jobId)})`,
@@ -109,7 +136,7 @@ export function resolveChatAbout(ref: ChatAboutRef, sources: ChatAboutSources): 
     }
     return { ok: true, about: { kind: 'notification', id: row.id, title: chipTitle(row.title) }, facts: notificationFacts(row) };
   }
-  let prs: readonly OwnerPrView[];
+  let prs: readonly AboutPrRow[];
   try {
     prs = sources.ownerPrs();
   } catch (error) {
