@@ -359,6 +359,12 @@ const MOCK_GAME_PROFILES: NonNullable<PlanBuildJson['profiles']> = [
   { profile: 'quick', runtime: 'claude-code', model: 'sonnet', thinkingLevel: 'default' },
 ];
 const buildStates = new Map<string, HeistState>();
+/** When the build was all merged (`BuildSummary.doneAt`, owner 2026-12-20:
+ * a done plan sinks to Settled, then Cold): the time the test made each
+ * heist merged, or the time `/__plan-build-merged-at?at=&plan=` says a plan's
+ * (or, with no plan, every plan's) last heist merged. */
+const buildMergedAt = new Map<string, string>();
+const planMergedAt = new Map<string, string>();
 let refuseNext: string | null = null;
 /** New-repository mode (POST /__plan-new-repo): a plan without a repository
  * starts with a set-up heist, and its approval creates one, a step each
@@ -2714,9 +2720,21 @@ function buildStatus(entry: MockPlan, doc: Doc): BuildStatus {
       total: heists.length, merged: of('merged'), ready: [...heists, ...dropped].filter((heist) => heist.state === 'ready-to-merge').length,
       failed: of('failed'), held: of('held'), started: heists.some((heist) => heist.state !== 'planned'), unreadable: false,
       approvable: approvableNow(doc, { ...viewFacts(entry, doc), repo: repoOf(entry) }),
+      ...doneAtOf(entry, heists),
     },
     lines: [],
   };
+}
+
+/** `doneAt` once every heist is merged, as GC dates it (its last merge);
+ * none while one is not, or when a heist's merge time is not known. */
+function doneAtOf(entry: MockPlan, heists: readonly HeistStatus[]): { readonly doneAt?: string } {
+  if (heists.length === 0 || heists.some((heist) => heist.state !== 'merged')) return {};
+  const set = planMergedAt.get(entry.record.id) ?? planMergedAt.get('*');
+  if (set !== undefined) return { doneAt: set };
+  const times = heists.map((heist) => buildMergedAt.get(heist.key));
+  if (times.some((time) => time === undefined)) return {};
+  return { doneAt: (times as string[]).sort().at(-1)! };
 }
 
 /** The states a heist has a pull request in. */
@@ -3569,7 +3587,8 @@ export function handleMockJobPlanConflict(req: IncomingMessage, res: ServerRespo
  * today from her next version on, a first one included: none, a plain opening with the crew's
  * points under "For the crew:", or only the crew's points), `/__plan-build-state?key=&state=` (what a heist is
  * now; every plan hears it; one no build can be in is refused with 409 and
- * why), `/__plan-build-refuse?code=` (the next
+ * why), `/__plan-build-merged-at?at=&plan=` (when a plan's last heist
+ * merged, every plan's with no plan: its done time), `/__plan-build-refuse?code=` (the next
  * approval is refused so), `/__plan-build-handover?key=&handover=` (how a
  * heist stands against what was handed over), `/__plan-build-drop?key=&title=&started=1`
  * (a heist a newer version dropped), `/__plan-build-limit?kind=&heists=a,b`
@@ -3705,6 +3724,14 @@ export function planControl(path: string, query: URLSearchParams = new URLSearch
     if (key === null || state === null || !(HEIST_STATES as readonly string[]).includes(state)) return false;
     checkState(key, state as HeistState);
     buildStates.set(key, state as HeistState);
+    if (state === 'merged' && !buildMergedAt.has(key)) buildMergedAt.set(key, now());
+    for (const entry of plans.values()) emit(entry, { type: 'plan' });
+    return true;
+  }
+  if (path === '/__plan-build-merged-at') {
+    const at = query.get('at');
+    if (at === null || !Number.isFinite(Date.parse(at))) return false;
+    planMergedAt.set(query.get('plan') ?? '*', new Date(at).toISOString());
     for (const entry of plans.values()) emit(entry, { type: 'plan' });
     return true;
   }
@@ -4218,6 +4245,8 @@ export function resetPlans(): void {
   todayShape = 'none';
   gameDevMode = 'off';
   buildStates.clear();
+  buildMergedAt.clear();
+  planMergedAt.clear();
   refuseNext = null;
   buildHandovers.clear();
   buildDropped.length = 0;

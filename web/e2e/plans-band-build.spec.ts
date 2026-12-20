@@ -454,3 +454,56 @@ test('Archive on a phone in the dark theme: the all-merged line and the button f
   });
   expect(ratio).toBeGreaterThanOrEqual(4.5);
 });
+
+test('a built plan settles today, goes cold the day after and folds PLANS; the picker files it under Cold; something new for the owner brings it back (owner 2026-12-20)', async ({ page, context, request }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await pair(page);
+  const room = await context.newPage();
+  await room.setViewportSize({ width: 1440, height: 900 });
+  const planId = await agreedPlan(room, request);
+  await approveAll(request, planId);
+  for (const key of HEISTS) await control(request, `/__plan-build-state?key=${key}&state=merged`);
+  await control(request, '/__pulse');
+
+  // Every heist merged today: settled, in the calm done look, still listed.
+  const plans = page.locator('#board-plans');
+  const row = plans.locator('.board-plan');
+  await expect(row).toHaveAttribute('data-band', 'settled');
+  await expect(row.locator('.board-plan__settled')).toHaveText('settled today');
+  await expect(row.locator('[data-step="build"]')).toHaveText('Build plan ✓, all 5 merged');
+  await expect(page.locator('#board-plans-head .board-band__count')).toHaveText('1 settled today');
+  const nav = page.locator('#board-nav .board-nav__link[data-nav="plans"]');
+  await expect(nav).toHaveAttribute('aria-label', 'Plans 1: 1 settled today');
+  await expect(nav).toHaveAttribute('href', '#board-plans');
+
+  // Its last heist merged yesterday: cold, so nothing is in motion and
+  // PLANS folds into the Empty row, saying so.
+  const yesterday = new Date();
+  yesterday.setDate(yesterday.getDate() - 1);
+  await control(request, `/__plan-build-merged-at?plan=${planId}&at=${encodeURIComponent(yesterday.toISOString())}`);
+  await control(request, '/__pulse');
+  await expect(plans).toBeHidden();
+  const pill = page.locator('#board-jobs .board-folded #board-plans-folded');
+  await expect(pill).toBeVisible();
+  await expect(pill.locator('.board-folded__reason')).toHaveText('nothing in motion · 1 cold · All plans');
+  await expect(pill).toHaveAttribute('href', '/plan');
+  await expect(nav).toHaveAttribute('href', '#board-plans-folded');
+  await expect(nav.locator('.board-nav__count')).toHaveText('0');
+
+  // All plans: the picker files it under Cold, the plan shown still chosen.
+  const picker = room.locator('#plan-picker');
+  await picker.focus();
+  await expect.poll(() => picker.evaluate((select) => [...select.querySelectorAll('optgroup')].map((group) => group.label))).toEqual(['Cold']);
+  await expect(picker.locator('optgroup[label="Cold"] option')).toHaveText([/^Pantry Pal/u]);
+  await expect(picker).toHaveValue(planId);
+
+  // Something new for the owner (a minion reports a conflict with the
+  // plan): it needs the owner again, back on the band, with nothing stored.
+  await control(request, `/__plan-conflict?plan=${planId}&key=conflict-r3&part=requirement-R3&label=R3&heistKey=quick-add&heistTitle=Quick%20add`);
+  await control(request, '/__pulse');
+  await expect(plans).toBeVisible();
+  await expect(row).toHaveAttribute('data-band', 'needs-you');
+  await expect(pill).toHaveCount(0);
+  await expect(page.locator('#board-plans-head .board-band__count')).toHaveText('1 in motion');
+  await expect(nav).toHaveAttribute('href', '#board-plans');
+});
