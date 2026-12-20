@@ -18,11 +18,18 @@ This is the written standard the code enforces (issue #570). The boundary is
    `OPEN PR ↗` action the ready row uses.
 2. **Notice card** — a title plus the central, static guidance for its kind:
    why the owner is seeing it, what happens if they do nothing, and the
-   manual step. A notice never grows a control of its own.
+   manual step. A notice never grows a control of its own (the owner's
+   "Ask Gru about this" box asks Gru in chat; it acts on nothing).
 
 A third row type, the **Book of Lessons proposal**, is decided on the
 proposal itself — Accept all, Reject all, or Keep / Drop per change and
 Save my choices (see LESSONS.md); its notice still has to read plainly.
+
+On BUILD every open card also carries the owner's own box (owner
+2026-12-20, BOARD.md "Add context or ask"): words that go with a question
+card's answer as its note, or a question for Gru about any card. That is
+the owner writing, not the card: the standard here binds what producers
+write, never the owner's note.
 
 ## Required fields
 

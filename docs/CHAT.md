@@ -25,7 +25,7 @@ configuration in production.
 | Frame | Fields | Notes |
 |---|---|---|
 | `auth` | `token`, `last_seen_seq?` | MUST be the first frame, within 5 s of connect |
-| `user` | `epoch`, `text`, `client_msg_id`, `attachments?` | a chat message stamped with the sender's authoritative epoch; stale epochs are rejected before logging or delivery, and `(epoch, client_msg_id)` dedupes re-sends. `attachments` (SPEC ruling 19): 1–8 chips `{path, name, kind: file\|image}` — PATH references from the one attach flow; an attachment-only frame (empty `text` + chips) is legal, a frame with neither is malformed |
+| `user` | `epoch`, `text`, `client_msg_id`, `attachments?`, `about?` | a chat message stamped with the sender's authoritative epoch; stale epochs are rejected before logging or delivery, and `(epoch, client_msg_id)` dedupes re-sends. `attachments` (SPEC ruling 19): 1–8 chips `{path, name, kind: file\|image}` — PATH references from the one attach flow; an attachment-only frame (empty `text` + chips) is legal, a frame with neither is malformed. `about` (FOR YOU "Ask Gru", see below): `{kind: notification\|pr, id}` — the FOR YOU row the words are about, by id only (a browser `title` is dropped); it needs non-empty `text` |
 | `control` | `action: compact\|new_chat`, `request_id` | fixed product controls only; writer-only and accepted only while the chat is idle |
 
 ### Server → client
@@ -49,7 +49,8 @@ died (a turn settled by a running server is stamped normally). A malformed
 |---|---|---|
 | `auth_ok` | `seq` | auth accepted; `seq` = the log high-water mark |
 | `ack` | `client_msg_id`, `seq`, `at?` | a user message was received (precedes any runtime work) |
-| `user` | `text`, `client_msg_id`, `attachments?`, `seq`, `at?` | a message the writer sent — live to other clients, replayed on reconnect (chips replay with it) |
+| `user` | `text`, `client_msg_id`, `attachments?`, `about?`, `seq`, `at?` | a message the writer sent — live to other clients, replayed on reconnect (chips replay with it; `about` carries the row's `title` as the server resolved it, so a replay draws the bubble's About chip) |
+| `refused` | `client_msg_id`, `code: about_not_found\|about_not_open\|about_unreadable`, `message` | ephemeral, to the sender only: a `user` frame's `about` names no open FOR YOU row, so nothing was logged, acked or delivered; the client drops that message from its outbox for good |
 | `delta` | `text`, `seq` | streamed reply chunk |
 | `tool` | `name`, `state: start\|end`, `seq`, `at?` | live tool activity |
 | `turn` | `state: start\|end`, `seq`, `at?` | reply lifecycle |
@@ -62,6 +63,40 @@ died (a turn settled by a running server is stamped normally). A malformed
 The contract has no frames for thinking deltas or in-progress tool
 updates: both are dropped at the socket boundary (transcript views own
 those surfaces in a later epic).
+
+## A message about a FOR YOU row ("Ask Gru", owner 2026-12-20)
+
+FOR YOU on BUILD sends the owner's words to Gru about one row (a decision
+card's **Ask Gru first**, a discussion card's **Discuss with Gru**, a
+notice's, lesson proposal's or ready pull request's **Ask Gru about this**:
+docs/BOARD.md). The board does not open a socket of its own: it calls the
+chat console's one method, `ChatClient.ask(text, about)`, which sends now
+or throws `ChatUnavailableError` (not connected, catching up, another tab
+holds the pen, a compaction or New chat under way) and queues nothing, so
+the card keeps the words and says why. Accepted words take the ordinary
+path — outbox, `ack`, a resend after a dropped socket — and show as a typed
+message with an About chip naming the card.
+
+The server resolves `about` from its id alone (`src/chat/about.ts`), after
+the dedup ack and before logging:
+
+- `notification`: the ledger row must be `needs-owner`, neither
+  acknowledged nor resolved; an answered decision may still be asked about.
+- `pr`: the id must be on the board's ready list now (`ownerPrs`).
+- Otherwise the sender gets `refused` (`about_not_found`, `about_not_open`,
+  or `about_unreadable` when the board cannot be read), and nothing is
+  logged or delivered.
+
+Gru's prompt leads with a service block — `[FOR YOU card the owner is
+asking about · service context — not typed by the owner]`, the card's id,
+title, question, context, recommendation, options (Gru's pick marked),
+the do-nothing line and whether it is answered (with its note) — closed by
+the rule that asking is not answering: record no option and carry nothing
+out because of this message. The owner's words follow under the usual
+owner label (the mid-turn label while a turn is live). Card text is
+redacted and bounded like every row text that rides a turn. The logged
+frame keeps `about` with the resolved title, so a replay draws the chip; the
+facts themselves are never logged.
 
 ## Attachments (SPEC ruling 19 — the ONE attach flow)
 
@@ -144,7 +179,7 @@ tails. The writer is held to the same rule from the other side:
 |---|---|---|---|---|
 | Fatal | no | never | no | bad/missing/late auth, chat not configured — the only frames that ever carry `fatal: true`, and they are never persisted |
 | Logged | yes | yes | yes | malformed frame (authenticated sockets), already-authenticated, runtime errors + delivery failures + the once-per-episode spawn-failure surface — **never `fatal: true`**: the shipped client treats any replayed fatal frame as pairing-fatal, so a logged runtime death must read as history, not poison |
-| Ephemeral | no | no | no | per-client policy notices: read-only rejection, spawn-failure/backoff notice, malformed frame before auth |
+| Ephemeral | no | no | no | per-client policy notices: read-only rejection, spawn-failure/backoff notice, malformed frame before auth; a `refused` frame (an `about` naming no open FOR YOU row) is ephemeral too, and sent only to the sender |
 
 Ephemeral frames are for conditions that are expected policy (not
 malfunctions) and must not pollute permanent history for every future

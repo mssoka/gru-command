@@ -1705,7 +1705,8 @@ attaches the agreed options with
 `POST /api/notifications/{id}/decision-options` after the chat discussion —
 audited, records no choice, and refused once the owner has decided — then
 the owner's recorded choice and the follow-through proceed normally. Owner-only notices
-carry no in-app control at all; they clear when their producer sees the
+carry no in-app control that acts on them (BUILD's "Ask Gru about this"
+box only asks Gru in chat); they clear when their producer sees the
 condition end: a successful bind for port squats, decision-service
 recovery for degraded providers, a passing gated call for enforce-gate
 incidents, a delivered wake for blocked/failed wake stops, and a completed
