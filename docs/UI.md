@@ -743,9 +743,21 @@ learn).
   What belongs to a plan is not there: no dashed steps, no check or pen
   badges, no versions or "changed since", no cards or assumptions behind
   a step, no "Change this step", no notes or deck links. The foot reads
-  "Drawn from: <every source> · Gru drew it on <date> at <time>".
-- **A step's panel** says what happens there, **Who does it** (the lane,
-  or "GC, behind the scenes") and **Where it leads** ("Next: …", the two
+  "Drawn from: <every source> · Gru drew it on <date> at <time>". On a
+  desktop the whole view fits the window when it can: the road is drawn
+  smaller, down to the Blueprint's large-view floor (three quarters of
+  full size), until the bar, the road, the caption with a decision's
+  ways, the key and the foot fit without scrolling (`wholeInWindow` in
+  `plan-flow.ts`, turned on by Gru's layer only; the Blueprint's large
+  view still fits the width alone). An open step's panel takes the road's
+  and the foot's rows and scrolls inside itself when longer; a resize
+  draws the road again. The heist fixture fits at 1440×900 (about 0.91 of
+  full size) and 1440×800 (0.77); below about 790px tall it stays at the
+  floor and the view scrolls.
+- **A step's panel** says what happens there, **Who does it** (the lane;
+  for a step behind the scenes "<the app lane's name>, behind the scenes",
+  or "Behind the scenes" when the drawing has no app lane, since a drawing
+  of the owner's product is not GC's work) and **Where it leads** ("Next: …", the two
   or three ways a decision goes, or "Here it ends."), then **Ask Gru
   about this step**: a box whose words go to Gru's chat
   (`ChatClient.ask` with `about: {kind: "explainer", id, step}`;
