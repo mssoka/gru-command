@@ -369,6 +369,10 @@ let newRepo: { slowMs: number; fail: { step: PlanRepoStep; words: string } | nul
 let buildMergedBy: 'owner' | 'gc' = 'owner';
 /** The host reason a set-up CI job never started, as `/__plan-build-ci` sets it. */
 let buildCiReason: 'billing' | 'minutes' | 'identity' | 'no-runner' | null = null;
+/** Her next version is a draft of a change (POST /__plan-draft-next), not
+ * agreed, as GC's planner writes one when the owner asks for a change to an
+ * agreed plan: the standing band's "Margo is drafting version N". */
+let draftNext = false;
 /** The test's word for how a heist stands, over what the approvals say. */
 const buildHandovers = new Map<string, PlanHandover>();
 /** Heists the test says a newer version dropped, on every plan. */
@@ -915,7 +919,7 @@ async function serveTurn(entry: MockPlan, mine: number): Promise<boolean> {
     const decided = {...answered};
     writeBlueprint(entry, {
       ...drawn,
-      shape: agrees ? 'agreed' : drawn.shape,
+      shape: agrees ? 'agreed' : draftNext ? 'drafting' : drawn.shape,
       // Her build plan, drafted from her second turn on (roles/margo.md,
       // "The build plan").
       build: drawn.build ?? (newRepo !== null && repoOf(entry) === null ? PANTRY_NEW_REPO_BUILD
@@ -938,6 +942,7 @@ async function serveTurn(entry: MockPlan, mine: number): Promise<boolean> {
     });
   }
   if (!first) closeNotes(entry);
+  if (!first) draftNext = false;
   emit(entry, { type: 'plan' });
   await say(entry, mine, reply);
   const held = hold;
@@ -3574,8 +3579,9 @@ export function handleMockJobPlanConflict(req: IncomingMessage, res: ServerRespo
  * heist stands against what was handed over), `/__plan-build-drop?key=&title=&started=1`
  * (a heist a newer version dropped), `/__plan-build-limit?kind=&heists=a,b`
  * (what is too large), `/__plan-build-merged-by?who=owner|gc` (who
- * merges the pull requests) and `/__plan-build-ci?reason=billing|minutes|identity|no-runner`
- * (the host reason the set-up heist's CI never started); Challenge's
+ * merges the pull requests), `/__plan-build-ci?reason=billing|minutes|identity|no-runner`
+ * (the host reason the set-up heist's CI never started) and `/__plan-draft-next`
+ * (her next version is a draft of a change, not agreed); Challenge's
  * controls hold and release its readers or stop the next ones at a limit. */
 export function planControl(path: string, query: URLSearchParams = new URLSearchParams()): boolean {
   if (path === '/__plan-conflict-held') {
@@ -3754,6 +3760,10 @@ export function planControl(path: string, query: URLSearchParams = new URLSearch
     if (key === null || what === null) return false;
     buildChanges.set(key, [{ what, now: query.get('now'), before: query.get('before') }]);
     for (const entry of plans.values()) emit(entry, { type: 'plan' });
+    return true;
+  }
+  if (path === '/__plan-draft-next') {
+    draftNext = true;
     return true;
   }
   if (path === '/__plan-build-merged-by') {
@@ -4230,6 +4240,7 @@ export function resetPlans(): void {
   newRepo = null;
   buildMergedBy = 'owner';
   buildCiReason = null;
+  draftNext = false;
   challengeHold?.release();
   challengeHold = null;
   researchWait?.release();
