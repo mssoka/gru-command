@@ -370,8 +370,10 @@ export function echo(value: string): string {
 type Raw = Record<string, unknown>;
 
 /** The problems found so far. A parse records a problem and goes on, so one
- * refusal names everything wrong. */
-class Problems {
+ * refusal names everything wrong. Shared with the "How it works" drawing's
+ * parser (src/explainers/explainer-doc.ts), which holds its own fields and
+ * its flow to these rules. */
+export class Problems {
   readonly list: BlueprintProblem[] = [];
   more = 0;
   add(path: string, detail: string): void {
@@ -469,6 +471,11 @@ function text(p: Problems, value: unknown, path: string, rule: TextRule): string
 function optionalText(p: Problems, value: unknown, path: string, rule: TextRule): string | null | undefined {
   return absent(value) ? null : text(p, value, path, rule);
 }
+
+/** The owner-readable text rules, shared with the drawing's parser
+ * (src/explainers/explainer-doc.ts) so its title, question and sources are
+ * held to what every flow text is held to. */
+export { absent as isAbsent, list as parseList, object as parseObject, optionalText as parseOptionalText, text as parseText, type TextRule };
 
 function flag(p: Problems, value: unknown, path: string): boolean | undefined {
   if (absent(value)) return false;
@@ -584,7 +591,15 @@ function parseIdeas(p: Problems, value: unknown): readonly BlueprintIdea[] | und
 
 const STEP_FIELDS = ['id', 'lane', 'kind', 'title', 'sub', 'what', 'icon', 'next', 'branches', 'behind', 'unsure', 'decidedBy', 'requirements'] as const;
 
-function parseStep(p: Problems, value: unknown, path: string): FlowStep | undefined {
+/** A drawing of what exists has no plan around it: its steps leave the
+ * plan's fields out (or empty), and any other value is refused by name. */
+const PLAN_ONLY_STEP_FIELDS: Readonly<Record<'unsure' | 'decidedBy' | 'requirements', string>> = {
+  unsure: 'is a plan\'s field (a step that waits on the owner\'s card); a drawing of what exists has no cards, so leave it out',
+  decidedBy: 'is a plan\'s field (the cards and assumptions a step comes from); a drawing of what exists has neither, so leave it out',
+  requirements: 'is a plan\'s field (the requirements a step builds); a drawing of what exists has none, so leave it out',
+};
+
+function parseStep(p: Problems, value: unknown, path: string, planFields: boolean): FlowStep | undefined {
   const raw = object(p, value, path, STEP_FIELDS);
   if (raw === undefined) return undefined;
   const id = slug(p, raw['id'], `${path}.id`);
@@ -602,9 +617,24 @@ function parseStep(p: Problems, value: unknown, path: string): FlowStep | undefi
   if (icon === undefined) p.add(`${path}.icon`, `must be one of ${FLOW_STEP_ICONS.join(', ')}`);
   const next = absent(raw['next']) ? null : slug(p, raw['next'], `${path}.next`);
   const behind = flag(p, raw['behind'], `${path}.behind`);
-  const unsure = absent(raw['unsure']) ? null : slug(p, raw['unsure'], `${path}.unsure`);
-  const decidedBy = names(p, raw['decidedBy'], `${path}.decidedBy`);
-  const requirements = names(p, raw['requirements'], `${path}.requirements`);
+  let unsure: string | null | undefined;
+  let decidedBy: readonly string[] | undefined;
+  let requirements: readonly string[] | undefined;
+  if (planFields) {
+    unsure = absent(raw['unsure']) ? null : slug(p, raw['unsure'], `${path}.unsure`);
+    decidedBy = names(p, raw['decidedBy'], `${path}.decidedBy`);
+    requirements = names(p, raw['requirements'], `${path}.requirements`);
+  } else {
+    const set = Object.entries(PLAN_ONLY_STEP_FIELDS).filter(([field]) => {
+      const given = raw[field];
+      return !absent(given) && !(Array.isArray(given) && given.length === 0);
+    });
+    for (const [field, detail] of set) p.add(`${path}.${field}`, detail);
+    // A refused field leaves the step unparsed, like any other bad field.
+    unsure = set.length === 0 ? null : undefined;
+    decidedBy = [];
+    requirements = [];
+  }
   const branchList = list(p, raw['branches'], `${path}.branches`, FLOW_MAX_BRANCHES);
   const branches = branchList?.map((entry, index): FlowBranch | undefined => {
     const at = `${path}.branches[${index}]`;
@@ -628,13 +658,20 @@ function parseStep(p: Problems, value: unknown, path: string): FlowStep | undefi
 
 function parseFlow(p: Problems, value: unknown): BlueprintFlow | null | undefined {
   if (absent(value)) return null;
-  const raw = object(p, value, 'document.flow', ['lanes', 'steps']);
+  return parseFlowAt(p, value, 'document.flow', true);
+}
+
+/** A flow's lanes and steps by shape, each problem under `root`
+ * (`document.flow` in a Blueprint, `flow` in a drawing). Without
+ * `planFields`, a step's plan fields must be left out. */
+function parseFlowAt(p: Problems, value: unknown, root: string, planFields: boolean): BlueprintFlow | undefined {
+  const raw = object(p, value, root, ['lanes', 'steps']);
   if (raw === undefined) return undefined;
-  const laneList = list(p, raw['lanes'], 'document.flow.lanes', FLOW_MAX_LANES, 1);
+  const laneList = list(p, raw['lanes'], `${root}.lanes`, FLOW_MAX_LANES, 1);
   const seenLanes = new Set<string>();
   let appLane: string | null = null;
   const lanes = laneList?.map((entry, index): FlowLane | undefined => {
-    const path = `document.flow.lanes[${index}]`;
+    const path = `${root}.lanes[${index}]`;
     const lane = object(p, entry, path, ['id', 'name', 'app']);
     if (lane === undefined) return undefined;
     const id = slug(p, lane['id'], `${path}.id`);
@@ -649,11 +686,11 @@ function parseFlow(p: Problems, value: unknown): BlueprintFlow | null | undefine
     if (id === undefined || name === undefined || app === undefined) return undefined;
     return { id, name, app };
   });
-  const stepList = list(p, raw['steps'], 'document.flow.steps', FLOW_MAX_STEPS, 2);
+  const stepList = list(p, raw['steps'], `${root}.steps`, FLOW_MAX_STEPS, 2);
   const seenSteps = new Set<string>();
   const steps = stepList?.map((entry, index): FlowStep | undefined => {
-    const step = parseStep(p, entry, `document.flow.steps[${index}]`);
-    if (step !== undefined && seenSteps.has(step.id)) p.add(`document.flow.steps[${index}].id`, `"${step.id}" is used twice`);
+    const step = parseStep(p, entry, `${root}.steps[${index}]`, planFields);
+    if (step !== undefined && seenSteps.has(step.id)) p.add(`${root}.steps[${index}].id`, `"${step.id}" is used twice`);
     if (step !== undefined) seenSteps.add(step.id);
     return step;
   });
@@ -820,13 +857,51 @@ function checkReferences(p: Problems, doc: BlueprintDocument, context: Blueprint
   }
 }
 
+/** The Blueprint's flow: the flow's own rules, and each step's plan fields
+ * against the plan's cards, assumptions and requirements, checked in the
+ * step's turn so the problems keep their order. */
 function checkFlow(p: Problems, doc: BlueprintDocument, flow: BlueprintFlow, context: BlueprintParseContext): void {
-  const laneIds = flow.lanes.map((lane) => lane.id);
-  const stepIds = flow.steps.map((step) => step.id);
-  const byId = new Map(flow.steps.map((step) => [step.id, step]));
   const requirementIds = new Set(doc.requirements.map((requirement) => requirement.id));
   const assumptionKeys = new Set(doc.assumptions.map((assumption) => assumption.key));
   const cards = new Map(context.cards.map((card) => [card.key, card.status]));
+  checkFlowRules(p, flow, 'document.flow', (step, path, named) => {
+    if (step.unsure !== null) {
+      const status = cards.get(step.unsure);
+      if (status === undefined) p.add(`${path}.unsure`, `"${step.unsure}" is not a card of this plan: ask the card first, then draw the step that waits on it`);
+      else if (status === 'withdrawn') p.add(`${path}.unsure`, `the card "${step.unsure}" was withdrawn: ask it again or draw the step as decided`);
+      else if (status === 'answered') {
+        p.add(`${path}.unsure`, `the card "${step.unsure}" is answered: draw the step as decided (leave "unsure" out and name the card in "decidedBy")`);
+      }
+      if (step.kind !== 'step') p.add(`${path}.unsure`, `${named} is ${step.kind === 'end' ? 'an' : 'a'} ${step.kind}; only a plain step waits on a card`);
+      else if (step.behind) p.add(`${path}.unsure`, `${named} waits on the owner's answer, so it cannot be behind the scenes`);
+    }
+    step.decidedBy.forEach((name, at) => {
+      const status = cards.get(name);
+      if (status === 'open') {
+        p.add(`${path}.decidedBy[${at}]`, `the card "${name}" still waits for the owner: a step that waits on it names it in "unsure"; "decidedBy" names answered cards and assumptions`);
+      } else if (status !== 'answered' && !assumptionKeys.has(name)) {
+        p.add(`${path}.decidedBy[${at}]`, `"${echo(name)}" is neither an answered card of this plan nor an assumption in this document`);
+      }
+    });
+    step.requirements.forEach((id, at) => {
+      if (!requirementIds.has(id)) p.add(`${path}.requirements[${at}]`, `${echo(id)} is not a requirement in this document`);
+    });
+  });
+}
+
+/** What a caller checks of one step beyond the flow's own rules. */
+type FlowStepCheck = (step: FlowStep, path: string, named: string) => void;
+
+/**
+ * The flow's own rules, each problem under `at`: lanes, steps, branches and
+ * the roads between them (one start, an end, every step reached and
+ * reaching an end, the same with the behind-the-scenes steps hidden).
+ * `stepCheck` runs at the end of each step's own checks.
+ */
+function checkFlowRules(p: Problems, flow: BlueprintFlow, root: string, stepCheck?: FlowStepCheck): void {
+  const laneIds = flow.lanes.map((lane) => lane.id);
+  const stepIds = flow.steps.map((step) => step.id);
+  const byId = new Map(flow.steps.map((step) => [step.id, step]));
   const stepNames = (): string => stepIds.join(', ');
   const edges = new Map<string, string[]>();
 
@@ -847,7 +922,7 @@ function checkFlow(p: Problems, doc: BlueprintDocument, flow: BlueprintFlow, con
   };
 
   flow.steps.forEach((step, index) => {
-    const path = `document.flow.steps[${index}]`;
+    const path = `${root}.steps[${index}]`;
     const named = `step "${step.id}"`;
     if (step.behind) {
       if (step.lane !== null) p.add(`${path}.lane`, `${named} is behind the scenes, which has no lane: leave "lane" out`);
@@ -909,38 +984,17 @@ function checkFlow(p: Problems, doc: BlueprintDocument, flow: BlueprintFlow, con
       }
     }
     edges.set(step.id, valid);
-
-    if (step.unsure !== null) {
-      const status = cards.get(step.unsure);
-      if (status === undefined) p.add(`${path}.unsure`, `"${step.unsure}" is not a card of this plan: ask the card first, then draw the step that waits on it`);
-      else if (status === 'withdrawn') p.add(`${path}.unsure`, `the card "${step.unsure}" was withdrawn: ask it again or draw the step as decided`);
-      else if (status === 'answered') {
-        p.add(`${path}.unsure`, `the card "${step.unsure}" is answered: draw the step as decided (leave "unsure" out and name the card in "decidedBy")`);
-      }
-      if (step.kind !== 'step') p.add(`${path}.unsure`, `${named} is ${step.kind === 'end' ? 'an' : 'a'} ${step.kind}; only a plain step waits on a card`);
-      else if (step.behind) p.add(`${path}.unsure`, `${named} waits on the owner's answer, so it cannot be behind the scenes`);
-    }
-    step.decidedBy.forEach((name, at) => {
-      const status = cards.get(name);
-      if (status === 'open') {
-        p.add(`${path}.decidedBy[${at}]`, `the card "${name}" still waits for the owner: a step that waits on it names it in "unsure"; "decidedBy" names answered cards and assumptions`);
-      } else if (status !== 'answered' && !assumptionKeys.has(name)) {
-        p.add(`${path}.decidedBy[${at}]`, `"${echo(name)}" is neither an answered card of this plan nor an assumption in this document`);
-      }
-    });
-    step.requirements.forEach((id, at) => {
-      if (!requirementIds.has(id)) p.add(`${path}.requirements[${at}]`, `${echo(id)} is not a requirement in this document`);
-    });
+    stepCheck?.(step, path, named);
   });
 
   const starts = flow.steps.filter((step) => step.kind === 'start');
   const ends = flow.steps.filter((step) => step.kind === 'end');
   if (starts.length !== 1) {
-    p.add('document.flow.steps', starts.length === 0
+    p.add(`${root}.steps`, starts.length === 0
       ? 'has no start: one step has "kind": "start"'
       : `has ${starts.length} starts (${starts.map((step) => step.id).join(', ')}); a flow has exactly one`);
   }
-  if (ends.length === 0) p.add('document.flow.steps', 'has no end: at least one step has "kind": "end"');
+  if (ends.length === 0) p.add(`${root}.steps`, 'has no end: at least one step has "kind": "end"');
   if (starts.length !== 1 || ends.length === 0) return;
 
   // Loops are fine; a step the start never reaches, or one that never
@@ -958,9 +1012,29 @@ function checkFlow(p: Problems, doc: BlueprintDocument, flow: BlueprintFlow, con
     }
   }
   flow.steps.forEach((step, index) => {
-    if (!reached.has(step.id)) p.add(`document.flow.steps[${index}]`, `step "${step.id}" cannot be reached from the start "${starts[0]!.id}"`);
-    else if (!finishes.has(step.id)) p.add(`document.flow.steps[${index}]`, `step "${step.id}" never reaches an end`);
+    if (!reached.has(step.id)) p.add(`${root}.steps[${index}]`, `step "${step.id}" cannot be reached from the start "${starts[0]!.id}"`);
+    else if (!finishes.has(step.id)) p.add(`${root}.steps[${index}]`, `step "${step.id}" never reaches an end`);
   });
+}
+
+/**
+ * The flow's rules for a bare `{ lanes, steps }` with no plan around it (a
+ * "How it works" drawing of what exists, src/explainers/explainer-doc.ts):
+ * every lane, step, branch and road rule the Blueprint's flow is held to,
+ * word for word, each problem under `root` (`flow` gives
+ * `flow.steps[3].next`). A step's plan fields (`unsure`, `decidedBy`,
+ * `requirements`) are left out or empty; any other value is refused by
+ * name. As in the Blueprint, the roads are checked only once the flow's
+ * shape has no problem (problems elsewhere in the caller's document do not
+ * hold them back). Returns the flow as stored (every optional field filled
+ * in), or undefined when it has a problem of its shape.
+ */
+export function parseBareFlow(p: Problems, value: unknown, root: string): BlueprintFlow | undefined {
+  const before = p.list.length + p.more;
+  const flow = parseFlowAt(p, value, root, false);
+  if (flow === undefined || p.list.length + p.more !== before) return undefined;
+  checkFlowRules(p, flow, root);
+  return flow;
 }
 
 /** The build plan against the document: what it covers is there and still

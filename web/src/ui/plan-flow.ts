@@ -650,6 +650,9 @@ export abstract class FlowDiagram {
   protected notes: Note[] = [];
   protected large = false;
   private layer: HTMLElement | null = null;
+  /** The large view's layer, watched for the window's size while a layer
+   * that asks for it (see {@link wholeInWindow}) is open. */
+  private watchedLayer: HTMLElement | null = null;
   private opener: HTMLElement | null = null;
   private inertBehind: HTMLElement[] = [];
   private play: FlowPlay = PLAY_IDLE;
@@ -807,6 +810,14 @@ export abstract class FlowDiagram {
     return this.largeButton;
   }
 
+  /** Whether the large view on a desktop draws the road smaller (down to
+   * LARGE_FLOOR) so the whole view, the bar to the foot, fits the window
+   * without scrolling. Off for the Blueprint: its large view fits the
+   * window's width only. */
+  protected wholeInWindow(): boolean {
+    return false;
+  }
+
   /** A step's lane colour: a person's, the app's, or behind the scenes. */
   protected laneKind(step: FlowStep): StepState['laneKind'] {
     return step.behind ? 'behind' : this.flow?.lanes.find((lane) => lane.id === step.lane)?.app === true ? 'app' : 'person';
@@ -898,6 +909,10 @@ export abstract class FlowDiagram {
     this.mount.replaceChildren(this.root);
     this.layer?.remove();
     this.layer = null;
+    if (this.watchedLayer !== null) {
+      this.resize?.unobserve(this.watchedLayer);
+      this.watchedLayer = null;
+    }
     this.paintMode();
     this.paintAll();
     this.refit();
@@ -1189,7 +1204,49 @@ export abstract class FlowDiagram {
     // over the floor's width still shows whole.
     const room = phone ? this.view.clientWidth - 16 : this.root.clientWidth - (this.view.offsetWidth - this.view.clientWidth) - 2;
     const fit = room > 0 ? room / width : 1;
-    this.scale = Math.min(MAX_SCALE, Math.max(phone ? PHONE_FLOOR : LARGE_FLOOR, fit));
+    const whole = phone ? null : this.windowRoom(width, height);
+    this.scale = Math.min(MAX_SCALE, Math.max(phone ? PHONE_FLOOR : LARGE_FLOOR, whole === null ? fit : Math.min(fit, whole)));
+  }
+
+  /** For a layer that asks for it ({@link wholeInWindow}), the scale at
+   * which the whole large view fits the window's height: the layer's room
+   * less its padding, the box's border and padding, all above the road
+   * (heading, bar), the frame round it (the strip for ‹ and › when the road
+   * is wider than its column, as beside an open step) and the foot under it
+   * (caption, a decision's ways, the key, what the layer adds there). Null
+   * otherwise. The layer's own size is watched, so a window made shorter or
+   * taller draws the road again; a foot that grows (a decision's ways on a
+   * second row) is the root's size, watched already. */
+  private windowRoom(width: number, height: number): number | null {
+    const layer = this.layer;
+    if (!this.wholeInWindow() || layer === null || !(height > 0)) return null;
+    if (this.watchedLayer !== layer) {
+      if (this.watchedLayer !== null) this.resize?.unobserve(this.watchedLayer);
+      this.watchedLayer = layer;
+      this.resize?.observe(layer);
+    }
+    const box = layer.firstElementChild;
+    if (!(box instanceof HTMLElement)) return null;
+    const px = (value: string): number => parseFloat(value) || 0;
+    const layerStyle = getComputedStyle(layer);
+    const boxStyle = getComputedStyle(box);
+    const edges = px(layerStyle.paddingTop) + px(layerStyle.paddingBottom) + px(boxStyle.borderTopWidth) + px(boxStyle.borderBottomWidth) +
+      px(boxStyle.paddingTop) + px(boxStyle.paddingBottom);
+    const root = this.root.getBoundingClientRect();
+    const frame = this.frameBox.getBoundingClientRect();
+    const foot = this.foot.getBoundingClientRect();
+    const besides = frame.top - root.top + (this.frameBox.offsetHeight - this.canvas.offsetHeight) + (foot.bottom - frame.bottom);
+    const free = layer.clientHeight - edges - besides;
+    if (!(free > 0)) return null;
+    const wideNow = this.view.classList.contains('is-wide');
+    const at = (wide: boolean): number => (free - (wide === wideNow ? 0 : wide ? WIDE_STRIP : -WIDE_STRIP)) / height;
+    // Wider than its column at that size (an open step's panel takes room
+    // beside it): the strip for ‹ and › comes under it.
+    const viewStyle = getComputedStyle(this.view);
+    const sides = px(viewStyle.paddingLeft) + px(viewStyle.paddingRight);
+    const plain = at(false);
+    const scale = width * plain + sides > this.view.clientWidth + 2 ? at(true) : plain;
+    return scale > 0 ? scale : null;
   }
 
   /** The scale that fills the chapter's free height with the drawing, or

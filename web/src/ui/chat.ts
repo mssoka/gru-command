@@ -36,6 +36,7 @@ import { renderMarkdown } from '../lib/markdown.js';
 import { WORKING_FLAVOR_INTERVAL_MS, WorkingFlavorDeck } from '../lib/working-flavor.js';
 import { el, mustGet } from './dom.js';
 import { confirmModal } from './modal.js';
+import { GruDrawings, type GruDrawingsHooks } from './gru-flow-card.js';
 import { wireComposerBehavior, type ComposerBehavior } from './chat-composer-behavior.js';
 
 /** The chat overlay takes over below the cockpit width (v6). */
@@ -96,6 +97,8 @@ interface ServiceBand {
 }
 
 export class ChatView {
+  /** Gru's "How it works" drawings: their cards in the log (gru-flow-card.ts). */
+  private readonly drawings = new GruDrawings();
   private readonly log = mustGet<HTMLElement>('chat-log');
   private readonly panel = mustGet<HTMLElement>('chat-view');
   private readonly sheet = mustGet<HTMLElement>('chat-sheet');
@@ -582,6 +585,19 @@ export class ChatView {
   // -----------------------------------------------------------------------
 
   /** Bind (or rebind) the resolution surface — main.ts calls per pair. */
+  /** How the drawings' cards read a drawing and ask Gru about a step (per
+   * pairing: the token rotates, the view stays). `openChat` brings the chat
+   * into view; the composer then takes the focus. */
+  bindDrawings(hooks: GruDrawingsHooks | null): void {
+    this.drawings.bind(hooks === null ? null : {
+      ...hooks,
+      openChat: () => {
+        hooks.openChat();
+        this.focusComposer();
+      },
+    });
+  }
+
   bindAttach(surface: AttachSurface | null): void {
     this.attachEpoch += 1;
     this.closePicker();
@@ -1103,6 +1119,22 @@ export class ChatView {
         this.followContent(live);
         break;
       }
+      case 'explainer': {
+        // One of Gru's "How it works" drawings: a card, conversation like a
+        // reply, at its place in the stream. Gru's words after it land
+        // below it, as after a message.
+        this.closeServiceBand();
+        this.splitStreamAtMessage();
+        const card = this.drawings.card(frame);
+        this.log.append(card);
+        if (at !== null) {
+          this.timeline.mark(card, at, this.activeTool !== null);
+          this.timeline.stamp(card, 'gru', at);
+        }
+        if (live) this.bumpUnread();
+        this.followContent(live);
+        break;
+      }
       case 'notice': {
         const echo = live ? this.pendingControlEchoes.findIndex((pending) => pending.text === frame.text) : -1;
         if (echo >= 0) {
@@ -1400,11 +1432,12 @@ export class ChatView {
 
 /** A chip pill inside a sent bubble (path on hover/title). */
 /** The card an "Ask Gru" message is about, on its bubble: the row's title
- * (the server's own once logged), read as "About: …". */
+ * (the server's own once logged), read as "About: …". A question about a
+ * step of one of Gru's drawings names the drawing and the step. */
 function renderAboutChip(about: ChatAbout): HTMLElement {
   const chip = el('span', `about-chip about-chip--${about.kind}`);
   chip.dataset.aboutId = about.id;
-  const icon = el('span', 'about-chip__icon', about.kind === 'pr' ? '🔀' : '🔔');
+  const icon = el('span', 'about-chip__icon', about.kind === 'pr' ? '🔀' : about.kind === 'explainer' ? '🗺' : '🔔');
   icon.setAttribute('aria-hidden', 'true');
   chip.append(icon, el('span', 'about-chip__label', 'About: '), el('span', 'about-chip__title', about.title));
   chip.title = about.title;

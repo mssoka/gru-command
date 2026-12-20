@@ -1,6 +1,6 @@
 import { projectMailbox, mailboxBasis } from '../gru-mailbox/projection.js';
 import { MailboxConflictError, validateMailboxDisposition, type MailboxItem, type MailboxDelivery, type MailboxReceipt, type MailboxDisposition } from './mailbox.js';
-import { createHash, randomUUID } from 'node:crypto';
+import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import { realpathSync } from 'node:fs';
 import { hostname } from 'node:os';
@@ -404,6 +404,7 @@ import {
   type PlanConflictReporter,
 } from '../plans/plan-conflict.js';
 import { BlueprintDocumentError, echo, parseBlueprintDocument, type BlueprintDocument } from '../plans/blueprint-doc.js';
+import { EXPLAINER_ID_PATTERN, explainerShownSteps, parseExplainerBody, type ExplainerDocument } from '../explainers/explainer-doc.js';
 import {
   challengeReaders,
   readPlanHelpers,
@@ -18549,5 +18550,62 @@ export class LedgerApi {
       decidedOption: nstr(row.decided_option),
       decidedNote: nstr(row.decided_note),
     };
+  }
+
+  // -------------------------------------------------------------------------
+  // Gru's "How it works" drawings (2026-12-20, src/explainers/explainer-doc.ts)
+  // -------------------------------------------------------------------------
+
+  /**
+   * Store a drawing Gru sent (`POST /api/explainers`) under a new id. The
+   * body is parsed strictly first: a refusal (`ExplainerDocumentError`)
+   * names every problem by its path and stores nothing. A drawing is never
+   * edited; a correction is a new drawing with a new id.
+   */
+  recordExplainer(value: unknown, now = nowIso()): ExplainerDocument {
+    const body = parseExplainerBody(value);
+    return this.transaction(() => {
+      const id = this.freshExplainerId();
+      this.db
+        .prepare('INSERT INTO explainers (id, title, asked, sources, flow, created_at) VALUES (?, ?, ?, ?, ?, ?)')
+        .run(id, body.title, body.asked, JSON.stringify(body.sources), JSON.stringify(body.flow), now);
+      // Ids and counts only: what a drawing says is Gru's, not the log's.
+      this.appendEvent({
+        kind: 'explainer.drawn',
+        payload: { id, steps: body.flow.steps.length, shown: explainerShownSteps(body.flow), sources: body.sources.length },
+      });
+      return { id, ...body, createdAt: now };
+    });
+  }
+
+  /** A drawing by its id, or null. A stored row that no longer parses is
+   * thrown by name, never served half-read. */
+  getExplainer(id: string): ExplainerDocument | null {
+    if (!EXPLAINER_ID_PATTERN.test(id)) return null;
+    const row = this.db
+      .prepare('SELECT id, title, asked, sources, flow, created_at FROM explainers WHERE id = ?')
+      .get(id) as Record<string, unknown> | undefined;
+    if (row === undefined) return null;
+    try {
+      const body = parseExplainerBody({
+        title: row.title,
+        ...(row.asked === null ? {} : { asked: row.asked }),
+        sources: JSON.parse(str(row.sources)) as unknown,
+        flow: JSON.parse(str(row.flow)) as unknown,
+      });
+      return { id: str(row.id), ...body, createdAt: str(row.created_at) };
+    } catch (error) {
+      throw new Error(`the stored drawing ${id} cannot be read: ${error instanceof Error ? error.message : String(error)}`, { cause: error });
+    }
+  }
+
+  /** `exp-` and twelve random hex digits, not yet used. */
+  private freshExplainerId(): string {
+    const taken = this.db.prepare('SELECT 1 FROM explainers WHERE id = ?');
+    for (let attempt = 0; attempt < 8; attempt += 1) {
+      const id = `exp-${randomBytes(6).toString('hex')}`;
+      if (taken.get(id) === undefined) return id;
+    }
+    throw new Error('GC could not find an unused drawing id after 8 tries; send the drawing again');
   }
 }

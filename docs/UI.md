@@ -119,7 +119,16 @@ idle snapshot proves commit or rollback. The client dedupes by
 **Mock control plane (tests):** token-authenticated `POST /__reset` on
 the mock port clears the frame log and sequence — keeps e2e snapshots
 hermetic. Token-authenticated `POST /__drop` terminates every connected
-socket — drives degraded-mode e2e.
+socket — drives degraded-mode e2e. Gru's drawings (see
+[How it works in Gru's chat](#how-it-works-in-grus-chat)):
+`POST /__explainer` logs a drawing's card in the chat as GC does with no
+turn running (`{id}` picks one; the default is the heist's road,
+`exp-0000000000ff` is one GC does not have); `POST /__explainer-reads
+{mode: ok|fail|hold}` makes `GET /api/explainers/:id` answer, fail
+(503) or wait, for the card's picture states. A question typed in the
+mock chat that asks how something works gets the drawing in the middle
+of Gru's turn, as GC logs it: his first words, a `Bash` tool run (his
+curl) during which the card is logged, then his closing words.
 
 **Client guards:** messages are capped at 4 000 chars (`MAX_MESSAGE_CHARS`,
 mirrored by the composer's `maxlength`); a socket that never finishes
@@ -695,6 +704,79 @@ Two section-truth rules keep the bands honest (2026-09-29):
   E7/E9.
 - **Plan room (#693)** — its own page at `/plan`; see
   [the Plan room page](#the-plan-room-page).
+- **How it works (owner 2026-12-20)** — Gru's own drawings, a card in his
+  chat that opens the Blueprint's large view over BUILD; see
+  [How it works in Gru's chat](#how-it-works-in-grus-chat).
+
+## How it works in Gru's chat
+
+When the owner asks how something works, Gru draws it himself (no plan,
+no FOR YOU card; the drawing, its route and its frame are in
+docs/EXPLAINERS.md). The page shows it in two places, both the
+Blueprint's own diagram (`web/src/ui/plan-flow.ts`'s `FlowDiagram`,
+with Gru's layer in `web/src/ui/gru-flow.ts`, so there is one layout to
+learn).
+
+- **The card** (`web/src/ui/gru-flow-card.ts`, styled by
+  `web/src/styles/gru-flow.css`). The `explainer` frame
+  `{id, title, steps}` puts a card in the transcript at its place in the
+  stream, as a reply does: Gru's words before it close in their bubble,
+  his words after it start a new one, and a tool band running when it
+  lands stays above it. A replay or a reconnect draws it at the same
+  place. The card shows 🗺, the title, "· N steps" (the steps drawn by
+  default), a small still picture of the road, **Open** and **▶ Play**
+  (real buttons named "Open <title>" and "Play <title>"). The page reads
+  the drawing with `GET /api/explainers/:id` (`web/src/lib/explainer-client.ts`,
+  the instance token, the answer held to the drawing's parser) once per
+  page and keeps it by id. Before it comes the card says "Drawing the
+  road…"; when it cannot come it says "The picture did not load: <why>"
+  (GC no longer has this drawing, GC did not answer, GC would not send
+  it) with **Try again**. Open and Play pressed while it loads open the
+  view once it comes. The card is at most 460px wide, right-aligned like
+  Gru's bubbles, and fits the chat pane from its narrowest (420px) to its
+  widest and the phone's chat sheet down to 320px, light and dark.
+- **The large view.** Open shows the Blueprint's large view over BUILD
+  (a dialog on the page, the rest inert): the title, a chip per lane,
+  Play, Next step, Start again, "Show what happens behind the scenes",
+  the road with its decisions, and the key. **Play** on the card opens it
+  already playing; at a decision Play stops and offers a way to go on.
+  What belongs to a plan is not there: no dashed steps, no check or pen
+  badges, no versions or "changed since", no cards or assumptions behind
+  a step, no "Change this step", no notes or deck links. The foot reads
+  "Drawn from: <every source> · Gru drew it on <date> at <time>". On a
+  desktop the whole view fits the window when it can: the road is drawn
+  smaller, down to the Blueprint's large-view floor (three quarters of
+  full size), until the bar, the road, the caption with a decision's
+  ways, the key and the foot fit without scrolling (`wholeInWindow` in
+  `plan-flow.ts`, turned on by Gru's layer only; the Blueprint's large
+  view still fits the width alone). An open step's panel takes the road's
+  and the foot's rows and scrolls inside itself when longer; a resize
+  draws the road again. The heist fixture fits at 1440×900 (about 0.91 of
+  full size) and 1440×800 (0.77); below about 790px tall it stays at the
+  floor and the view scrolls.
+- **A step's panel** says what happens there, **Who does it** (the lane;
+  for a step behind the scenes "<the app lane's name>, behind the scenes",
+  or "Behind the scenes" when the drawing has no app lane, since a drawing
+  of the owner's product is not GC's work) and **Where it leads** ("Next: …", the two
+  or three ways a decision goes, or "Here it ends."), then **Ask Gru
+  about this step**: a box whose words go to Gru's chat
+  (`ChatClient.ask` with `about: {kind: "explainer", id, step}`;
+  ⌘/Ctrl+Enter sends). While it goes the line says "Sending to Gru…"
+  (and, after 20 s with no answer, that Gru has not confirmed it yet);
+  once the chat takes it the box empties, the line says "Sent. Gru
+  answers in the chat, under your question." and **Go to the chat**
+  puts the view away and puts the focus in the chat's box. A refusal or
+  a chat that is not connected keeps the words and says what happened.
+  The bubble's chip reads "🗺 About: <drawing> · <step>".
+- **Focus and keys.** Escape closes the step's panel, then the view;
+  closing gives the focus back to the button that opened it, or, when
+  the chat drew the card again meanwhile, to that drawing's Open button
+  as the chat shows it now. The view belongs to the drawing, not to the
+  chat's DOM: a board push, a new chat frame, or a reconnect's replay
+  leaves an open view, its panel and a half-typed question where they
+  are.
+- **Phone.** As the Plan page's large view: it fills the screen and a
+  step opens as a sheet; the chat sheet stays open under it.
 
 ## The Plan room page
 
@@ -1060,6 +1142,17 @@ screen.
   `ui/chrome-height.test.ts` the bar's measure and
   `ui/health-row.test.ts` where BUILD's health pill sits, and
   `ui/steady-press.test.ts` when a press on Update Now counts.
+- How it works in Gru's chat: `ui/gru-flow.test.ts` (the large view, a
+  step's panel, Play to a decision, the ask box's sent, refused,
+  not-connected and unconfirmed lines, focus back), `ui/gru-flow-card.test.ts`
+  (the card's picture states, Try again, Open before the picture, Play,
+  focus after a replay, the step's chip title), `lib/explainer-client.test.ts`
+  (the route, its failures in words, the parser), the explainer cases in
+  `lib/chat-client.test.ts` (the step on the wire) and
+  `ui/chat-timestamps.test.ts` (the card's place mid-turn during a tool
+  run and with no turn running, live and on replay). The `gru-flow`
+  Playwright project (`web/e2e/gru-flow.spec.ts`) checks it in a browser
+  against the mock, screenshots to `GRU_FLOW_SHOTS` when set.
 - E2E (`npm run e2e`, Playwright, serial, two projects):
   - **mock** — the dev-only mock via vite preview: pair → chat → streamed
     reply, reload keeps history, socket-drop recovery, mobile sheet,

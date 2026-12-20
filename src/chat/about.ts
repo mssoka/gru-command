@@ -5,8 +5,14 @@
  * title on the bubble's chip, come from the ledger or the board's own
  * projection, never from text the browser sent. An id that names no open
  * owner row is refused by name before anything is logged or delivered.
+ *
+ * "Ask Gru about this step" on one of Gru's "How it works" drawings sends
+ * `about: { kind: 'explainer', id, step }` the same way: the drawing and its
+ * step are read from the ledger by id, and an unknown drawing or step is
+ * refused by name.
  */
 
+import type { ExplainerDocument } from '../explainers/explainer-doc.js';
 import type { NotificationDecision } from '../ledger/notification-decision.js';
 import { redactedText } from '../redaction.js';
 import {
@@ -27,6 +33,17 @@ export const ABOUT_BLOCK_RULE =
   'do not record one of its options for the owner. Otherwise these are the owner’s own words, to answer or act on ' +
   'like any message from them. If they want something the options do not offer, agree it in chat and, where the ' +
   'card allows it, attach the agreed options to the card.';
+
+/** Leads the facts block of a question about a step of a drawing. */
+export const EXPLAINER_BLOCK_HEADER = '[How it works step the owner is asking about · service context — not typed by the owner]';
+
+/** Closes it: Gru drew what he read, so he answers from that, and a wrong
+ * drawing is corrected by a new one (a posted drawing is never edited). */
+export const EXPLAINER_BLOCK_RULE =
+  'The owner is asking about this step of a How it works drawing you posted. Answer from what you read to draw it ' +
+  '(the sources above), and read them again where the answer needs more than they said. If the drawing is wrong, say ' +
+  'so plainly and post a corrected drawing: a new one, because a posted drawing is never edited. Otherwise these are ' +
+  'the owner’s own words, to answer or act on like any message from them.';
 
 export type ChatAboutResolution =
   | { readonly ok: true; readonly about: ChatAbout; readonly facts: string }
@@ -60,11 +77,18 @@ export interface AboutPrRow {
   readonly autoMergeNote?: string | null;
 }
 
+/** The fields of a drawing the resolver reads (the ledger's stored drawing
+ * has them). Structural, so the dev mock can resolve without the ledger. */
+export type AboutExplainer = Pick<ExplainerDocument, 'id' | 'title' | 'asked' | 'sources' | 'flow'>;
+
 export interface ChatAboutSources {
   /** The ledger's row for a notification id, or null. */
   readonly notification: (id: string) => AboutNotificationRow | null;
   /** The board's ready pull requests (the FOR YOU projection), read now. */
   readonly ownerPrs: () => readonly AboutPrRow[];
+  /** The ledger's drawing for an id, or null. Without it a question about
+   * a drawing's step is refused (`about_unreadable`). */
+  readonly explainer?: (id: string) => AboutExplainer | null;
 }
 
 /** Facts are external data: bounded and redacted like every other row text
@@ -126,10 +150,59 @@ function prFacts(pr: AboutPrRow): string {
   ].join('\n');
 }
 
-/** Resolve `about` to its open FOR YOU row, or a named refusal. A
- * notification must be an owner row (`needs-owner`) neither acknowledged
- * nor resolved; a pull request must be on the board's ready list now. */
+function explainerFacts(drawing: AboutExplainer, stepId: string): string | null {
+  const step = drawing.flow.steps.find((candidate) => candidate.id === stepId);
+  if (step === undefined) return null;
+  const titleOf = (id: string): string => safe(drawing.flow.steps.find((candidate) => candidate.id === id)?.title ?? id, 300);
+  const lane = drawing.flow.lanes.find((candidate) => candidate.id === step.lane);
+  const who = step.behind
+    ? 'behind the scenes (drawn only when the owner opens that part)'
+    : lane === undefined ? safe(step.lane ?? '', 300) : `${safe(lane.name, 300)}${lane.app ? ' (the app)' : ''}`;
+  const lines = [
+    EXPLAINER_BLOCK_HEADER,
+    `drawing: [${drawing.id}] title=${safe(drawing.title, 300)}`,
+    ...(drawing.asked === null ? [] : [`the owner asked: ${safe(drawing.asked, 600)}`]),
+    `what you read to draw it: ${drawing.sources.map((source) => safe(source, 300)).join('; ')}`,
+    `step: [${JSON.stringify(step.id)}] title=${safe(step.title, 300)} (kind ${JSON.stringify(step.kind)})`,
+    ...(step.sub === null ? [] : [`under the title: ${safe(step.sub, 300)}`]),
+    ...(step.what === null ? [] : [`what happens: ${safe(step.what)}`]),
+    `who does it: ${who}`,
+  ];
+  if (step.kind === 'end') lines.push('where it leads: nowhere, it is an end');
+  else if (step.kind === 'decision') {
+    lines.push(`where it leads: ${step.branches.map((branch) => `${safe(branch.label, 300)}${branch.side ? ' (a side trip)' : ''} → ${titleOf(branch.to)}`).join('; ')}`);
+  } else if (step.next !== null) lines.push(`where it leads: ${titleOf(step.next)}`);
+  lines.push(EXPLAINER_BLOCK_RULE);
+  return lines.join('\n');
+}
+
+/** Resolve a question about a drawing's step, or a named refusal. */
+function resolveExplainerAbout(ref: ChatAboutRef, sources: ChatAboutSources): ChatAboutResolution {
+  if (sources.explainer === undefined) return refused('about_unreadable', 'This chat cannot look up drawings, so nothing was sent');
+  if (ref.step === undefined) return refused('about_not_found', 'No step of the drawing was named, so nothing was sent');
+  let drawing: AboutExplainer | null;
+  try {
+    drawing = sources.explainer(ref.id);
+  } catch (error) {
+    return refused('about_unreadable', `GC could not read the drawing just now (${error instanceof Error ? error.message : String(error)}), so nothing was sent`);
+  }
+  if (drawing === null) return refused('about_not_found', 'GC has no such drawing, so nothing was sent');
+  const facts = explainerFacts(drawing, ref.step);
+  if (facts === null) return refused('about_not_found', 'This drawing has no such step, so nothing was sent');
+  const step = drawing.flow.steps.find((candidate) => candidate.id === ref.step)!;
+  return {
+    ok: true,
+    about: { kind: 'explainer', id: drawing.id, step: step.id, title: chipTitle(`${drawing.title} · ${step.title}`) },
+    facts,
+  };
+}
+
+/** Resolve `about` to its open FOR YOU row or its drawing's step, or a
+ * named refusal. A notification must be an owner row (`needs-owner`)
+ * neither acknowledged nor resolved; a pull request must be on the board's
+ * ready list now; a drawing and its step must be in the ledger. */
 export function resolveChatAbout(ref: ChatAboutRef, sources: ChatAboutSources): ChatAboutResolution {
+  if (ref.kind === 'explainer') return resolveExplainerAbout(ref, sources);
   if (ref.kind === 'notification') {
     // A read that throws is refused by name, never thrown: a throw closes the
     // socket, and the outbox would resend the message for ever.

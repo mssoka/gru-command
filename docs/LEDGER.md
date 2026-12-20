@@ -294,6 +294,7 @@ publishes it on the in-process event bus (`src/events/bus.ts`).
 | `job.execution-stop` | `requested` before any effect, then `stopped` only when every live producer has positive cessation evidence AND at least one target was proven; otherwise `unproven` with per-agent/child/review detail and the outstanding residue (unsettled verification, in-flight admission). A job's scheduled verification is a producer too (issue #559): the pass cancels it through the scheduler, and only a cancel PROVEN gone (`process_group_gone: 1`) settles the run and drops that residue; an unproven cancel stays named with the scheduler's own reason (a live group, or a holder this process cannot signal). A proven-gone cancel is itself a proven target: a lane whose only live producer was its verification still reaches `stopped`, and the proof is the `verification.cancelled` row written after the hold's fence — so the boot re-proof credits it too instead of falling back to registry absence. An empty target set never proves a stop: the residue names `parked before stop events existed; registry absence is not evidence` (the lane has no `job.execution-stop` yet, so the phrase names the record condition, not when the feature shipped) or `no stop target exists — registry absence is not evidence of cessation`. A review stop is proven by a superseded round, or by a `job.review-supersession-confirmed` written after the start of the current hold (the later of the lane's newest `job.status` park and its prior stop event; only a lane with no park event at all fences against the pass's own `requested` write). A receipt written after the current hold's park proves cessation for that hold even when an interrupted pass of the same hold wrote it — the boot re-proof honours it; a receipt from before the hold proves nothing. A boot re-proof of a legacy parked lane writes `requested` → `unproven`, never `stopped`. An unproven stop also opens one `needs-owner` `job-stop-unproven:<jobId>` incident (issue #455), refreshed on later passes and resolved when a pass proves the stop or, after the owner resumes or closes the job, at the next boot's stop reconcile |
 | `plan.created` / `plan.archived` / `plan.blueprint` | the Plan room (#693, [PLAN-ROOM.md](./PLAN-ROOM.md)): `planId` with name and repo / `planId` / `planId`, `revision`, `format` (2, a document), `shape` (`drafting` or `agreed`) and `chars` (the stored document's length) |
 | `plan.blueprint.read` | the planner sent the current Blueprint document again unchanged, and the revision's record of what its writer knew changed with it (her turn read answers it did not record, or a later turn than the one that wrote it sent it): `planId`, `revision`; that revision now records her turn's read (no new revision) |
+| `explainer.drawn` | Gru stored a How it works drawing ([EXPLAINERS.md](./EXPLAINERS.md)): `id`, `steps` (every step), `shown` (the steps drawn by default) and `sources` (how many); never the drawing's words |
 | `plan.mark` | the owner kept an assumption or starred a parked idea, or took the mark off: `planId`, `kind` (`kept` or `starred`), `key`, `marked`; a keep adds the `revision` it was made on, and a keep a new revision ended adds `lapsed: true` |
 | `plan.question.asked` / `plan.question.revised` / `plan.question.answered` / `plan.question.parked` / `plan.question.withdrawn` | `planId`, `key`; asked (also a withdrawn key asked again) and revised add the card `kind` and its `cardRevision`; an answer adds `cardRevision`, `answer`, `note`, `by` (`owner` or `planner`), `says` (the answer in words) and `changed` (true when it replaces an earlier answer). An owner's answer that can wake Margo (not her own settle, not a conflict answered "Leave the plan as it is") also carries `wakeClaim: {planId, key, answeredAt}`, written when the answer is recorded |
 | `plan.answer-wake.claimed` | an owner-answer claim was spent: a planner turn that reads the answer began (written with its read), or a turn already read it. A replay, retry or restart never wakes twice on it. An open Plan page is not told of it (the plan it shows is the same): `planId`, `key`, `answeredAt` |
@@ -1553,3 +1554,20 @@ not start. The build that migrates takes the
 [copy before a migration](#copy-before-a-migration) first; [go
 back](#going-back-to-the-previous-build) with it (everything recorded since the
 copy is lost), or fix forward.
+
+## Gru's How it works drawings (migration 50)
+
+Migration 50 (`explainers`) adds one table
+([EXPLAINERS.md](./EXPLAINERS.md)):
+
+- `explainers (id, title, asked, sources, flow, created_at)`, keyed by `id`
+  (`exp-` and twelve lowercase hex digits, made by GC). `sources` and `flow`
+  are JSON; `asked` is the owner's question or null. A row is never
+  updated: a correction is a new drawing with a new id.
+  `LedgerApi.recordExplainer` parses the body before it writes and
+  `getExplainer` parses the row again on every read, so a row that no longer
+  parses is thrown by name, never served half-read.
+
+**Rolling back.** A build without migration 50 refuses this ledger when it
+opens it, as for every migration; take the
+[copy before a migration](#copy-before-a-migration) back, or fix forward.

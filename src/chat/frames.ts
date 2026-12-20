@@ -12,7 +12,7 @@
  * endpoint `/ws`, JSON text frames both directions. Client → server:
  * `auth` (first frame), `user`, and `control`. Server → client: `auth_ok`,
  * `context`, `control_result`, `ack`, `delta`, `tool`, `turn`, `error`,
- * and `user` (replays). Durable/logged frames carry a monotonic `seq`;
+ * `notice`, `explainer`, and `user` (replays). Durable/logged frames carry a monotonic `seq`;
  * context snapshots/events, control results, and fatal/transport errors are ephemeral.
  */
 
@@ -42,16 +42,20 @@ export const MAX_ATTACHMENTS_PER_MESSAGE = 8;
 export const MAX_ATTACHMENT_PATH_CHARS = 1024;
 export const MAX_ATTACHMENT_NAME_CHARS = 200;
 
-/** The FOR YOU rows an owner message can be about (2026-12-20): a
- * notification card (a decision, a notice, a Book of Lessons proposal) or a
- * ready pull request (`owner-pr:<job>`). */
-export type ChatAboutKind = 'notification' | 'pr';
+/** What an owner message can be about (2026-12-20): a FOR YOU row, either
+ * a notification card (a decision, a notice, a Book of Lessons proposal) or
+ * a ready pull request (`owner-pr:<job>`); or a step of one of Gru's "How it
+ * works" drawings (`explainer`, "Ask Gru about this step"). */
+export type ChatAboutKind = 'notification' | 'pr' | 'explainer';
 
-/** What the board sends: the row by id only. The server resolves the row's
- * facts and title itself; the browser never supplies card text. */
+/** What the page sends: the row or drawing by id only. The server resolves
+ * the facts and title itself; the browser never supplies card text. */
 export interface ChatAboutRef {
   readonly kind: ChatAboutKind;
   readonly id: string;
+  /** The drawing's step, by its id: required with kind `explainer`, refused
+   * with the other kinds. */
+  readonly step?: string;
 }
 
 /** What the log keeps: the reference plus the row's title as the server
@@ -62,6 +66,8 @@ export interface ChatAbout extends ChatAboutRef {
 
 export const MAX_ABOUT_ID_CHARS = 256;
 export const MAX_ABOUT_TITLE_CHARS = 300;
+/** A step id is a Blueprint slug: at most 64 characters. */
+export const MAX_ABOUT_STEP_CHARS = 64;
 
 export interface UserFrame {
   readonly type: 'user';
@@ -145,6 +151,22 @@ export interface NoticeFrame extends FrameStamp {
   readonly text: string;
   readonly seq: number;
 }
+
+/** One of Gru's "How it works" drawings, posted in the chat as a card
+ * (2026-12-20). Logged + replayed like a notice. The page reads the drawing
+ * itself (`GET /api/explainers/:id`) when it draws the card; `steps` counts
+ * the steps drawn by default (behind-the-scenes ones not counted). */
+export interface ExplainerFrame extends FrameStamp {
+  readonly type: 'explainer';
+  readonly id: string;
+  readonly title: string;
+  readonly steps: number;
+  readonly seq: number;
+}
+
+/** A drawing's id: `exp-` and twelve lowercase hex digits (src/explainers/explainer-doc.ts). */
+export const EXPLAINER_ID_PATTERN = /^exp-[0-9a-f]{12}$/u;
+export const MAX_EXPLAINER_TITLE_CHARS = 120;
 
 /** The notice under an owner message that a runtime unable to steer holds
  * until Gru's live turn ends. Byte-identical to the web contract's copy,
@@ -243,6 +265,7 @@ export type ServerFrame =
   | TurnFrame
   | ErrorFrame
   | NoticeFrame
+  | ExplainerFrame
   | ReplayedUserFrame
   | RefusedFrame
   | PingFrame;
@@ -310,7 +333,7 @@ function parseAttachments(
   return chips;
 }
 
-const ABOUT_KINDS: readonly ChatAboutKind[] = ['notification', 'pr'];
+const ABOUT_KINDS: readonly ChatAboutKind[] = ['notification', 'pr', 'explainer'];
 const REFUSAL_CODES: readonly UserRefusalCode[] = ['about_not_found', 'about_not_open', 'about_unreadable'];
 
 /** Validate an optional `about`: undefined (absent) and a valid reference
@@ -324,7 +347,15 @@ function parseAbout(value: unknown, withTitle: boolean): ChatAboutRef | ChatAbou
   if (!isRecord(value)) return null;
   if (!ABOUT_KINDS.includes(value.kind as ChatAboutKind)) return null;
   if (!isNonEmptyString(value.id) || value.id.length > MAX_ABOUT_ID_CHARS) return null;
-  const ref: ChatAboutRef = { kind: value.kind as ChatAboutKind, id: value.id };
+  // A drawing's step is named with it; no other kind has steps.
+  if (value.kind === 'explainer') {
+    if (!isNonEmptyString(value.step) || value.step.length > MAX_ABOUT_STEP_CHARS) return null;
+  } else if (value.step !== undefined) {
+    return null;
+  }
+  const ref: ChatAboutRef = value.kind === 'explainer'
+    ? { kind: 'explainer', id: value.id, step: value.step as string }
+    : { kind: value.kind as ChatAboutKind, id: value.id };
   if (!withTitle) return ref;
   if (!isNonEmptyString(value.title) || value.title.length > MAX_ABOUT_TITLE_CHARS) return null;
   return { ...ref, title: value.title };
@@ -497,6 +528,19 @@ export function parseServerFrame(raw: unknown): ServerFrame | null {
         ? { type: 'notice', text: value.text, seq: value.seq, ...stamp }
         : null;
     }
+    case 'explainer': {
+      const stamp = stampOf(value);
+      return stamp !== null &&
+        typeof value.id === 'string' &&
+        EXPLAINER_ID_PATTERN.test(value.id) &&
+        isNonEmptyString(value.title) &&
+        value.title.length <= MAX_EXPLAINER_TITLE_CHARS &&
+        isSeq(value.steps) &&
+        value.steps > 0 &&
+        isSeq(value.seq)
+        ? { type: 'explainer', id: value.id, title: value.title, steps: value.steps, seq: value.seq, ...stamp }
+        : null;
+    }
     case 'user':
       // Server→client user frames appear in reconnect replays (they carry
       // seq) so a fresh page restores both sides of the conversation —
@@ -583,6 +627,7 @@ export type UnseqedFrame =
   | Omit<ToolFrame, 'seq' | 'at'>
   | Omit<TurnFrame, 'seq' | 'at'>
   | Omit<NoticeFrame, 'seq' | 'at'>
+  | Omit<ExplainerFrame, 'seq' | 'at'>
   | { readonly type: 'error'; readonly message: string }
   | Omit<ReplayedUserFrame, 'seq' | 'at'>;
 

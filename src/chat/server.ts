@@ -25,6 +25,7 @@ import {
   type ErrorFrame,
   type LoggedFrame,
   type ServerFrame,
+  type UnseqedFrame,
   type UserFrame,
   type ChatAboutRef,
 } from './frames.js';
@@ -52,6 +53,8 @@ const CHAT_OWNER = 'chat';
 const MAX_CONTROL_MESSAGE_CHARS = 240;
 const MAX_DEFERRED_CONTROL_FRAMES = 128;
 const MAX_PENDING_NOTICES = 128;
+/** What the reset queue holds: a notice or a drawing's card. */
+type PendingFrame = Extract<UnseqedFrame, { readonly type: 'notice' | 'explainer' }>;
 /** Wording shared (byte for byte) with the web view's immediate band line,
  * which uses it to dedupe the logged echo (GH-105). */
 function failedControlNoticeText(action: ControlAction, code: ControlResultCode | undefined, message: string | undefined): string {
@@ -195,6 +198,9 @@ export interface ChatServer {
   /** Surface a product notice in the chat stream (E7, SPEC ruling 13 —
    * action-required items Gru surfaces in chat). Logged + replayed. */
   surfaceNotice(text: string, onPersist?: () => void): boolean;
+  /** Post a How it works drawing's card (2026-12-20): logged + replayed,
+   * exactly where and when a notice would be. False when refused. */
+  surfaceExplainer(card: { readonly id: string; readonly title: string; readonly steps: number }): boolean;
   /** Start an awareness turn when the lane is idle (the awareness layer's
    * wake sink calls this). Coalesced: a request arriving mid-turn or
    * mid-wake is served by one trailing turn, never as a mid-turn steer.
@@ -367,7 +373,10 @@ export function createChatServer(options: ChatServerOptions): ChatServer {
   // Awareness delivery is accepted at the durable turn_start frame, not at the end of
   // a potentially long-running prompt. Only the owning handle may accept it.
   let acceptAwarenessTurn: { source: AgentHandle; accept: () => void } | null = null;
-  const pendingNotices: Array<{ readonly text: string; readonly onPersist?: () => void }> = [];
+  /** Durable frames raised while New chat commits its replay floor: a
+   * notice, or a How it works drawing's card. Logged once the floor is set,
+   * so they land in the new chat. */
+  const pendingNotices: Array<{ readonly frame: PendingFrame; readonly onPersist?: () => void }> = [];
   /** callId → tool name, for tool_end frames (the contract carries names). */
   const openCalls = new Map<string, string>();
 
@@ -516,7 +525,7 @@ export function createChatServer(options: ChatServerOptions): ChatServer {
         // ABOVE the replay floor this advance just lifted, so a reconnect
         // replays the cause instead of an unexplained empty chat.
         if (boundaryNotice !== null && pendingNotices.length < MAX_PENDING_NOTICES) {
-          pendingNotices.push({ text: boundaryNotice });
+          pendingNotices.push({ frame: { type: 'notice', text: boundaryNotice } });
         }
       } catch (error) {
         try {
@@ -726,10 +735,31 @@ export function createChatServer(options: ChatServerOptions): ChatServer {
     return seqed;
   }
 
+  /** Log a notice or a drawing's card into the active chat outside a turn,
+   * or hold it while New chat commits its replay floor (so it can never be
+   * logged below that floor). False when refused: disposed, or the held
+   * queue is full. */
+  function surfaceDurable(frame: PendingFrame, onPersist?: () => void): boolean {
+    if (disposed) return false;
+    if (controlState === 'resetting' || boundarySessionMissing) {
+      if (pendingNotices.length >= MAX_PENDING_NOTICES) {
+        log('warn', 'rejecting notice because the reset notice queue is full', { type: frame.type });
+        return false;
+      }
+      pendingNotices.push({ frame, ...(onPersist !== undefined ? { onPersist } : {}) });
+      return true;
+    }
+    // Logged first (the log is the source of replay), broadcast second —
+    // the standard emitLogged contract. Neither opens a turn.
+    emitLogged(frame);
+    onPersist?.();
+    return true;
+  }
+
   function flushPendingNotices(): void {
     for (const notice of pendingNotices.splice(0)) {
       try {
-        emitLogged({ type: 'notice', text: notice.text });
+        emitLogged(notice.frame);
         notice.onPersist?.();
       } catch (error) {
         log('error', 'failed to persist a deferred Gru notice', {
@@ -2188,22 +2218,16 @@ export function createChatServer(options: ChatServerOptions): ChatServer {
     },
 
     surfaceNotice(text: string, onPersist?: () => void): boolean {
-      if (disposed || text === '') return false;
-      if (controlState === 'resetting' || boundarySessionMissing) {
-        // New chat commits its replay floor while resetting. Delay notices so
-        // an action-required alert can never be logged below that floor.
-        if (pendingNotices.length >= MAX_PENDING_NOTICES) {
-          log('warn', 'rejecting notice because the reset notice queue is full', {});
-          return false;
-        }
-        pendingNotices.push({ text, ...(onPersist !== undefined ? { onPersist } : {}) });
-        return true;
-      }
-      // Logged first (the log is the source of replay), broadcast second —
-      // the standard emitLogged contract. A notice never opens a turn.
-      emitLogged({ type: 'notice', text });
-      onPersist?.();
-      return true;
+      if (text === '') return false;
+      return surfaceDurable({ type: 'notice', text }, onPersist);
+    },
+
+    surfaceExplainer(card: { readonly id: string; readonly title: string; readonly steps: number }): boolean {
+      // A drawing's card behaves as a notice raised outside a turn: logged
+      // into the active chat whether or not Gru runs or a page is open
+      // (a page opened later replays it), held while New chat commits its
+      // floor so it lands in the new chat, and refused once disposed.
+      return surfaceDurable({ type: 'explainer', id: card.id, title: card.title, steps: card.steps });
     },
 
     wakeAwareness(): void {

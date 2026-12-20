@@ -21,6 +21,7 @@ import { paintRoomTabCounts } from './ui/room-tab-counts.js';
 import { applyTheme, getTheme, setTheme } from './theme.js';
 import { clearBanner, showBanner } from './ui/banner.js';
 import { ChatView, renderConnectionDot } from './ui/chat.js';
+import { ExplainerClient } from './lib/explainer-client.js';
 import { BoardView } from './ui/board.js';
 import { CommandBar, renderChatOnline } from './ui/command-bar.js';
 import { CONSOLE_QUERY, ConsoleShell, type ChatPaneHandle } from './ui/console.js';
@@ -271,6 +272,14 @@ function startChat(token: string): void {
   chatView.bindAttach({
     browse: (path) => attachClient.browse(path),
     upload: async (file) => attachClient.upload(file.name, await readFileBytes(file)),
+  });
+  // Gru's "How it works" drawings: their cards read the drawing with this
+  // pairing's token and ask about a step through this pairing's chat.
+  const explainers = new ExplainerClient({ token, host: location.host, secure });
+  chatView.bindDrawings({
+    read: (id) => explainers.get(id),
+    ask: askGru,
+    openChat: () => consoleShell.openChat(),
   });
   intakeView ??= new IntakeView(mustGet('intake-mount'), chatView, {
     getItem: (key) => window.sessionStorage.getItem(key),
