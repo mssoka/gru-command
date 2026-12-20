@@ -1224,7 +1224,9 @@ body.plan-deck-open { overflow: hidden; }
    is. The right column moves with the page: folded, the Blueprint fits
    what FOR YOU leaves of the window (plan-for-you.css); an answer open
    under its row lengthens the page, and Margo stays where she is. Her
-   pane never moves as the page scrolls: it sticks where it starts. */
+   pane never moves as the page scrolls: it sticks where it starts, 16px
+   under the bar and 16px above the window's foot, the same box as BUILD's
+   chat pane (components.css, .console__chat). */
 @media (min-width: 1100px) {
   .plan-room { height: auto; min-height: 0; }
   .plan-room__panes {
@@ -1271,8 +1273,6 @@ body.plan-deck-open { overflow: hidden; }
     box-shadow: var(--shadow-card);
   }
 }
-/* The boundary follows the pointer directly while dragged; a key or a
-   reset moves it as BUILD's does. */
 /* Up to 1440px the Blueprint gives up some of its own padding: Margo at
    BUILD's 420px left a 1280px window's build plan 20px short of three
    220px waves side by side (review 2026-12-19: 1280 keeps its columns),
@@ -1281,6 +1281,8 @@ body.plan-deck-open { overflow: hidden; }
   .plan-room__panes > .plan-doc { padding-inline: 8px; }
   .plan-room__panes > .plan-doc > .plan-chapter { padding-inline: 16px; }
 }
+/* The boundary follows the pointer directly while dragged; a key or a
+   reset moves it as BUILD's does. */
 @media (min-width: 1100px) and (prefers-reduced-motion: no-preference) {
   .plan-room__panes { transition: grid-template-columns 0.18s ease; }
   .plan-room[data-pane-dragging] .plan-room__panes { transition: none; }

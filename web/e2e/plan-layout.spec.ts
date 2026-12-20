@@ -115,6 +115,53 @@ test('at 1440 by 900 PLAN is BUILD\'s layout: Margo\'s pane on the left where BU
   expect([talk.left, talk.width, plan['#plan-splitter']!.left]).toEqual([build['#chat-view']!.left, build['#chat-view']!.width, build['#splitter-chat']!.left]);
 });
 
+test('PLAN\'s Margo pane and BUILD\'s chat pane are the same box at 1440 by 900: the same top, left, width and foot at the top of the page and scrolled, 16px under the bar and 16px above the window\'s foot (owner 2026-12-20, "1 cohesive app")', async ({ page }) => {
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  await page.setViewportSize({ width: 1440, height: 900 });
+  const planId = await planWithOneRow(page);
+  // The same stored chat width on both pages.
+  await page.evaluate(() => localStorage.setItem('gru-pane-sizes', JSON.stringify({ cockpit: { chat: 460, rail: 280 } })));
+  await page.reload();
+  await expect(page.locator('#plan-turn')).toHaveText('ready');
+  await control(page, `/__plan-board?plan=${planId}&key=board-layout&releases=shared-list,barcode-scanning`);
+  await expect(forYouRow(page, 'board')).toBeVisible();
+  const pane = async (selector: string): Promise<readonly number[]> => {
+    const box = (await boxes(page, [selector]))[selector]!;
+    return [box.left, box.top, box.width, box.bottom];
+  };
+  const scrolledTo = async (y: number): Promise<void> => {
+    await page.evaluate((to) => window.scrollTo(0, to), y);
+    await expect.poll(() => page.evaluate(() => window.scrollY)).toBe(y);
+    await settled(page);
+  };
+  await expect.poll(async () => (await pane('#plan-talk'))[2]).toBe(460);
+  await scrolledTo(0);
+  const planTop = await pane('#plan-talk');
+  const planBar = await page.evaluate(() => document.getElementById('command-bar')!.offsetHeight);
+  await forYouAct(page, 'board').click();
+  await expect(page.locator('#plan-for-you .plan-fy__board .plan-board')).toBeVisible();
+  await scrolledTo(600);
+  const planScrolled = await pane('#plan-talk');
+
+  await page.goto('/');
+  await expect(page.locator('#chat-view')).toBeVisible();
+  await expect(page.locator('#board-view')).toBeVisible();
+  // No banner shows ("Connecting to Gru…" has gone).
+  await expect(page.locator('#banners > *')).toHaveCount(0);
+  // The bar takes its shape by fit a moment after the first paint. Then
+  // the two bars are one height: BUILD's two-line health pill no longer
+  // makes its bar 4px taller than PLAN's.
+  await expect.poll(() => page.evaluate(() => document.getElementById('command-bar')!.offsetHeight), { message: 'BUILD\'s bar is PLAN\'s height' }).toBe(planBar);
+  await expect.poll(async () => (await pane('#chat-view'))[2]).toBe(460);
+  await scrolledTo(0);
+  const buildTop = await pane('#chat-view');
+  await scrolledTo(600);
+  const buildScrolled = await pane('#chat-view');
+
+  const expected = [20, planBar + 16, 460, 900 - 16];
+  expect({ planTop, planScrolled, buildTop, buildScrolled }).toEqual({ planTop: expected, planScrolled: expected, buildTop: expected, buildScrolled: expected });
+});
+
 test('a board open under its row: the wheel over the Blueprint, the road, the chapter, the band, the board and Margo scrolls the page, and Margo\'s pane does not move (owner 2026-12-20)', async ({ page }) => {
   await page.emulateMedia({ reducedMotion: 'reduce' });
   await page.setViewportSize({ width: 1440, height: 900 });
