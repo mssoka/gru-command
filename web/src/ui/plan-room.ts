@@ -45,6 +45,8 @@ import { PlanPictureShelf } from './plan-pictures.js';
 import { mountPlanStageStrip, planStageRows, type PlanStageStrip } from './plan-stage-strip.js';
 import { PlanChapters, chapterOfPlace, openingChapter, type ChapterDot, type ChapterKey } from './plan-chapters.js';
 import { PlanForYouBand } from './plan-for-you.js';
+import { PlanStandingBand } from './plan-standing.js';
+import { allMergedOffer, buildingWords, foldsByItself, heistsToApprove, planStanding, standingFoldKey, standingWords, type PlanStandingView } from '../lib/plan-standing.js';
 import { approvalAnswerWords, approvalLeavesSome, pickerCountWords, planOwnerRows, roomCounts, type RoomCounts } from '../lib/plan-for-you.js';
 import { liveOwnerRows, type OwnerRow } from '../lib/owner-band.js';
 import { confirmModal } from './modal.js';
@@ -281,15 +283,15 @@ export function waitingQuestions(questions: readonly PlanQuestionJson[]): readon
   return [...active, ...parked];
 }
 
-/** "All 5 heists merged. Archive this plan to take it off PLANS." once the
- * plan's build has heists and every one is merged (the Build plan step's
- * "all 5 merged"); null otherwise. It only offers: nothing is archived
- * without the owner's press. */
-export function allMergedOffer(build: BuildSummary | null): string | null {
-  if (build === null || build.unreadable || build.total === 0 || build.merged !== build.total) return null;
-  const merged = build.total === 1 ? 'Its one heist is merged.' : `All ${build.total} heists merged.`;
-  return `${merged} Archive this plan to take it off PLANS.`;
-}
+/** The words a plan done says, and where its Archive offer is: the
+ * standing band's (web/src/lib/plan-standing.ts). */
+export { allMergedOffer };
+
+/** Where this browser keeps the owner's own Read / Fold the Blueprint, per
+ * plan, with the standing it was chosen in. */
+export const READER_FOLD_KEY = 'gru-plan-reader';
+/** Plans whose choice is kept: the oldest goes past this. */
+const READER_FOLD_PLANS = 20;
 
 /** Heists whose work goes on after the plan is archived: handed over, not
  * merged, not stopped, not held. */
@@ -470,15 +472,21 @@ export class PlanRoomView {
   /** A phone's Margo | Blueprint switch. */
   private readonly viewSwitch: HTMLElement;
   /** Archive, at the right of the second header row before Challenge it,
-   * on a plan not archived; the offer line, once every heist is merged, on
-   * the Build plan chapter (and again on the end card). */
+   * on a plan not archived; once every heist is merged the standing band
+   * says the plan is done and has its own Archive. */
   private readonly archiveRow: HTMLElement;
-  private readonly archiveOffer: HTMLElement;
   private readonly archiveButton: HTMLButtonElement;
   /** An archive this page sent has not answered yet. */
   private archiving = false;
-  /** The end card's Archive, while it offers it. */
-  private endArchive: HTMLButtonElement | null = null;
+  /** Where an approved plan stands, at the top of the Blueprint (owner
+   * 2026-12-20): Plan approved, Being built or Built. */
+  private readonly standingBand: PlanStandingBand;
+  /** The reading walk of the plan shown while it has a standing band:
+   * folded or not, for the standing it was decided in (`standingFoldKey`).
+   * A link that opens the walk leaves the key; a new key decides again. */
+  private reader: { readonly planId: string; readonly key: string; folded: boolean } | null = null;
+  /** What the band last drew, to draw it again when the walk opens. */
+  private bandDrawn: { readonly planId: string; readonly words: ReturnType<typeof standingWords>; readonly said: string } | null = null;
   /** The Blueprint's first header row: Where this stands, then the notes
    * to send and a Challenge's findings to sort, when there are. */
   private readonly waitRow: HTMLElement;
@@ -863,12 +871,18 @@ export class PlanRoomView {
     this.notesRow.type = 'button';
     this.notesRow.id = 'plan-notes-waiting';
     this.notesRow.hidden = true;
-    this.notesRow.addEventListener('click', () => { this.blueprint.showNotes(); });
+    this.notesRow.addEventListener('click', () => {
+      this.chapters.unfold();
+      this.blueprint.showNotes();
+    });
     this.challengeRow = el('button', 'pp-btn pp-btn--secondary plan-sm plan-doc__aside plan-doc__aside--challenge');
     this.challengeRow.type = 'button';
     this.challengeRow.id = 'plan-challenge-waiting';
     this.challengeRow.hidden = true;
-    this.challengeRow.addEventListener('click', () => { this.challenge.focusCard(); });
+    this.challengeRow.addEventListener('click', () => {
+      this.chapters.unfold();
+      this.challenge.focusCard();
+    });
     this.conflictQueue = el('span', 'lbl plan-doc__queue');
     this.conflictQueue.id = 'plan-conflict-queue';
     this.conflictQueue.hidden = true;
@@ -891,9 +905,6 @@ export class PlanRoomView {
     this.archiveButton.id = 'plan-archive-open';
     this.archiveButton.addEventListener('click', () => void this.confirmArchive());
     this.archiveRow.append(this.archiveButton);
-    this.archiveOffer = el('p', 'plan-archive__offer');
-    this.archiveOffer.id = 'plan-archive-offer';
-    this.archiveOffer.hidden = true;
     const versionRow = el('div', 'plan-doc__row plan-doc__row--version');
     versionRow.append(docHeadline, el('span', 'plan-doc__spacer'), this.archiveRow, this.research.head, this.challenge.head);
     const docHead = el('div', 'plan-doc__head');
@@ -913,8 +924,6 @@ export class PlanRoomView {
         this.chapters.reveal(target);
       },
     });
-    // The all-merged offer opens the Build plan chapter.
-    this.docBody.append(this.archiveOffer);
     this.chapters = new PlanChapters({
       body: this.docBody,
       version: () => this.view?.blueprint?.revision ?? null,
@@ -924,6 +933,18 @@ export class PlanRoomView {
         // put away, not left pressed over it.
         if (ending) this.drawAlone(() => this.blueprint.endComparing());
       },
+      // A link, What changed? or an earlier version opened the walk: it
+      // stays open until the owner folds it or the standing changes.
+      onUnfold: () => this.readerOpened(),
+    });
+    this.standingBand = new PlanStandingBand({
+      toggle: () => this.toggleReader(),
+      changePlan: () => this.changePlan(),
+      goApprove: () => {
+        this.showPane('doc');
+        this.blueprint.showApprove();
+      },
+      archive: () => void this.confirmArchive(),
     });
     // A phase-1 Blueprint is one text: what was decided is listed under it,
     // as a document lists it in its Decisions chapter.
@@ -934,11 +955,13 @@ export class PlanRoomView {
     this.decidedList.id = 'plan-decided';
     this.decidedBox.append(this.decidedHead, this.decidedList);
     this.chapters.panel.append(this.decidedBox);
-    doc.append(docHead, this.challenge.stage, this.research.stage, this.chapters.road, this.chapters.card);
+    doc.append(this.standingBand.root, docHead, this.challenge.stage, this.research.stage, this.chapters.road, this.chapters.card);
     this.challenge.keepInPlace(doc);
     // The pane's heading names an earlier revision while the page shows one.
     this.docBody.addEventListener(BLUEPRINT_SHOWN_EVENT, (event) => {
       this.shownRevision = (event as CustomEvent<number | null>).detail;
+      // An earlier version is read page by page: the walk opens.
+      if (this.shownRevision !== null) this.chapters.unfold();
       this.docTitle.textContent = blueprintPaneTitle(this.view?.blueprint?.revision ?? null, this.shownRevision);
       this.updateBoards();
     });
@@ -1262,6 +1285,8 @@ export class PlanRoomView {
       const at = this.cardFor;
       if (at !== null) {
         if (this.view !== null && this.view.questions.some((question) => question.key === at && question.status !== 'withdrawn')) {
+          // A card's link leads into the Blueprint: the walk is open behind it.
+          this.chapters.unfold();
           this.openDeck(at);
           // Its FOR YOU row shows under the deck, past BUILD's window if
           // need be, once BUILD's rows are read (drawForYou).
@@ -2648,6 +2673,8 @@ export class PlanRoomView {
     this.conflictQueue.hidden = queued === 0;
     this.conflictQueue.textContent = queued === 0 ? '' : `${queued} ${queued === 1 ? 'report waits' : 'reports wait'} for a free place in the order reported.`;
     this.stageStrip.update(view, build?.summary ?? null);
+    // The standing band reads the facts the strip just drew from.
+    this.renderStanding(view);
     this.notesRow.hidden = toSend === 0;
     this.notesRow.textContent = traySummary(toSend);
     this.notesRow.title = 'In Your notes, under each chapter';
@@ -2760,6 +2787,8 @@ export class PlanRoomView {
     }
     if (this.chapterFor === planId || view.blueprint === null) return;
     this.chapterFor = planId;
+    // Folded, Build plan is on screen already, under the standing band.
+    if (this.chapters.folded) return;
     const approved = this.build?.planId === planId && this.build.approvals.length > 0;
     this.chapters.show(openingChapter(approved), { focus: 'none' });
   }
@@ -2817,10 +2846,9 @@ export class PlanRoomView {
   }
 
   /** The end card's rows: what waits on the owner, then the build plan's
-   * state, and where Archive's offer goes once every heist is merged
-   * (feat/plan-archive). */
+   * state. Only a plan with no heist handed over has an end card: once one
+   * is, the standing band says all it said (owner 2026-12-20). */
   private fillEnd(into: HTMLElement): void {
-    this.endArchive = null;
     const view = this.view;
     if (view === null) return;
     const planning = view.plan.status === 'planning';
@@ -2887,49 +2915,156 @@ export class PlanRoomView {
     const summary = standing?.summary ?? null;
     const word = planStageRows(view, summary).find((row) => row.id === 'build')?.word ?? null;
     build.append(el('b', '', word === null ? 'Build plan.' : `Build plan · ${word}.`));
-    const building = (standing?.build.status?.heists ?? []).filter((heist) => heist.state === 'working')
-      .map((heist) => doc.build!.heists.find((candidate) => candidate.key === heist.key)?.title ?? heist.key);
+    const building = standing === null ? [] : this.workingTitles(standing);
     if (summary?.approvable === true && planning) build.append(' It is ready for you to approve.');
-    else if (building.length === 1) build.append(` A minion is building ${building[0]}.`);
+    else if (building.length === 1) build.append(` ${buildingWords(building)}`);
     else if (planning && standing !== null && view.plan.repo === null && standing.build.repo === null && (standing.build.newRepository ?? null) === null && summary?.started !== true) {
       // Why it can't be approved yet, as Approve says it.
       build.append(` ${view.plan.name} has no repository yet, so its build can't start.`);
     }
-    else if (building.length > 1) build.append(` Minions are building ${building.slice(0, -1).join(', ')} and ${building.at(-1)}.`);
+    else if (building.length > 1) build.append(` ${buildingWords(building)}`);
     const see = el('button', 'pp-btn pp-btn--secondary plan-sm plan-chapter__end-act', 'See the build plan');
     see.type = 'button';
     see.dataset['focus'] = 'end:build';
     see.addEventListener('click', () => this.chapters.show('build', { focus: 'heading', slide: 'back' }));
     build.append(el('span', 'plan-chapter__spacer'), see);
     into.append(build);
-    // Once every heist is merged, Archive's offer under the build's state.
-    const words = planning ? allMergedOffer(summary) : null;
-    if (words === null) return;
-    const offer = el('div', 'plan-chapter__end-row plan-chapter__end-archive');
-    offer.id = 'plan-end-archive';
-    offer.dataset['tone'] = 'calm';
-    const archive = el('button', 'pp-btn pp-btn--secondary plan-sm plan-chapter__end-act', 'Archive plan');
-    archive.type = 'button';
-    archive.dataset['focus'] = 'end:archive';
-    archive.disabled = this.archiving;
-    archive.addEventListener('click', () => void this.confirmArchive());
-    this.endArchive = archive;
-    offer.append(el('span', '', words), el('span', 'plan-chapter__spacer'), archive);
-    into.append(offer);
   }
 
-  /** Archive in the second header row on a plan not archived, with the
-   * offer line on the Build plan chapter when the Build plan step says
-   * every heist is merged. */
+  /** The titles of the heists a minion has now, in the build plan's order. */
+  private workingTitles(standing: NonNullable<ReturnType<PlanRoomView['buildStanding']>>): readonly string[] {
+    return (standing.build.status?.heists ?? []).filter((heist) => heist.state === 'working')
+      .map((heist) => standing.doc.build.heists.find((candidate) => candidate.key === heist.key)?.title ?? heist.key);
+  }
+
+  /** Where the plan shown stands (web/src/lib/plan-standing.ts), from the
+   * facts "Where this stands" reads: its build as the cards read it. */
+  private standingOf(view: PlanViewJson): { readonly now: PlanStandingView; readonly standing: ReturnType<PlanRoomView['buildStanding']> } {
+    const standing = this.buildStanding(view);
+    const now = planStanding({
+      planning: view.plan.status === 'planning',
+      blueprintRevision: view.blueprint?.revision ?? 0,
+      shape: view.blueprint?.format === 2 ? view.blueprint.document.shape : null,
+      build: standing?.summary ?? null,
+      heists: standing?.build.status?.heists ?? [],
+      approvals: standing?.build.approvals ?? [],
+    });
+    return { now, standing };
+  }
+
+  /** The standing band at the top of the Blueprint, and the walk folded or
+   * not by it (owner 2026-12-20). An open plan, an archived one, one whose
+   * build GC can't read: no band, no fold, the end card as before. */
+  private renderStanding(view: PlanViewJson): void {
+    const planId = view.plan.id;
+    const { now, standing } = this.standingOf(view);
+    if (now.standing === 'open' || standing === null || standing.summary === null) {
+      this.reader = null;
+      this.bandDrawn = null;
+      this.chapters.setEndless(false);
+      this.chapters.fold(false);
+      this.standingBand.update(planId, null);
+      return;
+    }
+    const revision = view.blueprint?.revision ?? 0;
+    const key = standingFoldKey(now, revision);
+    if (this.reader === null || this.reader.planId !== planId || this.reader.key !== key) {
+      this.reader = { planId, key, folded: this.storedFold(planId, key) ?? foldsByItself(now) };
+    }
+    // No Finish and no end card: the band says what the end card said.
+    this.chapters.setEndless(true);
+    this.applyFold(this.reader.folded);
+    const words = standingWords({
+      view: now,
+      build: standing.summary,
+      handedOver: (standing.build.status?.heists ?? []).filter((heist) => heist.state !== 'planned').length,
+      building: this.workingTitles(standing),
+      toApprove: now.moreToApprove ? heistsToApprove(standing.doc.build, standing.build) : 0,
+      blueprintRevision: revision,
+    });
+    this.bandDrawn = { planId, words, said: [now.standing, now.moreToApprove, now.changing].join(':') };
+    this.drawBand();
+  }
+
+  private drawBand(): void {
+    const drawn = this.bandDrawn;
+    if (drawn === null) return;
+    this.standingBand.update(drawn.planId, { words: drawn.words, folded: this.chapters.folded, said: drawn.said, archiving: this.archiving });
+  }
+
+  /** Fold the walk away, back at the latest version with What changed? put
+   * away (the band and the build plan are about the plan as it stands), or
+   * open it where it is. */
+  private applyFold(folded: boolean): void {
+    if (folded === this.chapters.folded) return;
+    if (folded) this.drawAlone(() => this.blueprint.showLatest());
+    this.chapters.fold(folded);
+  }
+
+  /** Read the Blueprint / Fold the Blueprint: the owner's own choice, kept
+   * for this plan in this browser while the standing stays as it is. The
+   * focus stays on the toggle. */
+  private toggleReader(): void {
+    const reader = this.reader;
+    if (reader === null) return;
+    reader.folded = !this.chapters.folded;
+    this.storeFold(reader.planId, reader.key, reader.folded);
+    this.applyFold(reader.folded);
+    this.drawBand();
+  }
+
+  /** A link, What changed? or an earlier version opened the walk: it stays
+   * open (not kept: a reload folds it again by the owner's choice). */
+  private readerOpened(): void {
+    if (this.reader !== null) this.reader.folded = false;
+    this.drawBand();
+  }
+
+  /** Change the plan: the focus in Margo's composer (her pane first, on a
+   * phone, as its switch shows it). The composer is hers, unchanged. */
+  private changePlan(): void {
+    if (window.matchMedia(PHONE_QUERY).matches) this.showPane('talk');
+    this.composeInput.focus();
+  }
+
+  /** The owner's stored Read / Fold for `planId`, when it was chosen in the
+   * standing `key`; null otherwise (or when the store can't be read). */
+  private storedFold(planId: string, key: string): boolean | null {
+    const entry = this.foldStore()[planId];
+    return entry !== undefined && entry.at === key ? entry.folded : null;
+  }
+
+  private storeFold(planId: string, key: string, folded: boolean): void {
+    const { [planId]: _old, ...rest } = this.foldStore();
+    const kept = Object.entries(rest).slice(-(READER_FOLD_PLANS - 1));
+    this.storage.setItem(READER_FOLD_KEY, JSON.stringify(Object.fromEntries([...kept, [planId, { at: key, folded }]])));
+  }
+
+  private foldStore(): Readonly<Record<string, { readonly at: string; readonly folded: boolean }>> {
+    const raw = this.storage.getItem(READER_FOLD_KEY);
+    if (raw === null) return {};
+    // A choice written by an older page, or edited by hand, is no choice:
+    // the reader folds by the standing, as with none stored.
+    try {
+      const parsed: unknown = JSON.parse(raw);
+      if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) return {};
+      return Object.fromEntries(Object.entries(parsed as Record<string, unknown>).filter((entry): entry is [string, { at: string; folded: boolean }] => {
+        const value = entry[1] as { at?: unknown; folded?: unknown } | null;
+        return typeof value === 'object' && value !== null && typeof value.at === 'string' && typeof value.folded === 'boolean';
+      }));
+    } catch {
+      return {};
+    }
+  }
+
+  /** Archive in the second header row on a plan not archived; the band's
+   * own Archive once the plan is done. */
   private renderArchive(): void {
     const view = this.view;
     const open = view !== null && view.plan.status === 'planning';
     this.archiveRow.hidden = !open;
-    const offer = open ? allMergedOffer(this.buildStanding(view)?.summary ?? null) : null;
-    this.archiveOffer.hidden = offer === null;
-    this.archiveOffer.textContent = offer ?? '';
     this.archiveButton.disabled = this.archiving;
-    if (this.endArchive !== null) this.endArchive.disabled = this.archiving;
+    this.standingBand.setArchiving(this.archiving);
   }
 
   /** Archive's confirm, in GC's themed dialog: what archiving does to this
@@ -2939,9 +3074,10 @@ export class PlanRoomView {
     const view = this.view;
     if (view === null || view.plan.status !== 'planning' || this.archiving) return;
     const planId = view.plan.id;
-    // The end card's offer, or the header's button: a refusal puts the
-    // focus back on the one it came from.
-    const fromEnd = this.endArchive !== null && document.activeElement === this.endArchive;
+    // The band's Archive, or the header's button: a refusal puts the focus
+    // back on the one it came from.
+    const bandArchive = this.standingBand.archiveButton;
+    const fromBand = document.activeElement === bandArchive;
     const words = archiveWords(view.plan.name, archiveEffects(view, this.build?.planId === planId ? this.build : null, this.buildError));
     const accepted = await confirmModal({
       glyph: '🗄️', title: words.title, body: words.body, points: words.points, confirmLabel: 'Archive it', cancelLabel: 'Keep it open',
@@ -2967,14 +3103,14 @@ export class PlanRoomView {
       // The browser dropped the focus to the page while Archive was
       // disabled: it goes back to Archive, to try again or move on from.
       if (document.activeElement === null || document.activeElement === document.body) {
-        const again = fromEnd && this.endArchive?.isConnected === true ? this.endArchive : this.archiveButton;
+        const again = fromBand && !bandArchive.hidden && this.standingBand.root.hidden === false ? bandArchive : this.archiveButton;
         again.focus({ preventScroll: true });
       }
       return;
     }
     // The button goes with the plan's open state: the focus moves to the
     // Blueprint pane it stood in, not to the page's start.
-    const hadFocus = document.activeElement === this.archiveButton || document.activeElement === this.endArchive || document.activeElement === document.body;
+    const hadFocus = document.activeElement === this.archiveButton || document.activeElement === bandArchive || document.activeElement === document.body;
     this.renderAll();
     if (hadFocus) this.docPane.focus({ preventScroll: true });
     void this.readPlans();

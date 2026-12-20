@@ -478,7 +478,8 @@
   clip-path: inset(50%);
   white-space: nowrap;
 }
-.plan-chapter__back[hidden] { display: none; }
+.plan-chapter__back[hidden],
+.plan-chapter__next[hidden] { display: none; }
 .plan-doc__status:empty { display: none; }
 .plan-doc__status { color: var(--band-needs-you-ink); font-weight: 700; font-size: 13px; }
 .plan-page .pp-btn.plan-sm { padding: 6px 14px; font-size: 13px; }
@@ -563,9 +564,130 @@
   border-radius: 10px;
   box-shadow: none;
 }
-.plan-chapter__body[data-chapter]:not([data-chapter='build']) > .plan-archive__offer { display: none; }
 @media (max-width: 640px), (pointer: coarse) {
   .plan-archive__btn { min-height: 44px; }
+}
+
+/* ── The standing band (owner 2026-12-20): at the top of the Blueprint
+   once a build plan is approved. Green for Plan approved and Built (good
+   news, done), yellow while it is being built (in motion), coral only for
+   a count of heists that stopped or are held. A FOR YOU row's look: the
+   colour on a strip at its left, calm body. Nothing in it scrolls or
+   sticks; its height changes only with what it says. ── */
+.plan-standing {
+  display: grid;
+  gap: 6px;
+  min-width: 0;
+  padding: 10px 14px 12px 16px;
+  border: var(--outline-thin);
+  border-left: 12px solid var(--done);
+  border-radius: var(--radius-md);
+  background: var(--soft);
+  color: var(--ink);
+}
+.plan-standing[hidden] { display: none; }
+.plan-standing[data-tone='work'] { border-left-color: var(--work); }
+.plan-standing__top {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 10px;
+  min-width: 0;
+}
+.plan-standing__mark {
+  display: inline-grid;
+  place-items: center;
+  flex: none;
+  width: 26px;
+  height: 26px;
+  box-sizing: border-box;
+  border: var(--outline-thin);
+  border-radius: 50%;
+  background: var(--done);
+  color: var(--on-state);
+  font-size: 14px;
+  font-weight: 900;
+  line-height: 1;
+}
+/* In motion: a dot that pulses, still under reduced motion (FOR YOU's). */
+.plan-standing__mark[data-tone='work'] { background: var(--work); }
+.plan-standing__mark[data-tone='work']::after {
+  content: '';
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  background: var(--on-state);
+}
+@media (prefers-reduced-motion: no-preference) {
+  .plan-standing__mark[data-tone='work']::after { animation: conn-pulse 1.6s ease-in-out infinite; }
+}
+.plan-standing__head {
+  margin: 0;
+  min-width: 0;
+  font-size: 17px;
+  font-weight: 800;
+  line-height: 1.3;
+}
+.plan-standing__version { color: var(--muted); font-size: 14px; font-weight: 700; }
+.plan-standing__stopped.pp-chip {
+  border: var(--outline-thin);
+  background: var(--alert);
+  color: var(--on-state);
+  font-size: 12px;
+  font-weight: 800;
+}
+.plan-standing__stopped[hidden] { display: none; }
+.plan-standing__says,
+.plan-standing__line {
+  margin: 0;
+  max-width: 72ch;
+  font-size: 14.5px;
+  font-weight: 600;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+}
+/* Once the plan is done: its words, in the band's own ink (an offer that
+   stays open, never an alarm). */
+.plan-standing .plan-archive__offer { color: var(--ink); background: transparent; }
+.plan-standing__says[hidden],
+.plan-standing__line[hidden] { display: none; }
+.plan-standing__line {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 12px;
+  max-width: none;
+}
+.plan-standing__line-words { max-width: 72ch; }
+.plan-standing__acts {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 10px;
+  margin-top: 2px;
+  min-width: 0;
+}
+.plan-standing__archive[hidden] { display: none; }
+.plan-standing__chevron::before { content: ' ▾'; }
+.plan-standing__toggle[aria-expanded='true'] .plan-standing__chevron::before { content: ' ▴'; }
+.plan-standing__hint {
+  min-width: 0;
+  flex: 1 1 22ch;
+  color: var(--muted);
+  font-size: 12.5px;
+  font-weight: 600;
+  line-height: 1.35;
+}
+.plan-standing__voice {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+@media (max-width: 640px), (pointer: coarse) {
+  .plan-standing .pp-btn.plan-sm { min-height: 44px; }
 }
 
 /* The Decisions chapter's list (its rows are plan-decided-box's). The
@@ -769,6 +891,8 @@
 .plan-chapter__panel[data-chapter='build'] .plan-waves:not(.is-large) .plan-waves__title::before { content: '6'; content: '6' / ''; }
 .plan-chapter__panel .plan-flow:not(.is-large) .plan-flow__heading,
 .plan-chapter__panel .plan-waves:not(.is-large) .plan-waves__title { font-size: 19px; }
+/* Folded under the standing band, Build plan is no stop on a road: no number. */
+.plan-chapter[data-folded='true'] .plan-chapter__panel[data-chapter='build'] .plan-waves:not(.is-large) .plan-waves__title::before { content: none; }
 .plan-chapter__empty { margin: 0; color: var(--muted); font-size: 14px; font-weight: 700; }
 .plan-chapter__empty[hidden] { display: none; }
 
