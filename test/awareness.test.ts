@@ -1278,6 +1278,41 @@ describe('gru awareness — owner decisions open a follow-through wake (issue #5
     rig.awareness.dispose();
   });
 
+  it("the owner's note rides the decision line whole, past the line bound and a long title", () => {
+    const rig = boot({ wakeMode: 'action-required' });
+    const card = postCard(rig, `Merge #793? ${'x'.repeat(300)}`);
+    // FOR YOU "Add context or ask": the longest note a card takes, a line
+    // break inside it.
+    const note = `Only after the demo on Friday.\n${'n'.repeat(969)}`;
+    expect(note).toHaveLength(1_000);
+    rig.notifications.decide(card.id, 'merge', 'owner', undefined, note);
+    expect(rig.woke).toHaveLength(1);
+    const line = rig.wakeBlocks[0]!.split('\n').find((candidate) => candidate.includes(`[${card.id}]`))!;
+    expect(line).toContain('OWNER DECISION RECORDED: "Merge the PR"');
+    expect(line).toContain('follow-through owed');
+    expect(line).toContain(`the owner's note with it: ${JSON.stringify(note)}`);
+    // The title gave way, never the note.
+    expect(line).not.toContain('x'.repeat(300));
+    rig.awareness.dispose();
+  });
+
+  it('a producer-carried decision with a note wakes Gru to read it; without one it stays quiet', () => {
+    const rig = boot({ wakeMode: 'action-required' });
+    const quiet = postCard(rig, 'Launch the raid?', 'vector.raid-proposal', 'info');
+    rig.notifications.decide(quiet.id, 'merge', 'owner');
+    expect(rig.woke).toHaveLength(0);
+    const noted = postCard(rig, 'Reclaim the disk?', 'disk.reclaim-proposal', 'info');
+    rig.notifications.decide(noted.id, 'merge', 'owner', undefined, 'Keep the newest build folder.');
+    expect(rig.woke).toHaveLength(1);
+    const line = rig.wakeBlocks[0]!.split('\n').find((candidate) => candidate.includes(`[${noted.id}]`))!;
+    // Gru reads the note and leaves the option to its producer.
+    expect(line).toContain('its producer carries this out and closes the card');
+    expect(line).toContain('its producer carries out the option only; if the note asks for more, tell the owner in chat');
+    expect(line).toContain('"Keep the newest build folder."');
+    expect(line).not.toContain('follow-through owed');
+    rig.awareness.dispose();
+  });
+
   it("all mode renders a decided card once, preferring the decision line", () => {
     const rig = boot({ wakeMode: 'all' });
     const card = postCard(rig, 'Merge #789?');

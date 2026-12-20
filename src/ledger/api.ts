@@ -88,6 +88,7 @@ import {
   serializeNotificationDecision,
   type NotificationDecision,
   type NotificationDecisionOption,
+  parseDecisionNote,
 } from './notification-decision.js';
 import { assertOwnerCardLanguage, hasRefusedReasonChars, hasVisibleCharacters } from '../notifications/owner-language.js';
 import {
@@ -1124,6 +1125,9 @@ export interface NotificationRecord {
   readonly decidedAt: string | null;
   readonly decidedBy: string | null;
   readonly decidedOption: string | null;
+  /** The owner's note with the recorded decision (FOR YOU "Add context or
+   * ask"): their words, trimmed; null when they wrote none. */
+  readonly decidedNote: string | null;
 }
 
 /** Marker for not-found failures the HTTP surface maps to 404 (typed —
@@ -8051,8 +8055,12 @@ export class LedgerApi {
     optionId: string,
     by: string,
     expectedDecision?: NotificationDecision,
+    note: string | null = null,
   ): NotificationRecord | null {
     if (by.trim() === '') throw new Error('decision by must be non-empty');
+    // The owner's note (FOR YOU "Add context or ask"): checked again at the
+    // write boundary, so no caller can store one the route would refuse.
+    const decidedNote = parseDecisionNote(note);
     return this.transaction(() => {
       const current = this.getNotification(id);
       if (current === null) return null;
@@ -8083,6 +8091,14 @@ export class LedgerApi {
         // row. An unknown option remains a typed input error; a different
         // valid option is refused rather than silently replacing the record.
         if (current.decidedOption === optionId) {
+          // A replay carries the note it was first sent with: a different
+          // note on the same choice is refused, never dropped or swapped in.
+          if (current.decidedAt !== null && current.decidedNote !== decidedNote) {
+            throw new NotificationDecisionRefusal(
+              'decision_recorded',
+              `notification "${id}" already records this choice with ${current.decidedNote === null ? 'no note' : 'another note'}; it is not replaced`,
+            );
+          }
           // A partial pre-upgrade row can carry the option without the time.
           // The idempotent replay fills the missing audit fields (the choice
           // is unchanged), so every decided reader sees one complete record.
@@ -8118,12 +8134,12 @@ export class LedgerApi {
         );
       }
       this.db
-        .prepare('UPDATE notifications SET decided_at = ?, decided_by = ?, decided_option = ? WHERE id = ?')
-        .run(nowIso(), by, optionId, id);
+        .prepare('UPDATE notifications SET decided_at = ?, decided_by = ?, decided_option = ?, decided_note = ? WHERE id = ?')
+        .run(nowIso(), by, optionId, decidedNote, id);
       this.appendEvent({
         kind: 'notification.decision',
         agentId: current.agentId,
-        payload: { id, optionId, by },
+        payload: { id, optionId, by, ...(decidedNote === null ? {} : { note: decidedNote }) },
       });
       return this.getNotification(id) as NotificationRecord;
     });
@@ -18517,6 +18533,7 @@ export class LedgerApi {
       decidedAt: nstr(row.decided_at),
       decidedBy: nstr(row.decided_by),
       decidedOption: nstr(row.decided_option),
+      decidedNote: nstr(row.decided_note),
     };
   }
 }

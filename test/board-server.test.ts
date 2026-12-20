@@ -9,6 +9,8 @@ import { EventBus } from '../src/events/bus.js';
 import { BoardEngine, OLD_PAGE_DECISIONS_FIELD } from '../src/board/engine.js';
 import { createBoardServer } from '../src/board/server.js';
 import { LedgerApi } from '../src/ledger/api.js';
+import { DECISION_NOTE_MAX_CHARS } from '../src/ledger/notification-decision.js';
+import { PLAN_NOTE_MAX_CHARS } from '../src/ledger/plans.js';
 import { LedgerDb } from '../src/ledger/db.js';
 import { branchStatePayload } from '../src/dispatch/github-poll.js';
 import { NotificationCenter } from '../src/notifications/center.js';
@@ -650,6 +652,46 @@ describe('board server — HTTP API', () => {
     expect(followThrough).toMatchObject([
       { payload: { by: 'gru', owner_decision: 'approve', credential: 'shared-bearer', declaredActor: 'gru' } },
     ]);
+  });
+
+  it("records the owner's note with the decision: blank is none, a long one is refused by name, Gru's snapshot carries it", async () => {
+    const { api, port } = harness;
+    const path = '/api/notifications/needs-owner';
+    const decision = ownerMergeDecision();
+    const post = async (title: string): Promise<string> =>
+      ((await postJson(port, path, 'board-test-token', { title, detail: 'evidence', decision })).body as { id: string }).id;
+    const decide = (id: string, body: Record<string, unknown>) =>
+      postJson(port, `/api/notifications/${id}/decision`, 'board-test-token', { optionId: 'approve', by: 'web', expectedDecision: decision, ...body });
+    // FOR YOU "Add context or ask": one over the Plan room's bound is
+    // refused by name and records nothing; the owner's words stay theirs.
+    const long = await post('Note too long');
+    const refused = await decide(long, { note: 'n'.repeat(1_001) });
+    expect(refused).toMatchObject({ status: 400, body: { error: 'bad_note', code: 'note_too_long' } });
+    expect((refused.body as { detail: string }).detail).toContain('at most 1000');
+    expect(api.getNotification(long)).toMatchObject({ decidedAt: null, decidedOption: null, decidedNote: null });
+    for (const note of [5, { text: 'x' }]) {
+      expect(await decide(long, { note })).toMatchObject({ status: 400, body: { error: 'bad_note', code: 'note_not_text' } });
+    }
+    expect(await decide(long, { note: 'ok\u0007' })).toMatchObject({ status: 400, body: { error: 'bad_note', code: 'note_bad_characters' } });
+    // Trimmed, line breaks kept; the reply, the row, the event and the
+    // snapshot all carry it.
+    const noted = await post('Noted');
+    const decided = await decide(noted, { note: '  Only after Friday.\r\nKeep the flag.  ' });
+    expect(decided).toMatchObject({ status: 200, body: { decidedOption: 'approve', decidedNote: 'Only after Friday.\nKeep the flag.' } });
+    const event = api.listEvents({ limit: 200 }).find((entry) => entry.kind === 'notification.decision' && (entry.payload as { id?: string }).id === noted);
+    expect(event?.payload).toMatchObject({ optionId: 'approve', note: 'Only after Friday.\nKeep the flag.' });
+    const board = (await getJson(port, '/api/board', 'board-test-token')).body as { notifications: { id: string; decidedNote?: string | null }[] };
+    expect(board.notifications.find((entry) => entry.id === noted)?.decidedNote).toBe('Only after Friday.\nKeep the flag.');
+    // The same choice and note replays; another note is refused, never swapped in.
+    expect((await decide(noted, { note: 'Only after Friday.\nKeep the flag.' })).status).toBe(200);
+    expect(await decide(noted, { note: 'Something else' })).toMatchObject({ status: 409, body: { code: 'decision_recorded' } });
+    expect(api.getNotification(noted)?.decidedNote).toBe('Only after Friday.\nKeep the flag.');
+    // Blank and absent are no note.
+    const blank = await post('Blank note');
+    expect(await decide(blank, { note: '   \n ' })).toMatchObject({ status: 200, body: { decidedNote: null } });
+    const absent = await post('No note');
+    expect(await decide(absent, {})).toMatchObject({ status: 200, body: { decidedNote: null } });
+    expect(DECISION_NOTE_MAX_CHARS).toBe(PLAN_NOTE_MAX_CHARS);
   });
 
   it('needs-owner carries an optional https decision link with a plain label, refuses unsafe ones and projects it in the board snapshot', async () => {

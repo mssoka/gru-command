@@ -484,6 +484,27 @@ function clampLine(line: string, max: number): string {
  * (the line already carries id + title), which option, and what follow-through
  * is owed. Empty for an undecided row. A producer-followed card says so
  * explicitly: waking Gru must never repeat that producer's operation. */
+/** Gru reads a recorded decision when it carries the answer out, and also
+ * when the owner wrote a note with it (FOR YOU "Add context or ask"): a
+ * producer carries out only the option, so the note's words reach Gru, who
+ * can act on them or answer the owner. */
+function gruReadsDecision(row: NotificationRecord): boolean {
+  return !producerFollowsDecisionThrough(row.kind) || row.decidedNote !== null;
+}
+
+/** The owner's note on a decided card's line, whole: the line's own bound
+ * grows by exactly this text, so neither the clamp nor a long title cuts the
+ * owner's words. Empty when the decision carries no note. */
+function ownerDecisionWords(row: NotificationRecord): string {
+  if (row.decidedAt === null || row.decidedOption === null || row.decidedNote === null) return '';
+  // A producer carries out the option alone: what the note asks beyond it is
+  // Gru's to raise with the owner.
+  const reader = producerFollowsDecisionThrough(row.kind)
+    ? ' (its producer carries out the option only; if the note asks for more, tell the owner in chat)'
+    : '';
+  return ` — the owner's note with it${reader}: ${JSON.stringify(promptSafe(row.decidedNote))}`;
+}
+
 function ownerDecisionNote(row: NotificationRecord): string {
   if (row.decidedAt === null || row.decidedOption === null) return '';
   const option = row.decision?.options.find((candidate) => candidate.id === row.decidedOption) ?? null;
@@ -1088,7 +1109,8 @@ export class GruAwareness {
   private ownerDecisionCandidate(row: NotificationRecord): WakeCandidate | null {
     if (row.routing !== 'needs-owner' || row.decidedAt === null || row.decidedOption === null) return null;
     // The producer executes its own proposal decisions; Gru must not race it.
-    if (producerFollowsDecisionThrough(row.kind)) return null;
+    // A note the owner wrote with it still reaches Gru (verify only).
+    if (!gruReadsDecision(row)) return null;
     return {
       id: ownerDecisionKey(row.id, row.decidedAt),
       incidentKey: incidentKeyOf(row),
@@ -1104,7 +1126,7 @@ export class GruAwareness {
    * obligation and no sibling key stays pending for a second turn. */
   private deliveredIdentity(id: string, row: NotificationRecord): string {
     if (parseOwnerDecisionKey(id) !== null) return id;
-    if (row.routing === 'needs-owner' && row.decidedAt !== null && !producerFollowsDecisionThrough(row.kind)) {
+    if (row.routing === 'needs-owner' && row.decidedAt !== null && gruReadsDecision(row)) {
       return ownerDecisionKey(row.id, row.decidedAt);
     }
     return id;
@@ -1296,7 +1318,7 @@ export class GruAwareness {
     // Pending IDs are independent of the cursor: a passive delivery may
     // have covered an event before the wake policy was enabled. The active
     // batch is exclusive — never include/claim an unrelated new row in it.
-    const notes: { id: string; displayId: string; line: string; mailbox: boolean }[] = [];
+    const notes: { id: string; displayId: string; line: string; mailbox: boolean; maxChars?: number }[] = [];
     const renderedRows = new Map<string, NotificationRecord>();
     const receiptNotes: { id: string; displayId: string; line: string; mailbox: boolean }[] = [];
     const seenIds = new Set<string>();
@@ -1359,11 +1381,14 @@ export class GruAwareness {
       // title, gives way so the note and the routing are never cut.
       const plan = planNote(row);
       const detail = decisionNote === '' && row.detail !== null && row.detail !== '' ? promptSafe(row.detail) : null;
+      // The owner's note rides whole: the line's bound grows by it alone.
+      const words = ownerDecisionWords(row);
+      const maxChars = this.limits.maxLineChars + clampLine(words, Number.MAX_SAFE_INTEGER).length;
       const line = fitWakeLine(
-        (title, quoted) => `- ${icon} [${row.id}]${decisionNote} title=${title}${plan}${quoted === null ? '' : ` — ${quoted}`} (routing: ${row.routing})`,
-        promptSafe(row.title), detail, this.limits.maxLineChars,
+        (title, quoted) => `- ${icon} [${row.id}]${decisionNote}${words} title=${title}${plan}${quoted === null ? '' : ` — ${quoted}`} (routing: ${row.routing})`,
+        promptSafe(row.title), detail, maxChars,
       );
-      notes.push({ id: effectiveId, displayId: row.id, mailbox: false, line });
+      notes.push({ id: effectiveId, displayId: row.id, mailbox: false, line, maxChars });
     };
     const addReceipt = (id: string): void => {
       if (receiptNotes.length >= this.limits.maxActionNotes) return;
@@ -2036,7 +2061,7 @@ export class GruAwareness {
   }
 
   private render(
-    actionNotes: readonly { id: string; displayId: string; line: string; mailbox: boolean }[],
+    actionNotes: readonly { id: string; displayId: string; line: string; mailbox: boolean; maxChars?: number }[],
     receiptNotes: readonly { id: string; displayId: string; line: string; mailbox: boolean }[],
     digestLines: readonly string[],
     overflow: boolean,
@@ -2073,13 +2098,16 @@ export class GruAwareness {
         reservable += 1;
       }
     }
-    const push = (line: string, force = false, mailbox = false): boolean => {
+    const push = (line: string, force = false, mailbox = false, maxChars = this.limits.maxLineChars): boolean => {
       if (exhausted && !force) return false;
-      const sized = clampLine(line, mailbox ? Number.MAX_SAFE_INTEGER : this.limits.maxLineChars);
+      const sized = clampLine(line, mailbox ? Number.MAX_SAFE_INTEGER : maxChars);
       const size = Buffer.byteLength(sized, 'utf8') + 1; // newline
       if (bytes + size + reserved > this.limits.maxBytes) {
         truncated = true;
-        if (mailbox) return false; // another item can still fit; never let one large thread hide the tail
+        // Another item can still fit: never let one large thread, or one
+        // decision carrying the owner's long note, hide the tail. The
+        // unrendered row stays pending and leads a later block.
+        if (mailbox || maxChars > this.limits.maxLineChars) return false;
         exhausted = true;
         return false;
       }
@@ -2092,7 +2120,7 @@ export class GruAwareness {
       for (const note of actionNotes) {
         // Never claim an ID whose identifier was clipped by the line/byte
         // bounds. A truncated title is fine; an invisible ID is not.
-        if (push(note.line, false, note.mailbox) && parts.at(-1)?.includes(`[${note.displayId}]`)) ids.push(note.id);
+        if (push(note.line, false, note.mailbox, note.maxChars) && parts.at(-1)?.includes(`[${note.displayId}]`)) ids.push(note.id);
       }
     }
     if (receiptNotes.length > 0 && push('Closed receipts (no action required; kept for reference):')) {

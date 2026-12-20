@@ -298,6 +298,7 @@ async function reviewPreflightCheck(
 }
 import { ChatFrameLog } from './chat/frame-log.js';
 import { createChatServer, supervisedGruSlotOptions, surfaceNotificationInChat } from './chat/server.js';
+import { resolveChatAbout } from './chat/about.js';
 import { GruAwareness } from './chat/awareness.js';
 import { BOARD_WS_PATH } from './board/frames.js';
 import { GruSessionPointer } from './chat/session-state.js';
@@ -1350,6 +1351,12 @@ async function main(): Promise<number> {
     spawnFreshGru: () => registry.spawn('gru', {}),
     siblingUpgradePaths: [BOARD_WS_PATH],
     awareness,
+    // FOR YOU "Ask Gru": a message about a row carries that row's facts,
+    // read here from its id (the ledger's card, the board's ready list).
+    resolveAbout: (ref) => resolveChatAbout(ref, {
+      notification: (id) => ledger.getNotification(id),
+      ownerPrs: () => engine.snapshot().ownerPrs,
+    }),
     log: (level, msg, fields) => logger.log(level, msg, fields),
   });
   // Bind the backlog wake only after the HTTP listener and the board/chat

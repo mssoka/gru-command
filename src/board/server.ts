@@ -8,7 +8,7 @@ import type { LogLevel } from '../logger.js';
 import type { EventBus } from '../events/bus.js';
 import { LedgerApi, RecordNotFound, AdminCloseoutRefusal, MachineDispositionRefusedError, NotificationDecisionRefusal, producerResolvedBy, type DecisionActor, type DecisionKind, type NotificationRecord } from '../ledger/api.js';
 import { isDecisionActor, isDecisionKind } from '../ledger/decision-memory.js';
-import { parseDecisionOptions, parseNotificationDecision, serializeNotificationDecision } from '../ledger/notification-decision.js';
+import { DecisionNoteError, parseDecisionNote, parseDecisionOptions, parseNotificationDecision, serializeNotificationDecision } from '../ledger/notification-decision.js';
 import { isJobStatus, isRoundStatus, isRoundVerdict } from '../ledger/states.js';
 import { isAgentState } from '../runtime/types.js';
 import type { NotificationCenter } from '../notifications/center.js';
@@ -860,11 +860,23 @@ export function createBoardServer(options: BoardServerOptions): BoardServer {
             }
             const expectedDecision = parseNotificationDecision(body['expectedDecision']);
             const optionId = strField(body, 'optionId');
+            // The owner's note (FOR YOU "Add context or ask"): optional;
+            // blank is none, and a note GC would not store is refused by
+            // name before anything is recorded.
+            let note: string | null;
+            try {
+              note = parseDecisionNote(body['note']);
+            } catch (error) {
+              if (!(error instanceof DecisionNoteError)) throw error;
+              json(res, 400, { error: 'bad_note', code: error.code, detail: error.message });
+              return;
+            }
             const row = notifications.decide(
               id,
               optionId,
               optStrField(body, 'by') ?? 'web',
               expectedDecision,
+              note,
             );
             if (row === null) {
               json(res, 404, { error: 'not_found', detail: `notification "${id}" not found` });

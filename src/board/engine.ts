@@ -248,6 +248,8 @@ export interface NotificationView {
   readonly decidedAt: string | null;
   readonly decidedBy: string | null;
   readonly decidedOption: string | null;
+  /** The owner's note with the recorded decision; null when none. */
+  readonly decidedNote: string | null;
 }
 
 /** Silas ops health (board UX v4, issue #163): the newest wake (sweep or
@@ -1591,6 +1593,7 @@ export class BoardEngine {
         decidedAt: row.decidedAt,
         decidedBy: row.decidedBy,
         decidedOption: row.decidedOption,
+        decidedNote: row.decidedNote,
       }));
   }
 

@@ -261,14 +261,16 @@ export class NotificationCenter {
     return created(this.post(input));
   }
 
-  /** Record the owner's typed decision (see LedgerApi.recordNotificationDecision). */
+  /** Record the owner's typed decision (see LedgerApi.recordNotificationDecision),
+   * with the owner's note when they wrote one. */
   decide(
     id: string,
     optionId: string,
     by: string,
     expectedDecision?: NotificationDecision,
+    note: string | null = null,
   ): NotificationRecord | null {
-    return this.ledger.recordNotificationDecision(id, optionId, by, expectedDecision);
+    return this.ledger.recordNotificationDecision(id, optionId, by, expectedDecision, note);
   }
 
   /** Attach agreed options to a discussion-only decision (see

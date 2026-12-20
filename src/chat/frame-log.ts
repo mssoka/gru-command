@@ -194,6 +194,8 @@ export class ChatFrameLog {
         frame.type === 'context' ||
         frame.type === 'control_result' ||
         frame.type === 'context_event' ||
+        // A refusal is per sender and never logged (FOR YOU "Ask Gru").
+        frame.type === 'refused' ||
         // Keepalives are never persisted: a ping on disk is corrupt by
         // construction, not something to replay.
         frame.type === 'ping'
