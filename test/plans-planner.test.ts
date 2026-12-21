@@ -8,7 +8,7 @@ import { renderReferenceConfig } from '../src/config-reference.js';
 import { EventBus } from '../src/events/bus.js';
 import { LedgerApi } from '../src/ledger/api.js';
 import { LedgerDb } from '../src/ledger/db.js';
-import { PlanError, type PlanQuestion } from '../src/ledger/plans.js';
+import { PlanError, type PlanQuestion, type PlanRecord } from '../src/ledger/plans.js';
 import { buildPlannerPrompt, createPlanner, PLANNER_ANSWER_QUIET_MS, PLANNER_IMAGES_TURN_MAX_BYTES, PLAN_ROOM_OWNER, staleAnswers, type PlannerLedger, type PlanStreamEvent } from '../src/plans/planner.js';
 import type { AgentHandle, PromptOptions, PromptTurnVerdict, RuntimeEvent, RuntimeEventListener } from '../src/runtime/types.js';
 import { planOwnerMediaDir, writeOwnerMediaFile, writePictureFile } from '../src/plans/picture-store.js';
@@ -77,7 +77,7 @@ class StubSession {
   }
 }
 
-function fixture(wrap: (ledger: LedgerApi) => PlannerLedger = (ledger) => ledger, buildLimits?: (planId: string) => readonly { kind: string; heists: readonly string[]; words: string }[]) {
+function fixture(wrap: (ledger: LedgerApi) => PlannerLedger = (ledger) => ledger, buildLimits?: (planId: string) => readonly { kind: string; heists: readonly string[]; words: string }[], approvable?: (plan: PlanRecord) => boolean) {
   const dir = mkdtempSync(join(tmpdir(), 'gru-plans-planner-'));
   const db = new LedgerDb(dir);
   const bus = new EventBus();
@@ -98,6 +98,7 @@ function fixture(wrap: (ledger: LedgerApi) => PlannerLedger = (ledger) => ledger
     ops: () => OPS,
     dataDir: dir,
     ...(buildLimits === undefined ? {} : { buildLimits }),
+    ...(approvable === undefined ? {} : { approvable }),
     log: (level, msg) => { logs.push(`${level}: ${msg}`); },
   });
   closes.push(() => { planner.dispose(); db.close(); rmSync(dir, { recursive: true, force: true }); });
@@ -498,8 +499,9 @@ describe('the planner\'s turns', () => {
     expect(f.ledger.listPlanMessages(id).at(-1)).toMatchObject({ author: 'planner', questionKey: null, about: null });
   });
 
-  it('tells her on each turn that the owner agreed the newest version on the Plan page, until she writes another, and the agreement starts no turn (#808)', async () => {
-    const f = fixture();
+  it('tells her on each turn that the owner agreed the newest version on the Plan page, until she writes another, that its approval comes next only while it does, and the agreement starts no turn (#808)', async () => {
+    let approvable = true;
+    const f = fixture(undefined, undefined, () => approvable);
     const id = f.start('Pantry Pal', 'pantry');
     const draft = doc('A list.', {
       requirements: [{ id: 'R1', text: 'Both people see the same list.' }],
@@ -509,19 +511,33 @@ describe('the planner\'s turns', () => {
     expect(f.ledger.agreePlanBlueprint(id, 1, at(1))).toMatchObject({ blueprint: { revision: 2, format: 2, document: { shape: 'agreed' } }, again: false });
     await f.planner.idle();
     expect(f.session().prompts).toEqual([]);
-    const told = 'The owner agreed version 1 of the Blueprint on the Plan page, so GC wrote it as revision 2, agreed, with nothing else changed. It is agreed: do not ask the owner to agree it, and do not write it again to agree it. The owner approves its build plan on the Plan page next. To change anything in it, write the Blueprint back with "shape": "drafting" first, as with any agreed Blueprint.';
-    for (const [turn, text] of [[0, 'What now?'], [1, 'And now?']] as const) {
+    const agreedLine = 'The owner agreed version 1 of the Blueprint on the Plan page, so GC wrote it as revision 2, agreed, with nothing else changed. It is agreed: do not ask the owner to agree it, and do not write it again to agree it.';
+    const drafting = 'To change anything in it, write the Blueprint back with "shape": "drafting" first, as with any agreed Blueprint.';
+    const next = `${agreedLine} The owner approves its build plan on the Plan page next. ${drafting}`;
+    const only = `${agreedLine} ${drafting}`;
+    const approvals = vi.spyOn(f.ledger, 'listPlanBuildApprovals');
+    // Next while nothing of it is handed over and there is something to
+    // approve; not once there is nothing to approve, nor once the owner
+    // approved part of it, though the rest of the line stays.
+    const turns = [
+      ['What now?', next, () => {}],
+      ['And now?', only, () => { approvable = false; }],
+      ['Still there?', only, () => { approvable = true; approvals.mockReturnValue([{ revision: 2 } as never]); }],
+    ] as const;
+    for (const [turn, [text, told, before]] of turns.entries()) {
+      before();
       f.ledger.addPlanOwnerMessage(id, { text }, at(2 + turn));
       f.planner.retry(id);
       await f.planner.idle();
       expect(f.session().prompts[turn]?.split('come in this message.\n')[1]).toBe(['', told, '', 'The owner says:', `> ${text}`].join('\n'));
     }
+    approvals.mockRestore();
     // A version she writes herself is hers: nothing to tell.
-    f.ledger.recordPlanBlueprint(id, { document: { ...draft, shape: 'drafting' } }, at(4));
-    f.ledger.addPlanOwnerMessage(id, { text: 'Change it.' }, at(5));
+    f.ledger.recordPlanBlueprint(id, { document: { ...draft, shape: 'drafting' } }, at(5));
+    f.ledger.addPlanOwnerMessage(id, { text: 'Change it.' }, at(6));
     f.planner.retry(id);
     await f.planner.idle();
-    expect(f.session().prompts[2]?.split('come in this message.\n')[1]).toBe(['', 'The owner says:', '> Change it.'].join('\n'));
+    expect(f.session().prompts[3]?.split('come in this message.\n')[1]).toBe(['', 'The owner says:', '> Change it.'].join('\n'));
   });
 
   it('answers what was said during a turn in a following turn, twice at most, then waits for the owner', async () => {
@@ -1158,6 +1174,7 @@ describe('the planner\'s turns', () => {
       plannerTurnCutWithAnswers: (id) => ledger.plannerTurnCutWithAnswers(id),
       plansWithRunningPlannerRead: () => ledger.plansWithRunningPlannerRead(),
       planBlueprintAgreedFrom: (id, revision) => ledger.planBlueprintAgreedFrom(id, revision),
+      listPlanBuildApprovals: (id, limit) => ledger.listPlanBuildApprovals(id, limit),
       recordPlannerReply: (id, input) => {
         if (broken) throw new Error('database is locked');
         return ledger.recordPlannerReply(id, input);
@@ -1810,6 +1827,7 @@ describe('the planner wakes on owner answers', () => {
       plannerTurnCutWithAnswers: (id) => ledger.plannerTurnCutWithAnswers(id),
       plansWithRunningPlannerRead: () => ledger.plansWithRunningPlannerRead(),
       planBlueprintAgreedFrom: (id, revision) => ledger.planBlueprintAgreedFrom(id, revision),
+      listPlanBuildApprovals: (id, limit) => ledger.listPlanBuildApprovals(id, limit),
       recordPlannerReply: () => { throw new Error('database is locked'); },
     }));
     const id = f.start();

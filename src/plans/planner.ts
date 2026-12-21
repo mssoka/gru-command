@@ -98,7 +98,7 @@ export type PlannerLedger = Pick<
   LedgerApi,
   'addPlanOwnerMessage' | 'sendPlanNotes' | 'pendingPlanMessages' | 'listPlanMessages' | 'getPlanView' | 'beginPlannerTurn' | 'endPlannerTurn' | 'recordPlannerReply' | 'recordPlanNotice' | 'getPlanMessageMedia' | 'getPlanPicture'
   | 'plannerUnreadOwnerAnswers' | 'plannerOwedAnswers' | 'planAnswerWakeClaims' | 'claimPlanAnswerWakes' | 'plannerTurnCutWithAnswers' | 'plansWithRunningPlannerRead'
-  | 'planBlueprintAgreedFrom'
+  | 'planBlueprintAgreedFrom' | 'listPlanBuildApprovals'
 >;
 
 export interface PlannerOptions {
@@ -116,6 +116,10 @@ export interface PlannerOptions {
   readonly ops: () => { readonly baseUrl: string; readonly configPath: string };
   /** What GC can't hand to the minions in a plan's newest build plan. */
   readonly buildLimits?: (planId: string) => readonly PlannerBuildLimit[];
+  /** Whether the owner has something to approve of the plan's build now
+   * (`BuildSummary.approvable`). Absent: GC can't tell, and her prompt
+   * never says the approval comes next. */
+  readonly approvable?: (plan: PlanRecord) => boolean;
   /** Where the plan's owner attachments are kept (src/plans/picture-store.ts). */
   readonly dataDir?: string;
   /** The game planning template for a game-dev repository, or null for a
@@ -234,7 +238,11 @@ export interface PlannerPromptInput {
   /** The version the owner agreed on the Plan page, when the newest
    * version is GC's write of that agreement (#808): told on every turn
    * while it is the newest, so she neither asks again nor writes it again. */
-  readonly agreedOnPage?: number;
+  /** The owner agreed the newest version on the Plan page: the version
+   * they agreed (`from`), and whether approving its build plan is what
+   * the owner does next (`approveNext`: nothing of it handed over yet, and
+   * something to approve). */
+  readonly agreedOnPage?: { readonly from: number; readonly approveNext: boolean };
   /** The game-dev planning template, only for a game-dev repository. */
   readonly gameTemplate?: string | null;
   /** Her session holds the template from an earlier turn of this plan (no
@@ -537,7 +545,8 @@ export function buildPlannerPrompt(input: PlannerPromptInput): string {
     `That call reads the plan (its Blueprint is at revision ${plan.blueprintRevision}). Make it before anything else, and make it again, as it is, whenever you read the plan: GC takes the answers it shows you as the ones you draw from; the owner's keeps and stars come in this message.`,
   ];
   if (input.agreedOnPage !== undefined) {
-    lines.push('', `The owner agreed version ${input.agreedOnPage} of the Blueprint on the Plan page, so GC wrote it as revision ${plan.blueprintRevision}, agreed, with nothing else changed. It is agreed: do not ask the owner to agree it, and do not write it again to agree it. The owner approves its build plan on the Plan page next. To change anything in it, write the Blueprint back with "shape": "drafting" first, as with any agreed Blueprint.`);
+    const next = input.agreedOnPage.approveNext ? ' The owner approves its build plan on the Plan page next.' : '';
+    lines.push('', `The owner agreed version ${input.agreedOnPage.from} of the Blueprint on the Plan page, so GC wrote it as revision ${plan.blueprintRevision}, agreed, with nothing else changed. It is agreed: do not ask the owner to agree it, and do not write it again to agree it.${next} To change anything in it, write the Blueprint back with "shape": "drafting" first, as with any agreed Blueprint.`);
   }
   if (input.recap.length > 0) {
     lines.push('', 'Earlier in this conversation (oldest first):');
@@ -955,10 +964,17 @@ export function createPlanner(options: PlannerOptions): Planner {
    * with her reply recorded. */
   /** The version the owner agreed on the Plan page, while the newest
    * version is GC's write of it (#808). */
-  function agreedOnPageOf(planId: string, revision: number): { readonly agreedOnPage?: number } {
+  /** Whether the newest version is GC's write of the owner's agree on the
+   * Plan page, and whether its approval is what comes next: only while
+   * nothing of it is handed over and the owner has something to approve. */
+  function agreedOnPageOf(plan: PlanRecord): Pick<PlannerPromptInput, 'agreedOnPage'> {
+    const revision = plan.blueprintRevision;
     if (revision === 0) return {};
-    const from = ledger.planBlueprintAgreedFrom(planId, revision);
-    return from === null ? {} : { agreedOnPage: from };
+    const from = ledger.planBlueprintAgreedFrom(plan.id, revision);
+    if (from === null) return {};
+    // The newest approval is of the newest version when any is.
+    const handed = ledger.listPlanBuildApprovals(plan.id, 1)[0]?.revision === revision;
+    return { agreedOnPage: { from, approveNext: !handed && options.approvable?.(plan) === true } };
   }
 
   async function serveTurn(
@@ -1058,7 +1074,7 @@ export function createPlanner(options: PlannerOptions): Planner {
       limits: buildLimitsOf(planId),
       notes: open,
       conflicts: pendingConflictAnswers(read.view),
-      ...agreedOnPageOf(planId, read.view.plan.blueprintRevision),
+      ...agreedOnPageOf(read.view.plan),
       ...(gameTemplate === undefined ? {} : { gameTemplate, ...(gameTemplateGiven ? { gameTemplateGiven } : {}) }),
       ...(imagesUnavailable ? { imagesUnavailable: true } : {}),
       ...(Object.keys(mediaIssues).length > 0 ? { mediaIssues } : {}),
