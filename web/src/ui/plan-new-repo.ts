@@ -1,13 +1,15 @@
 import '../styles/plan-new-repo.css';
 import type { PlanNewRepositoryJson, PlanRepoCheckJson } from '../lib/plan-client.js';
-import { hostLabel, newRepoWait, repoChoice, stepStates, type NameCheck } from '../lib/plan-new-repo.js';
+import { hostLabel, newRepoWait, ownerLabel, ownersNoteOf, ownersOf, repoChoice, stepStates, type NameCheck } from '../lib/plan-new-repo.js';
 import { el } from './dom.js';
 
 /**
  * The repository GC creates for a plan that has none (#693 phase 3,
  * docs/PLAN-ROOM.md, "A plan without a repository"), in the Approve box:
  * its name (GC's suggestion first), the host when there is more than one,
- * and GC's own sentence for what the press does or why it can't. While GC
+ * who it belongs to when the owner has organisations there (#805), and GC's
+ * own sentence for what the press does or why it can't, with GC's note when
+ * the list of organisations may be short. While GC
  * creates it, the step it is on; when it could not, its one line with Use
  * another name, while Approve says Try again. A command GC names stands in a
  * box with where to run it and Copy. The block keeps its own nodes across the
@@ -15,8 +17,9 @@ import { el } from './dom.js';
  */
 
 export interface NewRepoActions {
-  /** GC's check of a name; only reads. */
-  check(name: string, host: string | null): Promise<PlanRepoCheckJson>;
+  /** GC's check of a name, on `host` under `owner` (null: GC's choice);
+   * only reads. */
+  check(name: string, host: string | null, owner: string | null): Promise<PlanRepoCheckJson>;
   /** What Approve says may have changed. */
   changed(): void;
 }
@@ -28,7 +31,12 @@ export class NewRepoBlock {
   readonly element = el('div', 'plan-new-repo');
   private readonly input = el('input', 'plan-new-repo__name');
   private readonly hostPick = el('select', 'plan-new-repo__host');
+  /** Who it belongs to, with its words: shown when there is a choice. */
+  private readonly ownerField = el('label', 'plan-new-repo__owner-field');
+  private readonly ownerPick = el('select', 'plan-new-repo__owner');
   private readonly sentence = el('p', 'plan-new-repo__sentence');
+  /** GC's note on why the list of owners may be short. */
+  private readonly ownersNote = el('div', 'plan-new-repo__owners-note');
   private readonly steps = el('ol', 'plan-new-repo__steps');
   private readonly failure = el('div', 'plan-new-repo__failure');
   private repository: PlanNewRepositoryJson | null = null;
@@ -36,13 +44,25 @@ export class NewRepoBlock {
   /** The owner changed the name: GC's suggestion no longer replaces it. */
   private typed = false;
   private host: string | null = null;
+  /** Who it belongs to: the owner's pick, or GC's answer once it gave one;
+   * null on a host not checked yet, and with a GC from before #805. */
+  private owner: string | null = null;
+  /** The pickers' choices as GC last gave them: they stay while a name is
+   * checked, so a picker keeps its place and the focus. Another host
+   * forgets the owners, which are that host's. */
+  private hosts: PlanRepoCheckJson['hosts'] = [];
+  private owners: ReturnType<typeof ownersOf> = [];
+  private note: string | null = null;
   private state: NameCheck;
   private asked = 0;
   private timer: ReturnType<typeof setTimeout> | null = null;
   private failureSeen: string | null = null;
   /** What the sentence and the failure show now, so they are drawn again only when that changes. */
   private sentenceSaid: string | null = null;
+  private noteSaid: string | null = null;
   private failureSaid: string | null = null;
+  /** The owner picker's options and pick as drawn, so they are drawn again only when that changes. */
+  private ownersDrawn: string | null = null;
   private readonly recheck = el('button', 'plan-flow__btn plan-flow__btn--2 plan-flow__btn--sm plan-new-repo__recheck', 'Check again');
   private disposed = false;
 
@@ -69,8 +89,22 @@ export class NewRepoBlock {
     this.hostPick.dataset['focus'] = 'repo-host';
     this.hostPick.addEventListener('change', () => {
       this.host = this.hostPick.value;
-      this.check();
+      // Each host has its own owners: GC answers with that host's.
+      this.owner = null;
+      this.owners = [];
+      this.note = null;
+      this.checkNow();
     });
+    this.ownerPick.id = 'plan-new-repo-owner';
+    this.ownerPick.setAttribute('aria-label', 'Who the new repository belongs to');
+    this.ownerPick.dataset['focus'] = 'repo-owner';
+    this.ownerPick.addEventListener('change', () => {
+      this.owner = this.ownerPick.value;
+      this.checkNow();
+    });
+    this.ownerField.htmlFor = 'plan-new-repo-owner';
+    this.ownerField.append(el('span', 'plan-new-repo__owner-words', 'Belongs to'), this.ownerPick);
+    this.ownersNote.id = 'plan-new-repo-owners-note';
     this.sentence.id = 'plan-new-repo-sentence';
     this.sentence.setAttribute('aria-live', 'polite');
     this.steps.setAttribute('aria-label', 'What GC is doing');
@@ -78,10 +112,10 @@ export class NewRepoBlock {
     this.recheck.type = 'button';
     this.recheck.dataset['focus'] = 'repo-recheck';
     this.recheck.hidden = true;
-    this.recheck.addEventListener('click', () => this.check());
+    this.recheck.addEventListener('click', () => this.checkNow());
     const row = el('div', 'plan-new-repo__row');
-    row.append(this.input, this.hostPick);
-    this.element.append(label, row, this.sentence, this.recheck, this.steps, this.failure);
+    row.append(this.input, this.hostPick, this.ownerField);
+    this.element.append(label, row, this.sentence, this.ownersNote, this.recheck, this.steps, this.failure);
   }
 
   /** GC's build view of it, and whether the owner's press is under way. */
@@ -102,8 +136,9 @@ export class NewRepoBlock {
     this.draw();
   }
 
-  /** The repository the press creates; null while the name can't be used. */
-  choice(): { readonly name: string; readonly host: string } | null {
+  /** The repository the press creates, under the owner GC's last check
+   * named; null while the name can't be used. */
+  choice(): { readonly name: string; readonly host: string; readonly owner?: string } | null {
     return repoChoice(this.input.value, this.state);
   }
 
@@ -136,6 +171,13 @@ export class NewRepoBlock {
     }, CHECK_AFTER_MS);
   }
 
+  /** The owner changed what GC checks: Approve waits for GC's answer at
+   * once, so a press meanwhile is never lost. */
+  private checkNow(): void {
+    this.check();
+    this.changed();
+  }
+
   private check(): void {
     if (this.disposed) return;
     const name = this.input.value;
@@ -146,11 +188,16 @@ export class NewRepoBlock {
       this.changed();
       return;
     }
-    this.actions.check(name, this.host).then(
+    this.actions.check(name, this.host, this.owner).then(
       (check) => {
         if (this.disposed || asked !== this.asked) return;
         this.state = { kind: 'checked', check };
         if (this.host === null && check.host !== null) this.host = check.host;
+        const owner = check.owner ?? null;
+        if (this.owner === null && owner !== null) this.owner = owner;
+        this.hosts = check.hosts;
+        this.owners = ownersOf(check);
+        this.note = ownersNoteOf(check);
         this.draw();
         this.changed();
       },
@@ -173,7 +220,32 @@ export class NewRepoBlock {
       if (caret !== null && caret[0] !== null && caret[1] !== null) this.input.setSelectionRange(caret[0], caret[1]);
     } else if (focused === this.hostPick && document.activeElement !== this.hostPick) {
       this.hostPick.focus({ preventScroll: true });
+    } else if (focused === this.ownerPick && document.activeElement !== this.ownerPick) {
+      this.ownerPick.focus({ preventScroll: true });
     }
+  }
+
+  private drawOwners(): void {
+    const owners = this.owners;
+    const { shown, listed } = ownerPicked(owners, this.owner);
+    this.ownerField.hidden = !shown;
+    const key = shown ? JSON.stringify([owners, this.owner]) : null;
+    if (key === this.ownersDrawn) return;
+    this.ownersDrawn = key;
+    const options = shown ? owners.map((choice) => {
+      const option = el('option', '', ownerLabel(choice));
+      option.value = choice.owner;
+      option.selected = choice.owner === this.owner;
+      return option;
+    }) : [];
+    if (shown && !listed && this.owner !== null) {
+      const gone = el('option', '', this.owner);
+      gone.value = this.owner;
+      gone.disabled = true;
+      gone.selected = true;
+      options.unshift(gone);
+    }
+    this.ownerPick.replaceChildren(...options);
   }
 
   private draw(): void {
@@ -183,8 +255,9 @@ export class NewRepoBlock {
     const busy = this.approving || creating !== null;
     this.input.disabled = busy;
     this.hostPick.disabled = busy;
+    this.ownerPick.disabled = busy;
     // The hosts GC offers, when there is a choice.
-    const hosts = this.state.kind === 'checked' ? this.state.check.hosts : [];
+    const hosts = this.hosts;
     this.hostPick.hidden = hosts.length < 2;
     if (hosts.length >= 2) {
       const current = this.host ?? (this.state.kind === 'checked' ? this.state.check.host : null);
@@ -195,6 +268,7 @@ export class NewRepoBlock {
         return option;
       }));
     }
+    this.drawOwners();
     const state = this.state;
     const ready = state.kind === 'checked' && state.check.name === this.input.value && state.check.ready;
     const said = state.kind === 'checked' && state.check.name === this.input.value
@@ -206,8 +280,17 @@ export class NewRepoBlock {
       this.sentence.replaceChildren(...commandWords(said, 'plan-new-repo__sentence-words'));
     }
     this.sentence.dataset['tone'] = ready ? 'ready' : state.kind === 'checking' ? 'quiet' : 'stop';
+    // Why the list of owners may be short, with the way out: also when the
+    // name is ready, and it never holds Approve.
+    const note = this.note;
+    this.ownersNote.hidden = note === null;
+    if (note !== this.noteSaid) {
+      this.noteSaid = note;
+      this.ownersNote.replaceChildren(...(note === null ? [] : commandWords(note, 'plan-new-repo__owners-note-words')));
+    }
     // Once the owner did what GC asked: check again.
-    this.recheck.hidden = busy || !(state.kind === 'unchecked' || (state.kind === 'checked' && !state.check.ready && commandsIn(state.check.words).length > 0));
+    const asks = (state.kind === 'checked' && !state.check.ready && commandsIn(state.check.words).length > 0) || commandsIn(note ?? '').length > 0;
+    this.recheck.hidden = busy || !(state.kind === 'unchecked' || asks);
     // While GC creates it: the step it is on.
     const step = creating?.step ?? (this.approving ? 'check' : null);
     const where = creating?.host ?? this.choice()?.host ?? null;
@@ -240,6 +323,14 @@ export class NewRepoBlock {
     const stays = failure.stays === undefined || failure.stays === null ? [] : [el('p', 'plan-new-repo__stays', failure.stays)];
     this.failure.replaceChildren(...commandWords(failure.words, 'plan-new-repo__failure-words'), ...stays, buttons);
   }
+}
+
+/** The owner picker: shown when there is a choice (#805), and when GC
+ * refused the owner picked, so another can be chosen. An owner GC no longer
+ * offers stays picked, greyed, so any choice is a change. */
+function ownerPicked(owners: readonly { readonly owner: string }[], owner: string | null): { readonly shown: boolean; readonly listed: boolean } {
+  const listed = owner !== null && owners.some((choice) => choice.owner === owner);
+  return { shown: owners.length >= 2 || (owners.length > 0 && owner !== null && !listed), listed };
 }
 
 /** GC's words, a command it names between backticks shown as code. */

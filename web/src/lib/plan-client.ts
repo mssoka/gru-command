@@ -278,6 +278,9 @@ export interface PlanNewRepositoryJson {
   readonly failure: { readonly approvalId: string; readonly name: string; readonly host: string; readonly step: string; readonly words: string; readonly stays?: string | null; readonly failedAt: string } | null;
   readonly created: {
     readonly approvalId: string; readonly name: string; readonly host: string; readonly account: string; readonly url: string; readonly createdAt: string;
+    /** Where it was created: the account or an organisation (#805). A
+     * record from before #805 has none: read `owner ?? account`. */
+    readonly owner?: string | null;
     /** The host said CI can't run there: why and what to do; null when it didn't. */
     readonly ci: string | null;
   } | null;
@@ -295,6 +298,24 @@ export interface PlanRepoCheckJson {
   readonly ready: boolean;
   /** One line: what the press does, or why it can't. */
   readonly words: string;
+  /** Who the repository belongs to (#805): the signed-in account, or an
+   * organisation (on GitLab a group) it belongs to; null when the host has
+   * no sign-in. A GC from before #805 sends none: the account. */
+  readonly owner?: string | null;
+  /** The choices on the chosen host: the account first, then its
+   * organisations, sorted by name. One entry when there is nothing to
+   * choose, empty when the host has no sign-in; a GC from before #805
+   * sends none, read as empty. */
+  readonly owners?: readonly PlanRepoOwnerJson[];
+  /** Why the list may be short, with the way out; null when GC read it
+   * whole, and from a GC before #805. It never holds Approve. */
+  readonly ownersNote?: string | null;
+}
+
+/** One choice of who a new repository belongs to. */
+export interface PlanRepoOwnerJson {
+  readonly owner: string;
+  readonly kind: 'account' | 'organisation';
 }
 
 /** A heist an approval handed over, with its pipeline entry's state. */
@@ -309,8 +330,9 @@ export interface PlanBuildApproveInput {
   readonly sha256: string;
   readonly selected: readonly string[];
   readonly blueprintFile: boolean;
-  /** The repository GC creates first, for a plan that has none. */
-  readonly repository?: { readonly name: string; readonly host: string };
+  /** The repository GC creates first, for a plan that has none. No
+   * `owner`: the signed-in account. */
+  readonly repository?: { readonly name: string; readonly host: string; readonly owner?: string };
   /** Game-dev heist profile choices, by heist key. */
   readonly profiles?: Readonly<Record<string, string>>;
   /** The decision board choice this approval records, with its released
@@ -559,7 +581,7 @@ export class PlanClient {
       sha256: input.sha256,
       selected: input.selected,
       blueprintFile: input.blueprintFile,
-      ...(input.repository === undefined ? {} : { repository: { name: input.repository.name, host: input.repository.host } }),
+      ...(input.repository === undefined ? {} : { repository: { name: input.repository.name, host: input.repository.host, ...(input.repository.owner === undefined ? {} : { owner: input.repository.owner }) } }),
       ...(input.profiles === undefined ? {} : { profiles: input.profiles }),
       ...(input.decision === undefined ? {} : { decision: { key: input.decision.key, optionId: input.decision.optionId, note: input.decision.note, cardRevision: input.decision.cardRevision } }),
     });
@@ -574,9 +596,10 @@ export class PlanClient {
   }
 
   /** Before the press, only reading: whether GC can create the plan's
-   * repository as `name`, on `host` or the one it would choose. */
-  async checkRepository(planId: string, name: string, host: string | null): Promise<PlanRepoCheckJson> {
-    const query = new URLSearchParams({ name, ...(host === null ? {} : { host }) });
+   * repository as `name`, on `host` or the one it would choose, under
+   * `owner` or the one it would choose (#805). */
+  async checkRepository(planId: string, name: string, host: string | null, owner: string | null): Promise<PlanRepoCheckJson> {
+    const query = new URLSearchParams({ name, ...(host === null ? {} : { host }), ...(owner === null ? {} : { owner }) });
     return (await this.request<{ check: PlanRepoCheckJson }>('GET', `/${encodeURIComponent(planId)}/build/repository?${query.toString()}`)).check;
   }
 

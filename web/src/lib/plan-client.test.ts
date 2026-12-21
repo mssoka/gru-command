@@ -157,6 +157,24 @@ describe('PlanClient routes', () => {
     ]);
   });
 
+  it('checks a new repository\'s name under an owner, and the press names that owner; with none, neither does (#805)', async () => {
+    const check = { name: 'cattery', host: 'github.com', kind: 'github', account: 'mona', hosts: [], ready: true, words: 'w', owner: 'octo-org', owners: [{ owner: 'mona', kind: 'account' }, { owner: 'octo-org', kind: 'organisation' }], ownersNote: null };
+    const approved = { approval: { approvalId: 'v1-x', planId: plan.id, revision: 1, sha256: 'a'.repeat(64), selected: [], moved: [], cancelled: [], blueprintFile: false, repo: 'cattery', after: null, approvedAt: 't' }, handedOver: [], cancelled: [], again: false, words: 'ok' };
+    const { client: c, calls } = client((call) => ok(call.method === 'GET' ? { check } : approved));
+    expect(await c.checkRepository(plan.id, 'cattery', 'github.com', 'octo-org')).toEqual(check);
+    await c.checkRepository(plan.id, 'cattery', null, null);
+    const press = { revision: 1, sha256: 'a'.repeat(64), selected: [], blueprintFile: false };
+    await c.approveBuild(plan.id, { ...press, repository: { name: 'cattery', host: 'github.com', owner: 'octo-org' } });
+    await c.approveBuild(plan.id, { ...press, repository: { name: 'cattery', host: 'github.com' } });
+    const base = `https://gc.local:7777/api/plans/${plan.id}/build`;
+    expect(calls.map((call) => [call.method, call.url, call.body])).toEqual([
+      ['GET', `${base}/repository?name=cattery&host=github.com&owner=octo-org`, undefined],
+      ['GET', `${base}/repository?name=cattery`, undefined],
+      ['POST', `${base}/approve`, { surface: 'plan-room', ...press, repository: { name: 'cattery', host: 'github.com', owner: 'octo-org' } }],
+      ['POST', `${base}/approve`, { surface: 'plan-room', ...press, repository: { name: 'cattery', host: 'github.com' } }],
+    ]);
+  });
+
   it('defaults to https and speaks http only when told the page is not secure', async () => {
     const secure = client(() => ok({ plans: [] }));
     await secure.client.list();

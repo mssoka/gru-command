@@ -1,4 +1,4 @@
-import type { PlanNewRepositoryJson, PlanRepoCheckJson, PlanRepoStep } from './plan-client.js';
+import type { PlanNewRepositoryJson, PlanRepoCheckJson, PlanRepoOwnerJson, PlanRepoStep } from './plan-client.js';
 
 /**
  * A plan without a repository (#693 phase 3, docs/PLAN-ROOM.md, "A plan
@@ -43,10 +43,32 @@ export type NameCheck =
   | { readonly kind: 'unchecked'; readonly name: string; readonly words: string };
 
 /** The repository the press creates: GC's answer for the name in the field
- * now, when it says the press can create it. */
-export function repoChoice(name: string, check: NameCheck): { readonly name: string; readonly host: string } | null {
+ * now, when it says the press can create it, under the owner that answer
+ * named (#805). A GC from before #805 names none: the press then sends
+ * none, and GC uses the signed-in account. */
+export function repoChoice(name: string, check: NameCheck): { readonly name: string; readonly host: string; readonly owner?: string } | null {
   if (check.kind !== 'checked' || !check.check.ready || check.check.name !== name || check.check.host === null) return null;
-  return { name, host: check.check.host };
+  const owner = check.check.owner ?? null;
+  return owner === null ? { name, host: check.check.host } : { name, host: check.check.host, owner };
+}
+
+/** Who the repository can belong to on the host GC checked: the account
+ * first, then its organisations. A GC from before #805 sends no list:
+ * nothing to choose. */
+export function ownersOf(check: PlanRepoCheckJson): readonly PlanRepoOwnerJson[] {
+  return check.owners ?? [];
+}
+
+/** GC's note on why the list may be short; null when there is none, and
+ * from a GC before #805. */
+export function ownersNoteOf(check: PlanRepoCheckJson): string | null {
+  return check.ownersNote ?? null;
+}
+
+/** The owner picker's label for one choice: the account says it is the
+ * owner's own; an organisation is its name. */
+export function ownerLabel(choice: PlanRepoOwnerJson): string {
+  return choice.kind === 'account' ? `${choice.owner} (your own account)` : choice.owner;
 }
 
 /** Why Approve waits on the repository; null when it doesn't. GC's own

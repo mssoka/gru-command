@@ -917,7 +917,7 @@ class WavesView implements BlueprintPartHandle {
     if (this.newRepo === null) {
       const check = actions.checkRepository.bind(actions);
       this.newRepo = new NewRepoBlock({
-        check: (name, host) => check(name, host),
+        check: (name, host, owner) => check(name, host, owner),
         changed: () => this.draw(),
       });
     }
