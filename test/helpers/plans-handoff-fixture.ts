@@ -94,8 +94,9 @@ export async function handoffFixture(options: {
   const turn = { busy: null as string | null, thinking: null as string | null };
   // The FEED as main.ts posts to it: a row in the ledger, heard on the bus.
   const notifications = new NotificationCenter({ ledger, bus });
-  const feed = (): readonly { id: string; title: string }[] =>
-    ledger.listNotifications({}).filter((row) => row.kind === 'plan-build-approved').map((row) => ({ id: row.id, title: row.title }));
+  const feedOf = (kind: string): readonly { id: string; title: string }[] =>
+    ledger.listNotifications({}).filter((row) => row.kind === kind).map((row) => ({ id: row.id, title: row.title }));
+  const feed = (): readonly { id: string; title: string }[] => feedOf('plan-build-approved');
   const failures = { feed: false };
   const logs: { readonly level: string; readonly msg: string; readonly fields: Record<string, unknown> | undefined }[] = [];
   // GC's managed repositories, as a config reload may change them.
@@ -106,7 +107,7 @@ export async function handoffFixture(options: {
     busy: () => turn.busy,
     notify: (row) => {
       if (failures.feed) throw new Error('the FEED row could not be written');
-      notifications.post({ id: row.id, kind: 'plan-build-approved', routing: 'fyi', severity: 'info', title: row.title });
+      notifications.post({ id: row.id, kind: row.kind, routing: 'fyi', severity: 'info', title: row.title });
     },
     previewTimeoutMs: options.previewTimeoutMs ?? 30_000,
     ...(options.gameDev === undefined ? {} : {
@@ -198,7 +199,17 @@ export async function handoffFixture(options: {
     const view = await buildView(planId);
     return call('POST', `/api/plans/${planId}/build/approve`, { surface: 'plan-room', revision: view.revision, sha256: view.sha256, selected, blueprintFile: true, ...overrides }, auth);
   };
-  return { root, repoPath, base, db, bus, ledger, pipeline, room, intake, approval, dispatch, turn, repos, logs, get feed() { return feed(); }, failures, build, jobTokens, call, raw, agreedPlan, buildView, approve, gameRepos };
+  /** The owner presses Agree the Blueprint on the version the build view
+   * shows (#808). */
+  const agree = async (planId: string, overrides: Record<string, unknown> = {}, auth: string | null = TOKEN): Promise<Reply> => {
+    const view = await buildView(planId);
+    return call('POST', `/api/plans/${planId}/blueprint/agree`, { surface: 'plan-room', revision: view.revision, sha256: view.sha256, ...overrides }, auth);
+  };
+  return {
+    root, repoPath, base, db, bus, ledger, pipeline, room, intake, approval, dispatch, turn, repos, logs,
+    get feed() { return feed(); }, get agreedFeed() { return feedOf('plan-blueprint-agreed'); },
+    failures, build, jobTokens, call, raw, agreedPlan, buildView, approve, agree, gameRepos,
+  };
 }
 
 

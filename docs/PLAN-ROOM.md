@@ -11,9 +11,11 @@ The owner is in the room at three moments:
    document, the **Blueprint**.
 2. **Decide.** A short **deck** of questions, one card at a time, for what is
    costly to undo or depends on taste or money.
-3. **Build plan.** The owner approves the agreed Blueprint's build plan, or
-   some of its heists, and GC hands them to intake and the pipeline ("From
-   the plan to the build").
+3. **Build plan.** The owner agrees the Blueprint, by telling the planner
+   or with one press on the Plan page ("Agreeing the Blueprint on the
+   page"), then approves the agreed Blueprint's build plan, or some of its
+   heists, and GC hands them to intake and the pipeline ("From the plan to
+   the build").
 
 Planning never happens in the Gru chat. The planner is her own crew member
 with her own conversation per plan.
@@ -1012,7 +1014,10 @@ Blueprint's shape") shows her a whole example.
 - **`build`**, the build plan, slices the plan into heists; left out or
   `null` there is none. Below, "The build plan".
 - **`shape`** is `drafting` (the default) or `agreed`; `agreed` is refused
-  while a card waits for the owner, parked ones included.
+  while a card waits for the owner, parked ones included, while a note the
+  owner sent waits for her, and without a build plan. Margo writes
+  `agreed`, or GC does when the owner agrees on the Plan page, by these
+  same rules (`agreeBlocks`, "Agreeing the Blueprint on the page").
 - **A refusal** is `plan_invalid` with every problem at once (twenty at
   most, then a count): the message lists them, and the route's answer
   carries `problems: [{path, detail}]`, each `path` naming the field, e.g.
@@ -1465,6 +1470,17 @@ pipeline has it.
   says it is already being taken out, with the way to read the plan again.
   One with a pull request ready says so, with the link: "merge it to keep
   the work, or close it to let it go".
+- **A draft** (#808). While the newest version is a draft, the box offers
+  **Agree the Blueprint** first. When GC's build view says it can be agreed
+  (`agree.ready`), the line says this is a draft, to agree it first and then
+  approve its build plan; when not, the button is off and GC's `words`
+  stand under it. A press that goes through makes Approve live in the same
+  box, with no reload; a refused one shows GC's words where the button is,
+  and the button stays usable. A GC that sends no `agree` leaves the box as
+  it was. While it can be agreed, the end screen and FOR YOU on PLAN say
+  the Blueprint waits for the owner to agree it, with the way there, from
+  one row model with the build plan to approve, so they never disagree
+  ("Agreeing the Blueprint on the page").
 - **Why it waits.** While nothing can be approved, the button is off and
   says why under it: "Margo is working on the plan. Approve once she has
   finished, so what you approve is what you read.", "Pantry Pal has no
@@ -2910,6 +2926,72 @@ approved amendment from `plan.build-amended` without a live event.
 Events: `plan.conflict-reported`, `-joined`, `-decided`, `-answered`,
 `-held`, `-resumed`, and `plan.build-amended`; no migration.
 
+## Agreeing the Blueprint on the page
+
+The owner agrees a draft in one of two ways: by telling Margo in the
+conversation (she writes the next version `agreed`, roles/margo.md "When it
+is settled"), or with **Agree the Blueprint** on the Plan page (#808), which
+sends `POST /api/plans/:id/blueprint/agree` with `{surface: "plan-room",
+revision, sha256}`: the version the owner read, named as an approval names
+it (its build plan's sha256 as `GET /api/plans/:id/build` gives it). Then
+they approve its build plan: agree, then approve, two steps the page shows
+as two.
+
+**What GC writes.** The next version itself: the document of the version
+read, unchanged but for `"shape": "agreed"`, through the planner's own
+parse, so an agreed Blueprint has one set of rules whoever writes it. It
+keeps what the version read was drawn from (its writer's knowledge, not
+the answers as they stand now), so an answer given since still holds what
+it changes until Margo redraws it. No planner turn starts (owner ruling
+2026-12-19: a board approval starts no Margo turn). The answer is `200
+{revision}`, the version that is agreed now. In one transaction GC also
+writes a `plan.blueprint.agreed` event (`{planId, revision, from, by:
+"owner", surface: "plan-room"}`), a line in the plan's conversation and a
+FEED row (`plan-blueprint-agreed`, routing `fyi`), as an approval does:
+"You agreed version 16 of Cattery on the Plan page, so GC wrote it as
+version 17, agreed." The same press again, while the version it wrote is
+the newest, writes nothing and answers that version; a press for a version
+that is agreed already answers it too.
+
+**Who can agree, and when.** The guards are the approval's: a job token
+is refused before the plan routes see it, a body without `surface:
+"plan-room"` is `403 build_owner_only` ("Only the owner agrees the
+Blueprint, on the Plan page. Tell them it is ready to agree."), and a press
+while a planner turn of any plan runs is `409 planner_working` ("Margo is
+working on Pantry Pal right now. Agree once she has finished, so the
+Blueprint you agree is the one you read."). The rules are an agreed
+Blueprint's (`agreeBlocks` in `src/plans/blueprint-doc.ts`, which Margo's
+write reads too), each refused by name in the owner's words:
+
+| Code | When | Words |
+|---|---|---|
+| `build_stale` | Margo wrote a newer version than the one read (with `revision`) | "Margo wrote version 4 after version 3, the one you read: read version 4, then agree it." (or, when she agreed it: "…, and agreed it: read it, then approve its build plan.") |
+| `agree_cards_waiting` | a card waits for the owner (a heist's conflict card and a decision board do not count, as for Margo) | "“What colour is a ticked item?” waits for your answer: answer it, then agree the Blueprint." |
+| `agree_notes_waiting` | a note the owner sent waits for Margo | "Margo has not closed your note N1 on … yet: agree once she has, so the Blueprint you agree takes it in." |
+| `agree_no_build_plan` | the version has no build plan | "Version 3 of Pantry Pal has no build plan yet: ask Margo to write one, then agree it." |
+| `agree_redraw` | the version no longer reads against the plan as it stands (a step dashed on a card answered since) | "Version 3 of Pantry Pal does not fit the plan as it stands now, so it can't be agreed as it is: ask Margo to write it again, then agree that." |
+| `build_changed` | the sha256 is not that version's build plan | "This is not the build plan of version 3 as GC keeps it: read it again, then agree what you see." |
+| `agree_no_blueprint` | the plan has no Blueprint document | "Pantry Pal has no Blueprint yet, so there is nothing to agree." |
+
+When more than one rule holds, the code is the first in the table's order
+(what the owner can act on first) and the words say each, so no second
+refusal comes as a surprise. An archived plan is `plan_archived`.
+
+**Before the press.** `GET /api/plans/:id/build` carries `agree`: null
+when there is no Blueprint document or the newest version is agreed;
+otherwise `{ready: true, words: null}`, or `{ready: false, words}` with the
+words the press would be refused with (a planner turn running and an
+archived plan included). The page shows those words under the button and
+never works the rules out itself.
+
+**Margo.** Each of her turns while the newest version is GC's write of the
+owner's agreement says so: the owner agreed version N on the Plan page, GC
+wrote it as revision N+1, agreed, with nothing else changed, so she does not
+ask them to agree it or write it again to agree it; to change it she writes
+it back to `"drafting"` first, as with any agreed Blueprint. Once she writes
+a version of her own the line goes. Telling her in the conversation works
+as before.
+
 ## From the plan to the build
 
 The owner approves a plan's build on the Plan page, which sends `POST
@@ -3829,9 +3911,10 @@ but for a picture's or a message with an owner attachment (14 MiB).
 | `POST /api/plans/:id/research/:run/film` | page | `{url, kind}` (`kind`: `stills` or `clip`) | `202 {film}`; starts GC's camera on that exact address from the run's proposed shot list; `plan_invalid`, `research_not_found`, `film_no_shot_list`, `film_busy`, `planner_working`, `plan_archived` |
 | `POST /api/plans/:id/films/:film/stop` | page | | `{film}`; stops the film run still going; `film_not_found`, `film_ended`, `planner_working` |
 | `GET /api/plans/:id/stream` | page | | live events, see below |
-| `GET /api/plans/:id/build` | page | | `{build: {planId, revision, shape, sha256, repo, holds, approvals, limits, heists, dropped, blueprintFile, status, newRepository}}`: the newest version, its build plan's sha256 (null without one), what holds heists now, the approvals so far, what is too large to hand over (follow-ups and take-outs measured with their bases, and a new repository's set-up rule), each heist's hand-over, its current entry, base, changes, `amend` when a held conflict job is amended in place, and what moves with it, dropped heists (their moves, same-work heists and whether a take-out is under way), the copy's path and whether it is current, how each heist stands (`status`: `heists`, `requirements`, `steps`, `summary`, `lines`; null without a build plan), and for a plan without a repository or one GC created `{suggested, creating, failure, created}` ("A plan without a repository") |
+| `GET /api/plans/:id/build` | page | | `{build: {planId, revision, shape, sha256, repo, holds, approvals, limits, heists, dropped, blueprintFile, status, newRepository, agree}}`: the newest version, whether the owner can agree it on the page now (`agree`: null without a Blueprint document or once it is agreed, else `{ready, words}`, "Agreeing the Blueprint on the page"), its build plan's sha256 (null without one), what holds heists now, the approvals so far, what is too large to hand over (follow-ups and take-outs measured with their bases, and a new repository's set-up rule), each heist's hand-over, its current entry, base, changes, `amend` when a held conflict job is amended in place, and what moves with it, dropped heists (their moves, same-work heists and whether a take-out is under way), the copy's path and whether it is current, how each heist stands (`status`: `heists`, `requirements`, `steps`, `summary`, `lines`; null without a build plan), and for a plan without a repository or one GC created `{suggested, creating, failure, created}` ("A plan without a repository") |
 | `GET /api/plans/:id/build/repository?name=&host=&owner=` | page | | `{check: {name, host, kind, account, hosts, owner, owners, ownersNote, ready, words}}`: whether GC can create the repository by that name, on that host or the one it picks, under that owner or, with none, the one GC remembers for this plan and name (its marker's, asked or not; an account's own name is remembered for another signed-in account only once the host was asked), else the account, in GC's words; `owners` is the account first, then its organisations (GitLab: groups) by name, empty when the host has no sign-in, and under a pin, while the account that asked is signed in, the pinned owner alone; `ownersNote` says why that list may be short, never holding Approve, null under a pin while that account is signed in; `owner` is null or one of `owners`: one GC doesn't offer (not listed, or not the pinned one) is `ready: false` with `owner: null`; an empty `owner` or one over 200 characters is `400 plan_invalid`; only reads |
 | `POST /api/jobs/:id/plan-conflict` | a heist's minion, or Gru for it | `{part, says, instead, proof, proposal?}` | `201 {planId, key, reportId, state, reportsLeft, again, detail}` (`200` for the same report again); `detail` says what to do next. Refusals and limits: "When the work and the plan disagree" |
+| `POST /api/plans/:id/blueprint/agree` | owner, on the Plan page | `{surface: "plan-room", revision, sha256}` | `{revision}`: GC writes the version read again as the next one, agreed, and starts no planner turn; the same press again writes nothing and answers the same revision; `build_owner_only` (403), `planner_working`, `build_stale`, `agree_cards_waiting`, `agree_notes_waiting`, `agree_no_build_plan`, `agree_redraw`, `build_changed`, `agree_no_blueprint`, `plan_archived` (409) ("Agreeing the Blueprint on the page") |
 | `POST /api/plans/:id/build/approve` | owner, on the Plan page | `{surface: "plan-room", revision, sha256, selected, blueprintFile, repository?: {name, host, owner?}}` (`selected` names ticked heists and any ticked take-outs, `plan.take-out.<key>`; `owner` absent is the owner GC remembers, else the signed-in account) | `{approval, handedOver, cancelled, again, words}`: each heist handed over with its pipeline entry and state, the entries it cancelled, whether it was this approval again, and the words of its FEED row; refused while any planner turn runs ("From the plan to the build") |
 
 "Who" says which side each route is for. Both hold the same instance

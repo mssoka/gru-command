@@ -259,6 +259,7 @@ import {
   endPlannerRead,
   describePlanAnswer,
   insertBlueprint,
+  PLAN_BLUEPRINT_AGREED,
   insertMessage,
   insertPlan,
   insertQuestion,
@@ -403,7 +404,7 @@ import {
   type PlanConflictReport,
   type PlanConflictReporter,
 } from '../plans/plan-conflict.js';
-import { BlueprintDocumentError, echo, parseBlueprintDocument, type BlueprintDocument } from '../plans/blueprint-doc.js';
+import { agreeBlocks, BlueprintDocumentError, echo, parseBlueprintDocument, type AgreeBlocks, type BlueprintDocument, type BlueprintParseContext } from '../plans/blueprint-doc.js';
 import { EXPLAINER_ID_PATTERN, explainerShownSteps, parseExplainerBody, type ExplainerDocument } from '../explainers/explainer-doc.js';
 import {
   challengeReaders,
@@ -15643,29 +15644,41 @@ export class LedgerApi {
    * leaves out lapses with it.
    */
   recordPlanBlueprint(id: string, value: unknown, now = nowIso(), context: { readonly gameDev?: boolean } = {}): PlanBlueprint {
+    return this.writePlanBlueprint(id, value, now, context, null);
+  }
+
+  /** What a document written to the plan now is parsed against: its
+   * current document, cards, waiting notes, set-up and pictures. */
+  private blueprintParseContext(id: string, previous: BlueprintDocument | null, context: { readonly gameDev?: boolean }): BlueprintParseContext {
+    return {
+      previous,
+      cards: selectQuestions(this.db, id),
+      openNotes: this.planNotes(id).filter((note) => note.status === 'sent').map((note) => note.id),
+      setUpFirst: this.planSetUp(id).needed,
+      gameDev: context.gameDev === true,
+      // Read only for a game-dev plan: its heists handed over already
+      // need no task profile.
+      ...(context.gameDev === true ? { handedOver: new Set(this.planBuildState(id)?.handOvers.map((item) => item.key) ?? []) } : {}),
+      pinPictures: (listed) => pinFigure(listed, this.planPictures(id)),
+    };
+  }
+
+  /** `recordPlanBlueprint`, with what the new version knew of the answers:
+   * the writer's (`null`), or the version it agrees as it was. */
+  private writePlanBlueprint(id: string, value: unknown, now: string, context: { readonly gameDev?: boolean }, knowledge: BlueprintKnowledge | null): PlanBlueprint {
     return this.transaction(() => {
       const plan = this.requireOpenPlan(id);
       const raw = blueprintWriteDocument(value);
       const current = plan.blueprintRevision === 0 ? null : selectBlueprint(this.db, id, plan.blueprintRevision);
       let document: BlueprintDocument;
       try {
-        document = parseBlueprintDocument(raw, {
-          previous: current?.format === 2 ? current.document : null,
-          cards: selectQuestions(this.db, id),
-          openNotes: this.planNotes(id).filter((note) => note.status === 'sent').map((note) => note.id),
-          setUpFirst: this.planSetUp(id).needed,
-          gameDev: context.gameDev === true,
-          // Read only for a game-dev plan: its heists handed over already
-          // need no task profile.
-          ...(context.gameDev === true ? { handedOver: new Set(this.planBuildState(id)?.handOvers.map((item) => item.key) ?? []) } : {}),
-          pinPictures: (listed) => pinFigure(listed, this.planPictures(id)),
-        });
+        document = parseBlueprintDocument(raw, this.blueprintParseContext(id, current?.format === 2 ? current.document : null, context));
       } catch (error) {
         if (error instanceof BlueprintDocumentError) throw new PlanError('plan_invalid', error.message, error.problems);
         throw error;
       }
       const stored = JSON.stringify(document);
-      const knew = this.writerKnowledge(id);
+      const knew = knowledge ?? this.writerKnowledge(id);
       if (current?.format === 2 && JSON.stringify(current.document) === stored) {
         // Sent again as it is: she has seen the answers her turn read, and
         // the drawing holds for them.
@@ -15685,6 +15698,74 @@ export class LedgerApi {
       }
       return selectBlueprint(this.db, id, revision) as PlanBlueprint;
     });
+  }
+
+  /**
+   * The owner agrees version `revision` on the Plan page (#808,
+   * docs/PLAN-ROOM.md "Agreeing the Blueprint"): GC writes the next version
+   * itself, that version's document unchanged but for `"shape": "agreed"`,
+   * through the planner's own parse, so an agreed Blueprint has one set of
+   * rules whoever writes it. Its event says the owner agreed it on the page
+   * and from which version (`by: "owner"`, `from`). While the version GC
+   * agreed this way from `revision` is the newest, the press again writes
+   * nothing and answers it (`again`); an agreed `revision` answers itself.
+   * The caller checks the turn guard and says the owner's words for each
+   * rule first; anything that reaches here unchecked is refused by name.
+   */
+  agreePlanBlueprint(id: string, revision: number, now = nowIso(), context: { readonly gameDev?: boolean } = {}): { readonly blueprint: PlanBlueprint; readonly again: boolean } {
+    return this.transaction(() => {
+      const plan = this.requireOpenPlan(id);
+      const latest = plan.blueprintRevision;
+      if (latest === revision + 1 && this.planBlueprintAgreedFrom(id, latest) === revision) {
+        return { blueprint: selectBlueprint(this.db, id, latest) as PlanBlueprint, again: true };
+      }
+      if (latest !== revision) throw new PlanError('blueprint_changed', `plan "${plan.name}" is at version ${latest}, not version ${revision}: read it again`);
+      const read = selectBlueprint(this.db, id, revision);
+      if (read === null || read.format !== 2) throw new PlanError('blueprint_not_found', `plan "${plan.name}" has no Blueprint document to agree`);
+      if (read.document.shape === 'agreed') return { blueprint: read, again: true };
+      const agreed = { ...read.document, shape: 'agreed' as const };
+      // The version as it was, agreed: drawn from what its writer knew, so
+      // an answer given since still holds what it changes.
+      const written = this.writePlanBlueprint(id, { document: agreed }, now, context, this.blueprintKnowledge(id, revision));
+      if (written.revision !== revision + 1) throw new Error(`agreeing version ${revision} of plan ${id} wrote version ${written.revision}`);
+      this.appendEvent({ kind: PLAN_BLUEPRINT_AGREED, payload: { planId: id, revision: written.revision, from: revision, by: 'owner', surface: 'plan-room' } });
+      return { blueprint: written, again: false };
+    });
+  }
+
+  /** Whether the newest version can be agreed as it is (#808), only
+   * reading: what keeps it back by an agreed Blueprint's rules
+   * (`agreeBlocks`), and whether its document still reads against the plan
+   * as it stands now (`reads`: a step dashed on a card answered since does
+   * not). Null without a Blueprint document. */
+  planBlueprintAgreeable(id: string, context: { readonly gameDev?: boolean } = {}): { readonly revision: number; readonly shape: BlueprintDocument['shape']; readonly blocks: AgreeBlocks; readonly reads: boolean } | null {
+    const plan = this.requirePlan(id);
+    if (plan.blueprintRevision === 0) return null;
+    const current = selectBlueprint(this.db, id, plan.blueprintRevision);
+    if (current === null || current.format !== 2) return null;
+    const parse = this.blueprintParseContext(id, current.document, context);
+    // The rules an agreed version adds are exactly `agreeBlocks`; the
+    // document as it is answers the rest.
+    let reads = true;
+    try {
+      parseBlueprintDocument(current.document, parse);
+    } catch (error) {
+      if (!(error instanceof BlueprintDocumentError)) throw error;
+      reads = false;
+    }
+    return { revision: current.revision, shape: current.document.shape, blocks: agreeBlocks(current.document, parse), reads };
+  }
+
+  /** The version the owner agreed on the Plan page that version `revision`
+   * is (`agreePlanBlueprint`), or null when the planner wrote it. */
+  planBlueprintAgreedFrom(id: string, revision: number): number | null {
+    const row = this.db.prepare(
+      'SELECT payload FROM events WHERE kind = ? AND json_extract(payload, \'$.planId\') = ? AND json_extract(payload, \'$.revision\') = ? ORDER BY seq DESC LIMIT 1',
+    ).get(PLAN_BLUEPRINT_AGREED, id, revision) as Row | undefined;
+    if (row === undefined) return null;
+    const from = (JSON.parse(str(row.payload)) as { readonly from?: unknown }).from;
+    if (typeof from !== 'number' || !Number.isSafeInteger(from)) throw new Error(`a ${PLAN_BLUEPRINT_AGREED} event of plan ${id} names no version it agreed`);
+    return from;
   }
 
   /**

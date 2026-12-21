@@ -776,7 +776,7 @@ describe('the approval binds to what the owner read', () => {
   it('approves only an agreed version with a build plan, for a plan whose repository GC manages', async () => {
     const h = await fixture();
     const drafting = h.agreedPlan(REPO, { ...pantryPalDocument(), flow: (pantryPalAgreedDocument() as { flow: unknown }).flow, build: PANTRY_BUILD });
-    expect(await h.approve(drafting, ALL)).toMatchObject({ status: 409, body: { error: 'build_not_ready', detail: 'Version 1 of Pantry Pal is still a draft: agree the Blueprint with Margo first, then approve its build plan.' } });
+    expect(await h.approve(drafting, ALL)).toMatchObject({ status: 409, body: { error: 'build_not_ready', detail: 'Version 1 of Pantry Pal is still a draft: agree the Blueprint first, on the Plan page or with Margo, then approve its build plan.' } });
     // A version agreed before Blueprints carried a build plan, as stored then.
     const unbuilt = h.agreedPlan();
     const { build: _, ...before } = pantryPalAgreedDocument();
@@ -1906,5 +1906,163 @@ describe('a dashed step holds the heists that build it, on any card (#787)', () 
       error: 'build_held', detail: 'Shared list builds “It goes on the shared list”, which Margo isn\'t sure of yet. Untick it, or ask Margo to draw that step first.', heists: ['shared-list'],
     } });
     expect([h.ledger.listPipelineEntries(), h.ledger.listPlanBuildApprovals(planId)]).toEqual([[], []]);
+  });
+});
+
+/** Pantry Pal as a draft that carries its build plan, both cards answered. */
+function draftPlan(h: Fixture, change: (doc: Record<string, unknown>) => Record<string, unknown> = (doc) => doc): string {
+  return h.agreedPlan(REPO, change({ ...pantryPalDocument(), flow: (pantryPalAgreedDocument() as { flow: unknown }).flow, build: PANTRY_BUILD }));
+}
+const agreedWords = (from: number, to: number): string => `You agreed version ${from} of Pantry Pal on the Plan page, so GC wrote it as version ${to}, agreed.`;
+/** What an agreement writes, counted or listed. */
+function agreements(h: Fixture, planId: string): unknown {
+  return {
+    versions: h.ledger.listPlanBlueprints(planId).length,
+    events: (h.db.handle.prepare('SELECT MAX(seq) AS seq FROM events').get() as { seq: number }).seq,
+    messages: h.ledger.listPlanMessages(planId).length,
+    feed: h.agreedFeed.length,
+  };
+}
+
+describe('the owner agrees the Blueprint on the Plan page (#808)', () => {
+  it('writes the version the owner read as the next one, agreed and otherwise unchanged, drawn from what it was drawn from; no planner turn starts, and the approval takes it', async () => {
+    const h = await fixture();
+    const planId = draftPlan(h);
+    const read = await h.buildView(planId);
+    expect([read.revision, read.shape, read.agree]).toEqual([1, 'drafting', { ready: true, words: null }]);
+    const owed = (): unknown => [h.ledger.pendingPlanMessages(planId), h.ledger.plannerOwedAnswers(planId).map((question) => question.key)];
+    const owedBefore = owed();
+    expect(await h.agree(planId)).toEqual({ status: 200, body: { revision: 2 } });
+    const document = (revision: number): BlueprintDocument => {
+      const blueprint = h.ledger.getPlanBlueprint(planId, revision);
+      if (blueprint.format !== 2) throw new Error('a document revision was expected');
+      return blueprint.document;
+    };
+    expect(document(2)).toEqual({ ...document(1), shape: 'agreed' });
+    // Drawn from what version 1 was drawn from, not from the answers now.
+    const knew = (revision: number): unknown => (h.db.handle.prepare('SELECT knew FROM plan_blueprints WHERE plan_id = ? AND revision = ?').get(planId, revision) as { knew: string }).knew;
+    expect(knew(2)).toBe(knew(1));
+    // No planner turn: nothing more is owed to her, and GC's line is the only one.
+    expect(owed()).toEqual(owedBefore);
+    expect(h.ledger.pendingPlanMessages(planId)).toEqual([]);
+    expect(h.ledger.listPlanMessages(planId).map((message) => [message.author, message.body])).toEqual([['notice', agreedWords(1, 2)]]);
+    // The version's history says the owner agreed it on the page, and the FEED shows it as it shows an approval.
+    expect(h.agreedFeed).toEqual([{ id: `plan-blueprint-agreed-${planId}-2`, title: agreedWords(1, 2) }]);
+    expect(h.feed).toEqual([]);
+    expect(h.ledger.listEvents({ limit: 1000 }).filter((event) => event.kind === 'plan.blueprint.agreed').map((event) => event.payload))
+      .toEqual([{ planId, revision: 2, from: 1, by: 'owner', surface: 'plan-room' }]);
+    expect([h.ledger.planBlueprintAgreedFrom(planId, 2), h.ledger.planBlueprintAgreedFrom(planId, 1)]).toEqual([1, null]);
+    const after = await h.buildView(planId);
+    expect([after.revision, after.shape, after.agree, after.sha256]).toEqual([2, 'agreed', null, read.sha256]);
+    const approved = await h.approve(planId, ALL);
+    expect([approved.status, (approved.body['approval'] as { revision: number }).revision]).toEqual([200, 2]);
+  });
+
+  it('writes nothing when pressed again: the version it agreed answers, and so does an agreed version, until Margo writes a newer one', async () => {
+    const h = await fixture();
+    const planId = draftPlan(h);
+    const read = await h.buildView(planId);
+    const path = `/api/plans/${planId}/blueprint/agree`;
+    const body = { surface: 'plan-room', revision: read.revision, sha256: read.sha256 };
+    expect(await h.call('POST', path, body)).toEqual({ status: 200, body: { revision: 2 } });
+    const once = agreements(h, planId);
+    expect(await h.call('POST', path, body)).toEqual({ status: 200, body: { revision: 2 } });
+    expect(await h.call('POST', path, { ...body, revision: 2 })).toEqual({ status: 200, body: { revision: 2 } });
+    expect(agreements(h, planId)).toEqual(once);
+    // Margo takes it back to a draft: the press of version 1 is stale now.
+    writeVersion(h, planId, (doc) => ({ ...doc, shape: 'drafting' }));
+    expect(await h.call('POST', path, body)).toMatchObject({
+      status: 409, body: { error: 'build_stale', detail: 'Margo wrote version 3 after version 1, the one you read: read version 3, then agree it.', revision: 3 },
+    });
+    writeVersion(h, planId, (doc) => doc);
+    expect(await h.call('POST', path, body)).toMatchObject({
+      status: 409, body: { error: 'build_stale', detail: 'Margo wrote version 4 after version 1, the one you read, and agreed it: read it, then approve its build plan.', revision: 4 },
+    });
+    expect(h.agreedFeed).toHaveLength(1);
+  });
+
+  it('takes the press only from the owner on the Plan page, never during any planner turn, and only for the newest version as GC keeps it', async () => {
+    const h = await fixture();
+    const planId = draftPlan(h);
+    const other = h.agreedPlan();
+    const read = await h.buildView(planId);
+    const before = agreements(h, planId);
+    expect((await h.agree(planId, {}, null)).status).toBe(401);
+    // A job token is refused before any plan route sees it.
+    expect(await h.agree(planId, {}, createJobTokenAuthority().mint('some-job').reveal())).toMatchObject({ status: 403, body: { error: 'job_token_route_refused' } });
+    for (const surface of [{}, { surface: 'chat' }]) {
+      expect(await h.call('POST', `/api/plans/${planId}/blueprint/agree`, { revision: read.revision, sha256: read.sha256, ...surface })).toMatchObject({
+        status: 403, body: { error: 'build_owner_only', detail: 'Only the owner agrees the Blueprint, on the Plan page. Tell them it is ready to agree.' },
+      });
+    }
+    expect(await h.agree(planId, { selected: [] })).toMatchObject({ status: 400, body: { error: 'plan_invalid', detail: 'the body has an unknown field "selected" (allowed: surface, revision, sha256)' } });
+    expect(await h.agree(planId, { revision: 2 })).toMatchObject({ status: 400, body: { error: 'plan_invalid', detail: 'Pantry Pal has no version 2: its newest is version 1' } });
+    expect(await h.agree(planId, { sha256: '0'.repeat(64) })).toMatchObject({
+      status: 409, body: { error: 'build_changed', detail: 'This is not the build plan of version 1 as GC keeps it: read it again, then agree what you see.' },
+    });
+    // Margo holds the owner's token: no press while a turn of any plan runs,
+    // and the build view says so before the press.
+    const working = 'Margo is working on Pantry Pal right now. Agree once she has finished, so the Blueprint you agree is the one you read.';
+    for (const running of [planId, other]) {
+      h.turn.busy = running;
+      expect((await h.buildView(planId)).agree).toEqual({ ready: false, words: working });
+      expect(await h.agree(planId)).toMatchObject({ status: 409, body: { error: 'planner_working', detail: working } });
+    }
+    h.turn.busy = null;
+    expect(agreements(h, planId)).toEqual(before);
+    expect((await h.buildView(planId)).agree).toEqual({ ready: true, words: null });
+    // An archived plan takes no press, and says so.
+    h.ledger.archivePlan(planId);
+    expect((await h.buildView(planId)).agree).toEqual({ ready: false, words: 'Pantry Pal is archived and takes no more changes.' });
+    expect(await h.agree(planId)).toMatchObject({ status: 409, body: { error: 'plan_archived' } });
+    expect(h.ledger.listPlanBlueprints(planId)).toHaveLength(1);
+  });
+
+  it('refuses a draft an agreed Blueprint could not be, by the agreed Blueprint\'s rules, in words the owner can act on, said in the build view before the press', async () => {
+    const h = await fixture();
+    const refused = async (planId: string, code: string, words: string): Promise<void> => {
+      const before = agreements(h, planId);
+      expect((await h.buildView(planId)).agree, code).toEqual({ ready: false, words });
+      expect(await h.agree(planId, { sha256: (await h.buildView(planId)).sha256 ?? '0'.repeat(64) }), code).toMatchObject({ status: 409, body: { error: code, detail: words } });
+      expect(agreements(h, planId), code).toEqual(before);
+    };
+    // A card waits for the owner.
+    const carded = draftPlan(h);
+    h.ledger.askPlanQuestions(carded, [COLOURS]);
+    const cardWords = '“What colour is a ticked item?” waits for your answer: answer it, then agree the Blueprint.';
+    await refused(carded, 'agree_cards_waiting', cardWords);
+    h.ledger.answerPlanQuestion(carded, COLOURS.key, { answer: { kind: 'text', text: 'Green' }, cardRevision: 1 });
+    expect((await h.buildView(carded)).agree).toEqual({ ready: true, words: null });
+    // A note the owner sent waits for Margo.
+    const noted = draftPlan(h);
+    h.ledger.addPlanNote(noted, { text: 'Call it Basket.', on: { revision: 1, part: 'heist', key: 'shared-list' } });
+    h.ledger.sendPlanNotes(noted, {});
+    await refused(noted, 'agree_notes_waiting', 'Margo has not closed your note N1 on the heist "shared-list" of the build plan yet: agree once she has, so the Blueprint you agree takes it in.');
+    h.ledger.resolvePlanNote(noted, 'N1', { how: 'reply', reply: 'Basket is taken.' });
+    expect((await h.buildView(noted)).agree).toEqual({ ready: true, words: null });
+    // No build plan; with a card waiting too, both are said, the card first.
+    const unbuilt = draftPlan(h, ({ build: _build, ...doc }) => doc);
+    const noBuild = 'Version 1 of Pantry Pal has no build plan yet: ask Margo to write one, then agree it.';
+    await refused(unbuilt, 'agree_no_build_plan', noBuild);
+    h.ledger.askPlanQuestions(unbuilt, [COLOURS]);
+    await refused(unbuilt, 'agree_cards_waiting', `${cardWords} ${noBuild}`);
+    // A step dashed on a card answered since: the version no longer reads
+    // against the plan, and Margo writes it again first.
+    const dashed = draftPlan(h);
+    h.ledger.askPlanQuestions(dashed, [COLOURS]);
+    writeVersion(h, dashed, dashedOn);
+    h.ledger.answerPlanQuestion(dashed, COLOURS.key, { answer: { kind: 'text', text: 'Green' }, cardRevision: 1 });
+    await refused(dashed, 'agree_redraw', 'Version 2 of Pantry Pal does not fit the plan as it stands now, so it can\'t be agreed as it is: ask Margo to write it again, then agree that.');
+    expect(h.agreedFeed).toEqual([]);
+  });
+
+  it('says nothing of agreeing a plan with no Blueprint yet, and refuses the press by name', async () => {
+    const h = await fixture();
+    const planId = h.ledger.createPlan({ name: 'Pantry Pal', repo: REPO }, (name) => name === REPO).id;
+    expect((await h.buildView(planId)).agree).toBeNull();
+    expect(await h.call('POST', `/api/plans/${planId}/blueprint/agree`, { surface: 'plan-room', revision: 1, sha256: '0'.repeat(64) })).toMatchObject({
+      status: 409, body: { error: 'agree_no_blueprint', detail: 'Pantry Pal has no Blueprint yet, so there is nothing to agree.' },
+    });
+    expect(h.ledger.listPlanBlueprints(planId)).toEqual([]);
   });
 });

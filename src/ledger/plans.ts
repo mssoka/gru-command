@@ -1669,6 +1669,10 @@ export function updateBlueprintKnowledge(db: DatabaseSync, planId: string, revis
 /** The durable per-answer wake claim's consumed marker: one event per
  * claimed identity (plan id, card key, answered_at), written when the
  * planner wakes for it so a replay, retry or restart never wakes twice. */
+/** The owner agreed a version on the Plan page, and GC wrote the next one
+ * agreed (#808): `{planId, revision, from, by: "owner", surface}`. */
+export const PLAN_BLUEPRINT_AGREED = 'plan.blueprint.agreed';
+
 export const PLAN_ANSWER_WAKE_CLAIMED_EVENT = 'plan.answer-wake.claimed';
 
 export interface PlanAnswerWakeClaim {

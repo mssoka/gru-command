@@ -27,8 +27,12 @@ import {
   buildFactsOf,
   gameRepoProposalWords,
   heldRefusal,
+  isAgreeBodyRefusal,
   isBodyRefusal,
+  readAgreeBody,
   readApproveBody,
+  AGREE_WORDS,
+  agreeRefusal,
   replacedWords,
   tickHeist,
   tickKind,
@@ -106,6 +110,11 @@ export const BUILD_ERROR_STATUS = {
   build_interrupted: 503,
   build_refused: 409,
   build_repository: 409,
+  agree_no_blueprint: 409,
+  agree_cards_waiting: 409,
+  agree_notes_waiting: 409,
+  agree_no_build_plan: 409,
+  agree_redraw: 409,
 } as const;
 export type BuildErrorCode = keyof typeof BUILD_ERROR_STATUS;
 
@@ -132,7 +141,8 @@ export interface BuildHandoffOptions {
   readonly ledger: Pick<LedgerApi,
     | 'getPlanView' | 'getPlanBlueprint' | 'planBuildSource' | 'recordPlanBuildApproval' | 'listPlanBuildApprovals' | 'planBuildState' | 'recordPlanNotice' | 'answerPlanQuestion'
     | 'listApprovedIntakeReviews' | 'getJob' | 'planConflictHeld' | 'heldPlanConflictKey' | 'planConflictRaisers' | 'addJobAmendment' | 'effectiveContract' | 'recordPlanBuildAmended'
-    | 'recordPlanRepoCreated' | 'recordPlanRepoFailed' | 'latestPlanRepoFailure' | 'planRepoCreation' | 'latestJobEvent'>;
+    | 'recordPlanRepoCreated' | 'recordPlanRepoFailed' | 'latestPlanRepoFailure' | 'planRepoCreation' | 'latestJobEvent'
+    | 'agreePlanBlueprint' | 'planBlueprintAgreeable' | 'planBlueprintAgreedFrom' | 'atomically'>;
   readonly intake: Pick<IntakeService, 'previewPlan' | 'workflow' | 'previewRequestFolder' | 'holdPreview' | 'markPreviewRefused'>;
   readonly approval: Pick<IntakeApprovalService, 'preparePlan' | 'commitPlan'>;
   readonly pipeline: Pick<PipelineService, 'entry' | 'cancel' | 'assess' | 'atomically'>;
@@ -142,8 +152,9 @@ export interface BuildHandoffOptions {
   /** The plan whose planner turn is running, or null. */
   readonly busy: () => string | null;
   /** A FEED row (routing `fyi`), posted once per id, inside the approval's
-   * transaction: its listeners hear of it after the commit. */
-  readonly notify: (row: { readonly id: string; readonly title: string }) => void;
+   * transaction, or the agreement's (#808): its listeners hear of it after
+   * the commit. */
+  readonly notify: (row: { readonly id: string; readonly kind: BuildFeedKind; readonly title: string }) => void;
   /** Who merges a pull request in a managed repository, by its name: GC
    * once Perkins passed it (`[merge.repos]` says "reviewed" and GC has not
    * stopped merging there), else the owner. Absent: the owner. */
@@ -173,8 +184,22 @@ export type {
   BuildApproved, BuildDropped, BuildHeistView, BuildLimit, BuildLimitKind, BuildView, HandedOver, NewRepositoryView, RepoCreating,
 } from './build-status-types.js';
 
+/** The FEED rows the Plan page's presses post: an approval of the build,
+ * and the owner agreeing the Blueprint (#808). */
+export type BuildFeedKind = 'plan-build-approved' | 'plan-blueprint-agreed';
+
+/** The owner agreed the Blueprint on the Plan page (#808): the version that
+ * is agreed now. */
+export interface BlueprintAgreed {
+  readonly revision: number;
+}
+
 export interface BuildHandoff {
   view(planId: string): BuildView;
+  /** The owner agrees the newest version on the Plan page (#808,
+   * `POST /api/plans/:id/blueprint/agree`): GC writes the next version
+   * itself, agreed, and starts no planner turn. */
+  agree(planId: string, body: Readonly<Record<string, unknown>>): BlueprintAgreed;
   /** The newest version's limits in words: what Margo reads in her turn and
    * in the answer to her Blueprint. Empty without a build plan. */
   limits(planId: string): readonly BuildLimit[];
@@ -895,6 +920,7 @@ export function createBuildHandoff(options: BuildHandoffOptions): BuildHandoff {
       mergedBy: view.plan.repo === null ? 'owner' as const : options.mergedBy?.(view.plan.repo) ?? 'owner',
       notesWaiting: waitingNotes(view.notes).map((note) => ({ id: note.id, on: noteOnName(note.on) })),
       newRepository: newRepositoryOf(planId, view.plan),
+      agree: agreeOf(view),
       ...(gameDev && options.gameDev !== undefined ? { gameDev: true as const, profiles: options.gameDev.profileChoices } : {}),
     };
     if (doc === null || doc.build === null) return { ...base, limits: [], heists: [], dropped: [], blueprintFile: { path, current: false } };
@@ -1021,11 +1047,88 @@ export function createBuildHandoff(options: BuildHandoffOptions): BuildHandoff {
   }
   /** No planner turn runs, for any plan: Margo holds the page's token. */
   function notBusy(): void {
+    const name = busyPlanName();
+    if (name !== null) throw new BuildHandoffError('planner_working', BUILD_REFUSAL_WORDS.plannerWorking(name));
+  }
+  /** The name of the plan whose planner turn runs, or null. */
+  function busyPlanName(): string | null {
     const busy = options.busy();
-    if (busy === null) return;
+    if (busy === null) return null;
     let name = 'a plan';
     try { name = ledger.getPlanView(busy).plan.name; } catch { /* the busy plan's name is a courtesy */ }
-    throw new BuildHandoffError('planner_working', BUILD_REFUSAL_WORDS.plannerWorking(name));
+    return name;
+  }
+
+  /** Why the owner can't agree the newest version on the page now, by the
+   * press's own guards and an agreed Blueprint's rules, in the words the
+   * press is refused with; null when it goes through. `undefined` when
+   * there is nothing to agree: no Blueprint document, or the newest
+   * version is agreed. */
+  function agreeHeld(view: PlanView): { readonly code: BuildErrorCode | 'plan_archived'; readonly words: string } | null | undefined {
+    const agreeable = ledger.planBlueprintAgreeable(view.plan.id, { gameDev: isGamePlan(view.plan) });
+    if (agreeable === null || agreeable.shape === 'agreed') return undefined;
+    if (view.plan.status === 'archived') return { code: 'plan_archived', words: AGREE_WORDS.archived(view.plan.name) };
+    const busy = busyPlanName();
+    if (busy !== null) return { code: 'planner_working', words: AGREE_WORDS.plannerWorking(busy) };
+    const questions = new Map(view.questions.map((question) => [question.key, question.card.question]));
+    const notes = new Map(view.notes.map((note) => [note.id, noteOnName(note.on)]));
+    return agreeRefusal(view.plan.name, agreeable.revision, {
+      cards: agreeable.blocks.cards.map((key) => questions.get(key) ?? key),
+      notes: agreeable.blocks.notes.map((id) => ({ id, on: notes.get(id) ?? id })),
+      noBuildPlan: agreeable.blocks.noBuildPlan,
+      redraw: agreeable.reads === false,
+    });
+  }
+
+  /** The build view's `agree`: whether the owner can agree the newest
+   * version on the page, and GC's words when not (#808). */
+  function agreeOf(view: PlanView): NonNullable<BuildView['agree']> | null {
+    const held = agreeHeld(view);
+    if (held === undefined) return null;
+    return held === null ? { ready: true, words: null } : { ready: false, words: held.words };
+  }
+
+  /** The owner agrees the version they read on the Plan page (#808): GC
+   * writes the next version itself, that version's document unchanged
+   * but for `"shape": "agreed"`, with a line in the plan's conversation
+   * and a FEED row, all in one transaction. No planner turn starts (owner
+   * ruling 2026-12-19). The same press again writes nothing. Synchronous:
+   * nothing runs between its checks and its write. */
+  function agree(planId: string, body: Readonly<Record<string, unknown>>): BlueprintAgreed {
+    const input = readAgreeBody(body);
+    if (isAgreeBodyRefusal(input)) {
+      if (input.code === 'plan_invalid') throw new PlanError('plan_invalid', input.words);
+      throw new BuildHandoffError(input.code, input.words);
+    }
+    const busy = busyPlanName();
+    if (busy !== null) throw new BuildHandoffError('planner_working', AGREE_WORDS.plannerWorking(busy));
+    const view = ledger.getPlanView(planId);
+    const { plan } = view;
+    if (plan.status === 'archived') throw new PlanError('plan_archived', `plan "${plan.name}" is archived and takes no more changes`);
+    if (view.blueprint === null || view.blueprint.format !== 2) throw new BuildHandoffError('agree_no_blueprint', AGREE_WORDS.noBlueprint(plan.name));
+    const latest = view.blueprint.revision;
+    if (input.revision > latest) throw new PlanError('plan_invalid', AGREE_WORDS.noVersion(plan.name, input.revision, latest));
+    if (input.revision < latest) {
+      // Pressed again: the version GC agreed from the one read is the newest.
+      if (latest === input.revision + 1 && ledger.planBlueprintAgreedFrom(planId, latest) === input.revision) return { revision: latest };
+      throw new BuildHandoffError('build_stale', AGREE_WORDS.stale(input.revision, latest, view.blueprint.document.shape === 'agreed'), { revision: latest, changes: [] });
+    }
+    if (view.blueprint.document.shape === 'agreed') return { revision: latest };
+    const held = agreeHeld(view);
+    if (held !== null && held !== undefined) {
+      if (held.code === 'plan_archived') throw new PlanError('plan_archived', held.words);
+      throw new BuildHandoffError(held.code, held.words);
+    }
+    const build = view.blueprint.document.build;
+    if (build === null || buildPlanSha256(build) !== input.sha256) throw new BuildHandoffError('build_changed', AGREE_WORDS.changed(latest));
+    return ledger.atomically(() => {
+      const written = ledger.agreePlanBlueprint(planId, latest, now().toISOString(), { gameDev: isGamePlan(plan) });
+      if (written.again) return { revision: written.blueprint.revision };
+      const words = AGREE_WORDS.agreed(plan.name, latest, written.blueprint.revision);
+      ledger.recordPlanNotice(planId, words);
+      options.notify({ id: `plan-blueprint-agreed-${planId}-${written.blueprint.revision}`, kind: 'plan-blueprint-agreed', title: words });
+      return { revision: written.blueprint.revision };
+    });
   }
 
   async function approveNow(planId: string, input: ApproveBody, seen: string | null): Promise<BuildApproved> {
@@ -1427,7 +1530,7 @@ export function createBuildHandoff(options: BuildHandoffOptions): BuildHandoff {
         const handedWords = wordsOf(plan.name, handed, cancelled.map((item) => ({ key: item.key, title: titles.get(item.key) ?? item.title, ...(startedDropped.has(item.key) ? { change: true } : {}) })), failedAgain);
         const words = gameRepoProposal === null ? handedWords : `${handedWords} ${gameRepoProposal}`;
         ledger.recordPlanNotice(planId, words);
-        options.notify({ id: `plan-build-approved-${planId}-${approvalId}`, title: words });
+        options.notify({ id: `plan-build-approved-${planId}-${approvalId}`, kind: 'plan-build-approved', title: words });
         return { approval, handedOver: handed, cancelled, again: false, words };
       });
     } catch (error) {
@@ -1482,7 +1585,7 @@ export function createBuildHandoff(options: BuildHandoffOptions): BuildHandoff {
     return { entry: record.entries[index]!, row };
   }
 
-  return { view, limits, approve, repository, handedOverEntry };
+  return { view, agree, limits, approve, repository, handedOverEntry };
 }
 
 /** A write of an approval's transaction that failed: all of it rolled

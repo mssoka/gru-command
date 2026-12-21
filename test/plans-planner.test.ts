@@ -498,6 +498,32 @@ describe('the planner\'s turns', () => {
     expect(f.ledger.listPlanMessages(id).at(-1)).toMatchObject({ author: 'planner', questionKey: null, about: null });
   });
 
+  it('tells her on each turn that the owner agreed the newest version on the Plan page, until she writes another, and the agreement starts no turn (#808)', async () => {
+    const f = fixture();
+    const id = f.start('Pantry Pal', 'pantry');
+    const draft = doc('A list.', {
+      requirements: [{ id: 'R1', text: 'Both people see the same list.' }],
+      build: { heists: [{ key: 'shared-list', title: 'Shared list', goal: 'Both phones show one list.', verify: 'Add milk on one phone and see it on the other.', covers: ['R1'] }] },
+    });
+    f.ledger.recordPlanBlueprint(id, { document: draft }, at(0));
+    expect(f.ledger.agreePlanBlueprint(id, 1, at(1))).toMatchObject({ blueprint: { revision: 2, format: 2, document: { shape: 'agreed' } }, again: false });
+    await f.planner.idle();
+    expect(f.session().prompts).toEqual([]);
+    const told = 'The owner agreed version 1 of the Blueprint on the Plan page, so GC wrote it as revision 2, agreed, with nothing else changed. It is agreed: do not ask the owner to agree it, and do not write it again to agree it. The owner approves its build plan on the Plan page next. To change anything in it, write the Blueprint back with "shape": "drafting" first, as with any agreed Blueprint.';
+    for (const [turn, text] of [[0, 'What now?'], [1, 'And now?']] as const) {
+      f.ledger.addPlanOwnerMessage(id, { text }, at(2 + turn));
+      f.planner.retry(id);
+      await f.planner.idle();
+      expect(f.session().prompts[turn]?.split('come in this message.\n')[1]).toBe(['', told, '', 'The owner says:', `> ${text}`].join('\n'));
+    }
+    // A version she writes herself is hers: nothing to tell.
+    f.ledger.recordPlanBlueprint(id, { document: { ...draft, shape: 'drafting' } }, at(4));
+    f.ledger.addPlanOwnerMessage(id, { text: 'Change it.' }, at(5));
+    f.planner.retry(id);
+    await f.planner.idle();
+    expect(f.session().prompts[2]?.split('come in this message.\n')[1]).toBe(['', 'The owner says:', '> Change it.'].join('\n'));
+  });
+
   it('answers what was said during a turn in a following turn, twice at most, then waits for the owner', async () => {
     const f = fixture();
     const id = f.start();
@@ -1131,6 +1157,7 @@ describe('the planner\'s turns', () => {
       claimPlanAnswerWakes: (id) => ledger.claimPlanAnswerWakes(id),
       plannerTurnCutWithAnswers: (id) => ledger.plannerTurnCutWithAnswers(id),
       plansWithRunningPlannerRead: () => ledger.plansWithRunningPlannerRead(),
+      planBlueprintAgreedFrom: (id, revision) => ledger.planBlueprintAgreedFrom(id, revision),
       recordPlannerReply: (id, input) => {
         if (broken) throw new Error('database is locked');
         return ledger.recordPlannerReply(id, input);
@@ -1782,6 +1809,7 @@ describe('the planner wakes on owner answers', () => {
       claimPlanAnswerWakes: (id) => ledger.claimPlanAnswerWakes(id),
       plannerTurnCutWithAnswers: (id) => ledger.plannerTurnCutWithAnswers(id),
       plansWithRunningPlannerRead: () => ledger.plansWithRunningPlannerRead(),
+      planBlueprintAgreedFrom: (id, revision) => ledger.planBlueprintAgreedFrom(id, revision),
       recordPlannerReply: () => { throw new Error('database is locked'); },
     }));
     const id = f.start();

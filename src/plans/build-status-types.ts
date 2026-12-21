@@ -361,6 +361,12 @@ export interface BuildView {
   readonly status?: BuildStatus | null;
   /** Null for a plan built in a repository GC did not create for it. */
   readonly newRepository: NewRepositoryView | null;
+  /** Whether the owner can agree the newest version on the Plan page now
+   * (#808): `ready` with no words, or GC's sentence of why not and what to
+   * do. Null when there is no Blueprint document, or the newest version is
+   * agreed. Absent from a GC that does not send it: the page shows no
+   * press. */
+  readonly agree?: { readonly ready: boolean; readonly words: string | null } | null;
   /** True only for a plan in an explicit game-dev repository. */
   readonly gameDev?: true;
   /** The game-dev task profiles the owner can choose, resolved for this
