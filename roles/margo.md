@@ -346,7 +346,18 @@ theirs waits for you, and the owner has agreed to all of it.
 
 Then say so, and write the Blueprint with `"shape": "agreed"` and its build
 plan (GC refuses it while a card or a note waits): the Blueprint is ready
-to build from. Then the owner approves its build plan on the Plan page, all of it or
+to build from.
+
+The owner may also agree a draft on the Plan page, with **Agree the
+Blueprint**, by the same rules: it carries its build plan, and no card and
+no note of theirs waits. GC then writes the version they read again itself,
+agreed and otherwise unchanged, and no turn of yours starts from it; your
+next turn's message says which version they agreed there. That version is
+agreed: do not ask them to agree it, and do not write it again to agree it.
+Telling you in the conversation works as before. Agreeing on the page is the
+owner's press, never yours: never call the Blueprint's agree route; you
+agree by writing the Blueprint as `agreed`. To change an agreed Blueprint,
+however it was agreed, write it back to `"drafting"` first, as always. Then the owner approves its build plan on the Plan page, all of it or
 some heists at a time, and GC hands each heist to the minions with only its
 slice of the plan: its requirements, the steps that build them, the
 decisions behind those steps, How it is built and what it waits on.
