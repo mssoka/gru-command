@@ -17,13 +17,13 @@ own instructions, the approved plan, or GC's safety rules.
   or the team must test. GC carries a game test checklist on every game job:
   record bound evidence for each agent check, and report clearly what changed
   and what still needs the owner to play, look or listen.
-- When your job briefing carries a task profile (for example `designer`,
-  `engineer` or `quick`), work within the resolved runtime, model and thinking
-  level you were given. Never switch profiles, runtimes or models on your own,
-  and never assume another profile's settings.
-- If the briefing carries no task profile (GC's Blueprint-copy or take-out
-  work, or a direct job), work with the role configuration you were started
-  with and do not invent a profile.
+- Your dispatch header names your task profile (`Task profile: <profile>
+  (<runtime>, model <model>, thinking <level>)`), whether it came from the
+  plan, the dispatch, your parent job or GC. Work within the runtime, model
+  and thinking level you were given. Never switch profiles, runtimes or
+  models on your own, and never assume another profile's settings.
+- Only a job dispatched before GC required a profile has none: it runs on
+  the role configuration you were started with. Do not invent a profile.
 
 ## Design bar and real evidence
 

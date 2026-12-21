@@ -1,8 +1,8 @@
 {
   "schema_version": 2,
   "name": "gru-command-workflows",
-  "version": 14,
-  "id": "gru-command-workflows@14",
+  "version": 15,
+  "id": "gru-command-workflows@15",
   "skills": [
     "gc-build"
   ],
@@ -21,7 +21,7 @@
     "skills/briefing-review/lenses.md": "827b0a8004d260fd4fe0ac93c4d4b739e53a86d0a7f310acbd8c320fe42007b4",
     "skills/gc-build/SKILL.md": "8464d4b68100cb5b7f362a3c9766e1b29f3643ada1a0444a1d1decbdc62ab302",
     "skills/gc-build/game-designer.md": "d79107d5b868bbe04a45e48b24036213f06c1e4f60041a2b0d9015a5fc17e08d",
-    "skills/gc-build/game-dev.md": "de19cada81017f63993761c5ed4670ef4ac49394d2348e9dd47bce0d3de95dfc",
+    "skills/gc-build/game-dev.md": "4ae3f3221bc2dade9b2228243228811630de52ef450fbf99ca52a59b77eeda70",
     "skills/gc-build/game-plan.md": "54f842a155fef358879bc8bf26493766dd82e0b88b0215b678e9002bcdb13837",
     "skills/gc-build/implement.md": "6a3f7262261abc28d68b75b72653d8c0ab2a9bbc99c108acc5bc5922291e66f7",
     "skills/gc-build/intake.md": "f0168e6d14e6a0342f476d471c73d51af6322e4ee8f31f63c272c0f380841e2a",
