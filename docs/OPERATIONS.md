@@ -500,7 +500,9 @@ producer stopped, so the service answers the two facts separately.
   pass of the same hold proved in the same process, unless that hold left any
   worker or child unproven. A restart drops the credit, because it also
   forgets the admissions. A verification the scheduler releases by age alone
-  stays residue: its process was never proven gone.
+  stays residue: its process was never proven gone. A job resumed and parked
+  again while a pass runs gets a fresh pass: the running one answers only for
+  the hold it started under.
 - **Stopping is not closing.** The job stays parked until the owner moves it
   back to a working status. The stop record and the hold are separate rows,
   so a later reader can tell an administrative hold from a proven producer

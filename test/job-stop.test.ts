@@ -1193,6 +1193,99 @@ describe('job stop residue that settles without a restart (issue #810)', () => {
     }
   });
 
+  it('answers a resume and re-park during a pass with a fresh pass, never with its own verdict', async () => {
+    const cancelVerification = vi.fn(async () => {
+      f.ledger.appendCustomEvent({
+        kind: 'verification.cancelled', jobId: JOB, payload: { run_id: 'run-new', process_group_gone: true },
+      });
+      return { state: 'stopped' as const };
+    });
+    const f = fixture({
+      wired: true,
+      cancelVerification,
+      agents: [{ id: 'minion-p', state: 'idle' }],
+      handles: new Map([['minion-p', fakeHandle('minion-p', 'ceased')]]),
+    });
+    try {
+      const release = f.ledger.beginJobAdmission(JOB, REQUEST);
+      const pass = f.stop.stop(REASON);
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      f.ledger.setJobStatus(JOB, 'working');
+      f.ledger.appendCustomEvent({ kind: 'verification.requested', jobId: JOB, payload: { run_id: 'run-new' } });
+      f.ledger.setJobStatus(JOB, 'parked');
+      release();
+      const outcome = await pass;
+      expect(outcome.state).toBe('unproven');
+      expect(outcome.outstanding.join(' ')).toContain('resumed and parked again');
+      await vi.waitFor(() => expect(eventStates(f.ledger)).toEqual(['requested', 'unproven', 'requested', 'stopped']));
+      expect(cancelVerification).toHaveBeenCalledTimes(1);
+      expect(f.ledger.hasUnsettledVerificationRun(JOB)).toBe(false);
+      // The pass over the ended hold never rang the owner.
+      expect(f.ledger.listJobEventsByKinds(JOB, ['job.status'])).toHaveLength(4);
+      expect(f.db.handle.prepare("SELECT COUNT(*) AS n FROM notifications WHERE kind LIKE 'job-stop-unproven%'").get()).toEqual({ n: 0 });
+    } finally {
+      f.close();
+    }
+  });
+
+  it('cancels a verification requested while the pass ran, in a fresh pass', async () => {
+    const f = fixture({
+      wired: true,
+      agents: [{ id: 'minion-q', state: 'idle' }],
+      handles: new Map([['minion-q', fakeHandle('minion-q', 'ceased')]]),
+      cancelVerification: async () => {
+        f.ledger.appendCustomEvent({ kind: 'verification.cancelled', jobId: JOB, payload: { run_id: 'run-q', process_group_gone: true } });
+        return { state: 'stopped' };
+      },
+    });
+    try {
+      const release = f.ledger.beginJobAdmission(JOB, REQUEST);
+      setTimeout(() => {
+        f.ledger.appendCustomEvent({ kind: 'verification.requested', jobId: JOB, payload: { run_id: 'run-q' } });
+        release();
+      }, 10);
+      expect((await f.stop.stop(REASON)).state).toBe('unproven');
+      await vi.waitFor(() => expect(eventStates(f.ledger).at(-1)).toBe('stopped'));
+      expect(f.cards()).toEqual([]);
+    } finally {
+      f.close();
+    }
+  });
+
+  it('reads again when the run settled under a cancel that could not prove it', async () => {
+    const f = fixture({
+      wired: true,
+      agents: [{ id: 'minion-u', state: 'idle' }],
+      handles: new Map([['minion-u', fakeHandle('minion-u', 'ceased')]]),
+      cancelVerification: async () => {
+        f.ledger.appendCustomEvent({ kind: 'verification.stale-released', jobId: JOB, payload: { run_id: 'run-u', reason: 'holder-dead' } });
+        return { state: 'unproven', detail: 'held by an earlier process' };
+      },
+    });
+    try {
+      f.ledger.appendCustomEvent({ kind: 'verification.requested', jobId: JOB, payload: { run_id: 'run-u' } });
+      expect((await f.stop.stop(REASON)).state).toBe('unproven');
+      await vi.waitFor(() => expect(f.cards()).toEqual([]));
+      expect(eventStates(f.ledger)).toEqual(['requested', 'unproven', 'requested', 'stopped']);
+    } finally {
+      f.close();
+    }
+  });
+
+  it('keeps naming an open turn no handle answered for, whatever a later pass proves', async () => {
+    const f = fixture({ wired: true, agents: [{ id: 'minion-z', state: 'streaming' }] });
+    try {
+      expect((await f.stop.stop(REASON)).state).toBe('unproven');
+      f.ledger.setAgentState('minion-z', 'error');
+      f.ledger.appendCustomEvent({ kind: 'verification.cancelled', jobId: JOB, payload: { run_id: 'run-z', process_group_gone: true } });
+      await vi.waitFor(() => expect(eventStates(f.ledger)).toHaveLength(4));
+      expect(eventStates(f.ledger).at(-1)).toBe('unproven');
+      expect(f.cards()[0]?.detail).toContain('minion-z');
+    } finally {
+      f.close();
+    }
+  });
+
   it('ends unproven when new workers never stop arriving', async () => {
     const f = fixture({ agents: [{ id: 'minion-n', state: 'idle' }] });
     try {

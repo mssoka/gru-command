@@ -1,6 +1,6 @@
 import type { BusEvent } from '../events/bus.js';
 import type { LedgerApi } from '../ledger/api.js';
-import { RecordNotFound } from '../ledger/api.js';
+import { RecordNotFound, type AgentRecord } from '../ledger/api.js';
 import type { LogLevel } from '../logger.js';
 import { jobStopUnprovenKind } from '../notifications/attention.js';
 import type { NotificationCenter } from '../notifications/center.js';
@@ -64,6 +64,13 @@ export interface JobStopOutcome {
   readonly children: readonly JobStopChildOutcome[];
   readonly reviews: JobStopReviewOutcome;
   readonly outstanding: readonly string[];
+}
+
+/** What a running pass has already read, and whether some of it changed since
+ * (the pass is then followed by a fresh one). */
+interface PassReads {
+  readonly done: Set<ResidueKind>;
+  missed: boolean;
 }
 
 /** What a pass can name as residue that later settles with a ledger event. */
@@ -213,9 +220,11 @@ export class JobExecutionStop {
   /** What this process's own passes proved about a job's current hold (#810).
    * In memory on purpose: a restart also forgets the admissions a pass left
    * as residue, so after one the earlier proof no longer covers the lane. */
-  private readonly holdProofs = new Map<string, { readonly holdSeq: number; readonly proven: boolean; readonly lost: boolean }>();
+  private readonly holdProofs = new Map<string, { readonly holdSeq: number; readonly proven: boolean; readonly lost: boolean;
+    /** Open turns no handle ever answered for: every later pass names them. */
+    readonly ghosts: readonly AgentRecord[]; }>();
   /** Per in-flight pass: the settling events it can no longer see itself. */
-  private readonly passReads = new Map<string, { readonly done: Set<ResidueKind>; missed: boolean }>();
+  private readonly passReads = new Map<string, PassReads>();
   private draining = false;
   private endDrainWait!: () => void;
   private readonly drained = new Promise<void>((resolve) => { this.endDrainWait = resolve; });
@@ -225,9 +234,9 @@ export class JobExecutionStop {
   stop(input: { readonly jobId: string; readonly by: string; readonly reason: string }): Promise<JobStopOutcome> {
     const running = this.inFlight.get(input.jobId);
     if (running !== undefined) return running;
-    const reads = { done: new Set<ResidueKind>(), missed: false };
+    const reads: PassReads = { done: new Set(), missed: false };
     this.passReads.set(input.jobId, reads);
-    const pass = this.run(input, reads.done).finally(() => {
+    const pass = this.run(input, reads).finally(() => {
       this.inFlight.delete(input.jobId);
       this.passReads.delete(input.jobId);
       if (reads.missed) this.recheckLogged(input.jobId, 'residue the last stop pass named settled while it ran');
@@ -336,10 +345,17 @@ export class JobExecutionStop {
     readonly jobId: string;
     readonly by: string;
     readonly reason: string;
-  }, readsDone: Set<ResidueKind>): Promise<JobStopOutcome> {
+  }, reads: PassReads): Promise<JobStopOutcome> {
     const { ledger, log } = this.deps;
     const job = ledger.getJob(input.jobId);
     if (job === null) throw new RecordNotFound(`job "${input.jobId}" not found`);
+
+    // The hold this pass answers for: `job.status` rows come newest first, so
+    // `.find` is the latest park.
+    const latestPark = () => ledger
+      .listJobEventsByKinds(input.jobId, ['job.status'])
+      .find((event) => (event.payload as { readonly to?: unknown } | null)?.to === 'parked');
+    const parkedAt = latestPark();
 
     // Captured before this pass writes its own intent: a lane with no
     // `job.execution-stop` history at all was parked before stop events
@@ -450,7 +466,7 @@ export class JobExecutionStop {
         : { state: 'skipped', roundIds: [], detail: 'no review service is wired and no live round is recorded' };
     }
 
-    readsDone.add('review');
+    reads.done.add('review');
 
     // Review evidence proves a stop only when it proves something: a
     // genuine round supersession (already proven terminal by
@@ -468,9 +484,6 @@ export class JobExecutionStop {
     // lane has. The vacuous `confirmed: true` a lane with no review
     // operation gets back is evidence of nothing, so it can neither prove a
     // stop nor count as a target.
-    const parkedAt = ledger
-      .listJobEventsByKinds(input.jobId, ['job.status']) // newest first, so `.find` is the latest park
-      .find((event) => (event.payload as { readonly to?: unknown } | null)?.to === 'parked');
     const fence = parkedAt !== undefined
       ? Math.max(priorStopEvent?.seq ?? 0, parkedAt.seq)
       : (priorStopEvent?.seq ?? requested.seq);
@@ -495,6 +508,9 @@ export class JobExecutionStop {
       }
       unsettledVerification = ledger.hasUnsettledVerificationRun(input.jobId);
       if (verdict.state === 'unproven') {
+        // The run settled under a cancel that could not prove it: the
+        // residue is already stale, so a fresh pass reads the lane again.
+        if (!unsettledVerification) reads.missed = true;
         outstanding.push(verdict.detail ?? 'a scheduled verification is still unproven');
       } else if (unsettledVerification) {
         outstanding.push(
@@ -506,7 +522,7 @@ export class JobExecutionStop {
         'an unsettled verification run remains — it may finish; this service hosts no per-job verification stop',
       );
     }
-    readsDone.add('verification');
+    reads.done.add('verification');
 
     // An admission is a producer between its reservation and its end, and the
     // turn just disposed still holds its own until its owner unwinds: reading
@@ -523,14 +539,19 @@ export class JobExecutionStop {
     if (!settledHandles && ledger.getJob(input.jobId)?.status === 'parked') {
       outstanding.push('new workers kept reaching the runtime while the job was being stopped');
     }
+    const holdSeq = parkedAt?.seq ?? 0;
+    const earlier = this.holdProofs.get(input.jobId);
+    const sameHold = earlier !== undefined && earlier.holdSeq === holdSeq ? earlier : undefined;
     // The other direction: the ledger claims an open turn the runtime no
     // longer holds. That is not a proven stop either.
     const openNow = ledger.listAgents().filter((agent) =>
       agent.jobId === input.jobId && (agent.state === 'spawning' || agent.state === 'streaming'));
     const answered = new Set([...childAgentIds, ...agents.map((agent) => agent.agentId)]);
-    for (const agent of [...openAtStart, ...openNow]) {
+    const ghosts: AgentRecord[] = [];
+    for (const agent of [...openAtStart, ...openNow, ...(sameHold?.ghosts ?? [])]) {
       if (answered.has(agent.id)) continue;
       answered.add(agent.id);
+      ghosts.push(agent);
       agents.push({
         agentId: agent.id,
         role: agent.role,
@@ -538,9 +559,21 @@ export class JobExecutionStop {
         detail: `ledger records an open ${agent.state} turn but the runtime holds no handle — cessation is unproven (not a claim of stop)`,
       });
     }
+    // Resumed and parked again while this pass ran: the new park joined it, but
+    // what it read belongs to the hold that ended. A fresh pass answers.
+    const reparked = latestPark()?.seq !== parkedAt?.seq;
+    if (reparked) {
+      reads.missed = true;
+      outstanding.push('the job was resumed and parked again while this pass ran — a new pass answers for the new hold');
+    }
+    // A run requested since the cancel above was never asked to stop.
+    if (!unsettledVerification && ledger.hasUnsettledVerificationRun(input.jobId)) {
+      unsettledVerification = true;
+      reads.missed = true;
+      outstanding.push('a verification run was requested while the job was being stopped');
+    }
     // The scheduler gives up on an earlier process's holder by age alone,
     // dead or not. That frees its slot; it proves nothing about the process.
-    const holdSeq = parkedAt?.seq ?? 0;
     for (const event of ledger.listJobEventsByKinds(input.jobId, ['verification.stale-released'])) {
       const release = event.payload as { readonly run_id?: unknown; readonly reason?: unknown } | null;
       if (event.seq <= holdSeq || release?.reason !== 'max-age') continue;
@@ -563,8 +596,6 @@ export class JobExecutionStop {
     // The worker an earlier pass of this hold disposed is gone, so this pass
     // has no target left to prove. Its proof counts, unless any worker or
     // child in the hold was left unproven: its absence now is not evidence.
-    const earlier = this.holdProofs.get(input.jobId);
-    const sameHold = earlier !== undefined && earlier.holdSeq === holdSeq ? earlier : undefined;
     const provenTargets =
       agents.filter((agent) => agent.state === 'stopped').length +
       children.filter((child) => child.state === 'stopped').length +
@@ -575,6 +606,7 @@ export class JobExecutionStop {
       holdSeq,
       proven: provenTargets > 0,
       lost: sameHold?.lost === true || [...agents, ...children].some((target) => target.state === 'unproven'),
+      ghosts,
     });
 
     // A vacuous review `stopped` (no rounds, no job-level receipt) is "no
@@ -637,6 +669,8 @@ export class JobExecutionStop {
       reviews: outcome.reviews.state,
       outstanding: outcome.outstanding.length,
     });
+    // Over a new hold the fresh pass speaks to the owner, not this one.
+    if (!superseded && reparked) return outcome;
     if (!superseded && state === 'unproven') this.deps.notifyUnproven?.(outcome);
     else this.deps.notifyResolved?.(input.jobId);
     // Only where the admission is all that is left: its release can then prove
