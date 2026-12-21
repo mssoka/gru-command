@@ -14,6 +14,7 @@ import type { Heist } from '../../src/intake/types.js';
 import { createJobTokenAuthority, jobTokenRouteGate } from '../../src/job-token.js';
 import { LedgerApi } from '../../src/ledger/api.js';
 import { LedgerDb } from '../../src/ledger/db.js';
+import { createBuildStatusReader } from '../../src/plans/build-status-reader.js';
 import { createBuildHandoff, type BuildView } from '../../src/plans/build-handoff.js';
 import { planBuildCapture } from '../../src/plans/build-slice.js';
 import { createPlanServer } from '../../src/plans/server.js';
@@ -46,6 +47,9 @@ export function git(cwd: string, ...args: string[]): string {
 
 export async function handoffFixture(options: {
   readonly previewTimeoutMs?: number;
+  /** Serve the plans' build status (`GET /api/plans`' `build`, the build
+   * view's `status`) from GC's reader, as the service wires it. */
+  readonly status?: true;
   readonly gameDev?: { readonly repos: readonly string[]; readonly profileChoices: readonly TaskProfileChoice[] };
 } = {}) {
   const gameRepos = options.gameDev?.repos ?? [];
@@ -119,6 +123,9 @@ export async function handoffFixture(options: {
     log: (level, msg, fields) => { logs.push({ level, msg, fields }); },
   });
   const jobTokens = createJobTokenAuthority();
+  const status = options.status === true
+    ? createBuildStatusReader({ ledger, bus, repoPath: (name) => repos.pathOf(name), workflow: () => intake.workflow() })
+    : null;
   const plans = createPlanServer({
     config: { auth: { token: TOKEN }, managedRepos: [REPO], dataDir, ...(gameRepos.length > 0 ? { gameDev: { repos: [...gameRepos] } } : {}) },
     ledger,
@@ -131,6 +138,7 @@ export async function handoffFixture(options: {
       subscribe: () => () => {},
     },
     build,
+    ...(status === null ? {} : { status }),
     jobTokens,
     helpers: {
       searchAvailable: false,
@@ -154,7 +162,7 @@ export async function handoffFixture(options: {
     res.end('{}');
   });
   await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
-  cleanups.push(() => { plans.dispose(); server.close(); pipeline.dispose(); db.close(); rmSync(root, { recursive: true, force: true }); });
+  cleanups.push(() => { plans.dispose(); status?.dispose(); server.close(); pipeline.dispose(); db.close(); rmSync(root, { recursive: true, force: true }); });
   const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
   const call = async (method: string, path: string, body?: unknown, auth: string | null = TOKEN): Promise<Reply> => {
     const response = await fetch(`${base}${path}`, {
