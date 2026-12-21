@@ -50,7 +50,7 @@
 
 import { createHash, randomUUID } from 'node:crypto';
 import type { IncomingMessage, ServerResponse } from 'node:http';
-import { agreeBlocks, BlueprintDocumentError, describeCardAnswer, parseBlueprintDocument, type BlueprintDocument, type BuildPlan } from '../../src/plans/blueprint-doc.js';
+import { agreeBlocks, BlueprintDocumentError, describeCardAnswer, drawnInTheFlow, parseBlueprintDocument, type AgreeRead, type BlueprintDocument, type BuildPlan } from '../../src/plans/blueprint-doc.js';
 import { buildHolds, joinNames, type BuildHold } from '../../src/plans/build-plan.js';
 import { boardCardSnapshot, boardSummaryOfPlan, type PlanBoardHistoryEntry } from '../../src/plans/board.js';
 import {
@@ -61,6 +61,7 @@ import {
   approvalEffect,
   approvalWords,
   agreeRefusal,
+  agreeStanding,
   heldRefusal,
   isAgreeBodyRefusal,
   isBodyRefusal,
@@ -2644,7 +2645,7 @@ function buildStatus(entry: MockPlan, doc: Doc): BuildStatus {
   if (buildUnreadable !== null) {
     return {
       heists: [], requirements: [], steps: [],
-      summary: { total: 0, merged: 0, ready: 0, failed: 0, held: 0, started: false, unreadable: true, approvable: false },
+      summary: { total: 0, merged: 0, ready: 0, failed: 0, held: 0, started: false, unreadable: true, approvable: false, agreeable: false },
       lines: buildUnreadable,
     };
   }
@@ -2750,6 +2751,8 @@ function buildStatus(entry: MockPlan, doc: Doc): BuildStatus {
       total: heists.length, merged: of('merged'), ready: [...heists, ...dropped].filter((heist) => heist.state === 'ready-to-merge').length,
       failed: of('failed'), held: of('held'), started: heists.some((heist) => heist.state !== 'planned'), unreadable: false,
       approvable: approvableNow(doc, { ...viewFacts(entry, doc), repo: repoOf(entry) }),
+      // GC's one answer (#808 A3): the build view's agree.ready, on every plan.
+      agreeable: agreeStanding(agreeRead(entry)).kind === 'ready',
       ...doneAtOf(entry, heists),
     },
     lines: [],
@@ -3006,28 +3009,51 @@ function buildView(entry: MockPlan): PlanBuildJson {
  * the version it wrote. A second press for one answers with it again. */
 const agreedOnPage = new Map<string, number>();
 
-/** Why the latest version can't be agreed now, with GC's code and words, or
- * null when it can: the route's own guards (archived, a planner turn), then
- * an agreed Blueprint's rules as GC reads them (`agreeBlocks`,
- * src/plans/blueprint-doc.ts) in GC's words (`agreeRefusal`,
- * src/plans/build-rules.ts). A dashed step on a card answered since is
- * the redraw GC's parse refuses. Undefined when there is nothing to agree. */
-function agreeHeld(entry: MockPlan): { readonly code: string; readonly words: string } | null | undefined {
+/** The newest version as GC's agree reads it (`AgreeRead`, the ledger's
+ * `planBlueprintAgreeable`): an agreed version, or a draft with what keeps
+ * it back by an agreed Blueprint's rules (`agreeBlocks`), the cards drawn
+ * in the flow answered since it was written (`answersSince`, #808 A2: the
+ * view's own `changedSinceBlueprint`, GC's notion), and `redraw` for the
+ * dashed step on a card answered since that GC's parse refuses. Null
+ * without a Blueprint document. */
+function agreeRead(entry: MockPlan): AgreeRead | null {
   const doc = currentDocument(entry);
-  if (doc === null || doc.shape === 'agreed') return undefined;
-  const name = entry.record.name;
-  if (entry.record.status === 'archived') return { code: 'plan_archived', words: AGREE_WORDS.archived(name) };
-  if (running !== null) return { code: 'planner_working', words: AGREE_WORDS.plannerWorking(plans.get(running)?.record.name ?? name) };
-  const notes = notesWaiting(entry);
-  const blocks = agreeBlocks(doc, { cards: entry.questions, openNotes: notes.map((note) => note.id) });
-  const questions = new Map(entry.questions.map((question) => [question.key, question.card.question]));
+  if (doc === null) return null;
+  const revision = entry.blueprint?.revision ?? 0;
+  const archived = entry.record.status === 'archived';
+  if (doc.shape === 'agreed') return { revision, archived, shape: 'agreed' };
   const answered = new Set(entry.questions.filter((question) => question.status === 'answered').map((question) => question.key));
-  return agreeRefusal(name, entry.blueprint?.revision ?? 0, {
-    cards: blocks.cards.map((key) => questions.get(key) ?? key),
-    notes: blocks.notes.map((id) => ({ id, on: notes.find((note) => note.id === id)?.on ?? id })),
-    noBuildPlan: blocks.noBuildPlan,
+  return {
+    revision, archived, shape: 'drafting',
+    ...agreeBlocks(doc, { cards: entry.questions, openNotes: notesWaiting(entry).map((note) => note.id) }),
+    answersSince: viewQuestions(entry).filter((question) => drawnInTheFlow(question) && question.changedSinceBlueprint).map((question) => question.key),
     redraw: (doc.flow?.steps ?? []).some((step) => step.unsure !== null && answered.has(step.unsure)),
+  };
+}
+
+/** Why the latest version can't be agreed now, with GC's code and words, or
+ * null when it can, by GC's one answer (`agreeStanding`,
+ * src/plans/build-rules.ts) in GC's words (`agreeRefusal`). A planner turn
+ * is not one of them (#808 A1): the press refuses one. Undefined when
+ * there is nothing to agree. */
+function agreeHeld(entry: MockPlan): { readonly code: string; readonly words: string } | null | undefined {
+  const standing = agreeStanding(agreeRead(entry));
+  if (standing.kind === 'nothing') return undefined;
+  const name = entry.record.name;
+  if (standing.kind === 'archived') return { code: 'plan_archived', words: AGREE_WORDS.archived(name) };
+  if (standing.kind === 'ready') return null;
+  const { draft } = standing;
+  const questions = new Map(entry.questions.map((question) => [question.key, question.card.question]));
+  const notes = notesWaiting(entry);
+  const refusal = agreeRefusal(name, draft.revision, {
+    cards: draft.cards.map((key) => questions.get(key) ?? key),
+    notes: draft.notes.map((id) => ({ id, on: notes.find((note) => note.id === id)?.on ?? id })),
+    answersSince: draft.answersSince.map((key) => questions.get(key) ?? key),
+    noBuildPlan: draft.noBuildPlan,
+    redraw: draft.redraw,
   });
+  if (refusal === null) throw new Error(`mock plan ${entry.record.id}: version ${draft.revision} is held from being agreed, but no rule says why`);
+  return refusal;
 }
 
 /** The build view's `agree`: null with no Blueprint document or an agreed
@@ -3038,29 +3064,29 @@ function agreeOf(entry: MockPlan): PlanBuildAgreeJson | null {
   return held === null ? { ready: true, words: null } : { ready: false, words: held.words };
 }
 
-/** `POST /api/plans/:id/blueprint/agree`, in GC's order and words
- * (src/plans/build-handoff.ts): the owner alone, the version read named
- * as the approval names it, refused while a turn runs, by the agree rules,
- * or when a newer version exists; GC writes the next version, that
+/** `POST /api/plans/:id/blueprint/agree`, in the contract's order (#808
+ * A4): the body (the owner alone, the version read named as the approval
+ * names it), archived (the view's words), no document, a version too
+ * high, pressed again or already agreed (200, even while a turn runs: a
+ * retry after a lost reply), a planner turn, a newer version, the agree
+ * rules, the build plan's sha256. GC writes the next version, that
  * document with `shape: "agreed"`, with a line in the conversation, and
- * starts no turn. The same press again writes nothing. Like GC, it sends
- * no stream event: the pressing page reads again itself. */
+ * starts no turn; its ledger events reach every open page as `plan`, as
+ * here. The same press again writes nothing. */
 function agreeBlueprint(entry: MockPlan, body: Record<string, unknown>): { readonly revision: number } {
   const input = readAgreeBody(body);
   if (isAgreeBodyRefusal(input)) throw new BuildRefusal(input.status, input.code, input.words);
   const { revision } = input;
   const name = entry.record.name;
-  if (running !== null) throw new BuildRefusal(409, 'planner_working', AGREE_WORDS.plannerWorking(plans.get(running)?.record.name ?? name));
-  if (entry.record.status === 'archived') throw new Refusal(409, 'plan_archived', `plan "${name}" is archived and takes no more changes`);
+  if (entry.record.status === 'archived') throw new Refusal(409, 'plan_archived', AGREE_WORDS.archived(name));
   const doc = currentDocument(entry);
   if (doc === null) throw new BuildRefusal(409, 'agree_no_blueprint', AGREE_WORDS.noBlueprint(name));
   const latest = entry.blueprint?.revision ?? 0;
   if (revision > latest) throw new BuildRefusal(400, 'plan_invalid', AGREE_WORDS.noVersion(name, revision, latest));
-  if (revision < latest) {
-    if (latest === revision + 1 && agreedOnPage.get(`${entry.record.id}:${revision}`) === latest) return { revision: latest };
-    throw new BuildRefusal(409, 'build_stale', AGREE_WORDS.stale(revision, latest, doc.shape === 'agreed'), { revision: latest, changes: [] });
-  }
-  if (doc.shape === 'agreed') return { revision: latest };
+  if (revision === latest - 1 && agreedOnPage.get(`${entry.record.id}:${revision}`) === latest) return { revision: latest };
+  if (revision === latest && doc.shape === 'agreed') return { revision: latest };
+  if (running !== null) throw new BuildRefusal(409, 'planner_working', AGREE_WORDS.plannerWorking(plans.get(running)?.record.name ?? name));
+  if (revision < latest) throw new BuildRefusal(409, 'build_stale', AGREE_WORDS.stale(revision, latest, doc.shape === 'agreed'), { revision: latest, changes: [] });
   const held = agreeHeld(entry);
   if (held !== null && held !== undefined) throw new BuildRefusal(409, held.code, held.words);
   if (doc.build === null || sha256(doc.build) !== input.sha256) throw new BuildRefusal(409, 'build_changed', AGREE_WORDS.changed(latest));
@@ -3072,6 +3098,8 @@ function agreeBlueprint(entry: MockPlan, body: Record<string, unknown>): { reado
   agreedOnPage.set(`${entry.record.id}:${revision}`, next);
   record(entry, 'notice', AGREE_WORDS.agreed(name, latest, next), null);
   touch(entry);
+  // GC's ledger events become `plan` on every open page's stream.
+  emit(entry, { type: 'plan' });
   return { revision: next };
 }
 
