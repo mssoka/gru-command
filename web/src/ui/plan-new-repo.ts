@@ -45,8 +45,7 @@ export class NewRepoBlock {
   private typed = false;
   private host: string | null = null;
   /** Who it belongs to, as the owner picked it in the picker; null until
-   * they pick, and on another host. Only a pick is sent: GC's own answer is
-   * never sent back, so GC keeps choosing its remembered owner (#805, A2). */
+   * they pick, and on another host. */
   private owner: string | null = null;
   /** The owner GC's last answer named: its remembered owner, the account,
    * or the pick; null when it refused the owner asked (A1), and from a GC
@@ -194,7 +193,12 @@ export class NewRepoBlock {
       this.changed();
       return;
     }
-    this.actions.check(name, this.host, this.owner).then(
+    // The first check after a load or another host names no owner, so GC
+    // answers with the one it remembers; every later check (another name,
+    // Check again) carries the owner the picker shows, so a name typed never
+    // moves the repository to another owner. After a refusal GC named none:
+    // the pick if there is one, else none (#805, A2).
+    this.actions.check(name, this.host, this.owner ?? this.answered).then(
       (check) => {
         if (this.disposed || asked !== this.asked) return;
         this.state = { kind: 'checked', check };
