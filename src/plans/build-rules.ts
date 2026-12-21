@@ -494,14 +494,23 @@ export const BUILD_SURFACE = 'plan-room';
 
 export const APPROVE_BODY_FIELDS: readonly string[] = ['surface', 'revision', 'sha256', 'selected', 'blueprintFile', 'repository', 'profiles', 'decision'];
 
+/** The repository an approval asks GC to create: its name, its host, and
+ * where it lives there when that is not the signed-in account. */
+export interface ApproveRepository {
+  readonly name: string;
+  readonly host: string;
+  readonly owner?: string;
+}
+
 /** An approval's body, as the route takes it. */
 export interface ApproveBody {
   readonly revision: number;
   readonly sha256: string;
   readonly selected: readonly string[];
   readonly blueprintFile: boolean;
-  /** The repository GC creates for a plan that has none. */
-  readonly repository: { readonly name: string; readonly host: string } | null;
+  /** The repository GC creates for a plan that has none; `owner` absent
+   * means the signed-in account (#805). */
+  readonly repository: ApproveRepository | null;
   /** Owner profile choices for game-dev heists, by heist key; absent means
    * the caller did not choose any. */
   readonly profiles?: Readonly<Record<string, BuildHeistProfileName>>;
@@ -563,13 +572,14 @@ export function readApproveBody(body: Readonly<Record<string, unknown>>): Approv
 
 /** The repository a plan without one asks GC to create, or why the body's
  * shape is wrong (a string), or null when the body names none. */
-function parseRepository(value: unknown): { readonly name: string; readonly host: string } | null | string {
+function parseRepository(value: unknown): ApproveRepository | null | string {
   if (value === undefined) return null;
-  const shape = 'repository names the one GC creates for a plan without one: {"name": "pantry-pal", "host": "github.com"}';
+  const shape = 'repository names the one GC creates for a plan without one: {"name": "pantry-pal", "host": "github.com"}, with "owner": "octo-org" to put it in one of your organisations';
   if (typeof value !== 'object' || value === null || Array.isArray(value)) return shape;
-  const { name, host, ...rest } = value as Record<string, unknown>;
+  const { name, host, owner, ...rest } = value as Record<string, unknown>;
   if (typeof name !== 'string' || typeof host !== 'string' || Object.keys(rest).length > 0 || name === '' || host === '') return shape;
-  return { name, host: host.toLowerCase() };
+  if (owner !== undefined && (typeof owner !== 'string' || owner === '' || owner.length > 200)) return shape;
+  return { name, host: host.toLowerCase(), ...(owner === undefined ? {} : { owner }) };
 }
 
 export function isBodyRefusal(read: ApproveBody | BodyRefusal): read is BodyRefusal {

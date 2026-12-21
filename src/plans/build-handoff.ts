@@ -34,6 +34,7 @@ import {
   tickKind,
   versionChanges,
   type ApproveBody,
+  type ApproveRepository,
   type BuildFacts,
   type BuildHandover,
   type BuildViewFacts,
@@ -179,8 +180,9 @@ export interface BuildHandoff {
   limits(planId: string): readonly BuildLimit[];
   approve(planId: string, body: Readonly<Record<string, unknown>>): Promise<BuildApproved>;
   /** Before the press, only reading: whether GC can create the plan's
-   * repository under `name` (on `host`, or the one it would choose). */
-  repository(planId: string, name: string, host: string | null): Promise<NewRepoCheck>;
+   * repository under `name` (on `host`, or the one it would choose; under
+   * `owner`, or the one the marker pins, else the signed-in account). */
+  repository(planId: string, name: string, host: string | null, owner?: string | null): Promise<NewRepoCheck>;
   /** The entry an earlier approval of this plan handed over for heist `key`,
    * as intake froze it, with its pipeline row: what a follow-up names as the
    * work it changes (`builtOn`). The plan keeps, by heist, its newest
@@ -914,17 +916,17 @@ export function createBuildHandoff(options: BuildHandoffOptions): BuildHandoff {
     return { suggested: suggestRepoName(plan.name), creating: creating.get(planId) ?? null, failure: ledger.latestPlanRepoFailure(planId), created };
   }
 
-  async function repository(planId: string, name: string, host: string | null): Promise<NewRepoCheck> {
+  async function repository(planId: string, name: string, host: string | null, owner: string | null = null): Promise<NewRepoCheck> {
     const { plan } = ledger.getPlanView(planId);
     if (plan.repo !== null) throw new BuildHandoffError('build_repository', `${plan.name} is built in ${plan.repo} already.`);
     if (options.newRepo === undefined) throw new BuildHandoffError('build_refused', 'this service does not create repositories', {}, 503);
-    return options.newRepo.check({ planId, planName: plan.name, name, host });
+    return options.newRepo.check({ planId, planName: plan.name, name, host, owner });
   }
 
   /** Create the plan's repository, inside its approval: the step it is on
    * is in the build view while it runs; how it ended is in the ledger, a
    * failure in one line for the page and FOR YOU. */
-  async function createRepository(planId: string, planName: string, approvalId: string, wanted: { readonly name: string; readonly host: string }): Promise<{ readonly name: string; readonly path: string }> {
+  async function createRepository(planId: string, planName: string, approvalId: string, wanted: ApproveRepository): Promise<{ readonly name: string; readonly path: string }> {
     const service = options.newRepo;
     if (service === undefined) throw new BuildHandoffError('build_no_repository', `${planName} has no repository yet, and this service does not create repositories.`);
     const progress = (step: NewRepoStep): void => {
@@ -932,8 +934,8 @@ export function createBuildHandoff(options: BuildHandoffOptions): BuildHandoff {
     };
     progress('check');
     try {
-      const made = await service.create({ planId, planName, approvalId, name: wanted.name, host: wanted.host }, progress);
-      ledger.recordPlanRepoCreated({ planId, approvalId, name: made.name, host: made.host, account: made.account, url: made.url, commit: made.commit, backup: made.backup, ci: made.ci }, now().toISOString());
+      const made = await service.create({ planId, planName, approvalId, name: wanted.name, host: wanted.host, ...(wanted.owner === undefined ? {} : { owner: wanted.owner }) }, progress);
+      ledger.recordPlanRepoCreated({ planId, approvalId, name: made.name, host: made.host, account: made.account, owner: made.owner, url: made.url, commit: made.commit, backup: made.backup, ci: made.ci }, now().toISOString());
     } catch (error) {
       if (error instanceof BuildHandoffError || error instanceof PlanError) throw error;
       const step = error instanceof NewRepoError ? error.step : creating.get(planId)?.step ?? 'check';

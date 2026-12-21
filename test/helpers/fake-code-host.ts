@@ -31,6 +31,35 @@ export interface FakeSite {
    * own actions only; GitLab's CI/CD off or no runner; or a reply GC can't
    * read. */
   ci: 'on' | 'off' | 'local-only' | 'no-runner' | 'unreadable';
+  /** The account's organisations (GitLab: groups) (#805). */
+  orgs: FakeOrg[];
+  /** The host answers the organisations list with this HTTP status, e.g.
+   * 403 for a token without read:org. */
+  orgsStatus: number | null;
+}
+
+/** An organisation the account belongs to (GitLab: a group). */
+export interface FakeOrg {
+  /** A GitHub organisation's login, or a GitLab group's full path. */
+  readonly name: string;
+  readonly id: number;
+  /** The account's membership, as GitHub's `user/memberships/orgs` says it. */
+  state: 'active' | 'pending';
+  role: 'admin' | 'member';
+  /** GitHub's `members_can_create_private_repositories`; null when the
+   * reply leaves it out, as it does for a member without admin:org. */
+  membersCanCreatePrivate: boolean | null;
+  /** GitHub's `members_can_create_repositories`. */
+  membersCanCreate: boolean;
+  /** The host refuses a create there with a 403. */
+  forbidCreate: boolean;
+  /** In the host's list: false for one hidden from the token (an
+   * organisation that restricts apps or requires single sign-on). */
+  listed: boolean;
+}
+
+export function fakeOrg(name: string, id: number, change: Partial<FakeOrg> = {}): FakeOrg {
+  return { name, id, state: 'active', role: 'member', membersCanCreatePrivate: null, membersCanCreate: true, forbidCreate: false, listed: true, ...change };
 }
 
 export interface FakeState {
@@ -58,7 +87,7 @@ const NODE = process.execPath;
 const PROGRAM = join(import.meta.dirname, 'fake-code-host.mjs');
 
 export function defaultSite(cli: 'gh' | 'glab', login: string): FakeSite {
-  return { cli, login, scopes: cli === 'gh' ? 'repo, workflow, read:org' : 'api, write_repository', signedIn: true, down: false, forbidCreate: false, createPublic: false, createStatus: null, protocol: 'https', ci: 'on' };
+  return { cli, login, scopes: cli === 'gh' ? 'repo, workflow, read:org' : 'api, write_repository', signedIn: true, down: false, forbidCreate: false, createPublic: false, createStatus: null, protocol: 'https', ci: 'on', orgs: [], orgsStatus: null };
 }
 
 export function fakeCodeHost(root: string, hosts: Record<string, FakeSite> = { 'github.com': defaultSite('gh', 'mona') }): FakeCodeHost {

@@ -630,7 +630,7 @@ export function createBuildStatusReader(options: BuildStatusReaderOptions): Buil
     // no stale note, and no record read on every status refresh.
     if (job?.status === 'merged') return { key, ciNote: null };
     const kind = isGitHubRemote(created.host) ? 'github' : isGitLabRemote(created.host) ? 'gitlab' : null;
-    const full = `${created.account}/${created.name}`;
+    const full = `${created.owner}/${created.name}`;
     let observed = false;
     const evidence: string[] = [];
     if (kind !== null && job !== undefined && job.prUrl !== null) {

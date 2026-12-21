@@ -312,7 +312,10 @@ export interface NewRepositoryCreated {
   readonly approvalId: string;
   readonly name: string;
   readonly host: string;
+  /** Who GC was signed in as. */
   readonly account: string;
+  /** Where it lives: the account, or an organisation (#805). */
+  readonly owner: string;
   readonly url: string;
   readonly createdAt: string;
   readonly ci: string | null;
