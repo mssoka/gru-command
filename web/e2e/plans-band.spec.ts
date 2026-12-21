@@ -110,18 +110,30 @@ test('Margo asks: one FOR YOU row for the plan and its stage in PLANS; Open the 
   await end.getByRole('button', { name: 'Done' }).click();
   await expect(layer).toBeHidden();
   await expect(forYouRow(page, 'questions')).toHaveCount(0);
-  await expect(page.locator('#plan-fy-headline')).toHaveText(/^Nothing (else )?waits on you in Pantry Pal$/u);
+
+  // Answers start one coalesced turn: Margo draws version 2 from them, a
+  // draft with its build plan that nothing keeps back. Once her turn has
+  // written it, the questions row is gone and the plan's one row is the
+  // Blueprint to agree (#808 A3): on this page and in the open BUILD tab on
+  // the next push, and on a fresh load. Each is checked once her version
+  // is written, never racing her turn.
+  await expect(page.locator('#plan-doc-title')).toHaveText('Blueprint · version 2');
+  await expect(page.locator('#plan-turn')).toHaveText('ready');
   await expect(strip.locator('[aria-current="step"]')).toHaveText('Shapedrafting');
   await expect(strip.locator('[data-step="decide"]')).toHaveText('Decidenone waiting');
-
-  // Answers start one coalesced turn and the row goes: on the next push in
-  // the open BUILD tab, and on a fresh load.
   await control(page, '/__pulse');
-  await expect(roomRow).toHaveCount(0);
+  await expect(forYouRow(page, 'questions')).toHaveCount(0);
+  await expect(forYouRow(page, 'agree')).toBeVisible();
+  await expect(page.locator('#plan-fy-headline')).toHaveText('1 thing waits on you in Pantry Pal');
+  await expect(roomRow).toHaveCount(1);
+  await expect(roomRow).toHaveClass(/board-owner__row--plan-agree/u);
+  await expect(roomRow.locator('.board-owner__plan-headline')).toHaveText('The Blueprint for Pantry Pal waits for you to agree it');
   await expect(room.locator('#board-plans .board-plan')).toHaveAttribute('data-stage', 'shape');
   await page.goto('/');
-  await expect(owner.locator('.board-owner__row--plan')).toHaveCount(0);
-  await expect(owner.locator('.board-band__count-num')).toHaveText(String(pendingBefore));
+  const agreeRow = owner.locator('.board-owner__row--plan');
+  await expect(agreeRow).toHaveCount(1);
+  await expect(agreeRow.locator('.board-owner__plan-headline')).toHaveText('The Blueprint for Pantry Pal waits for you to agree it');
+  await expect(owner.locator('.board-band__count-num')).toHaveText(String(pendingBefore + 1));
   await expect(plans.locator('.board-plan [aria-current="step"]')).toHaveText('Shape, drafting');
 
   // Archived, the plan leaves the band; with no open plan left the band

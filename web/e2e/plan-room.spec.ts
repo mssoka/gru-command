@@ -952,10 +952,16 @@ test('the question deck: ask about a card, park it, change one, lock in her pick
   // Done: the deck goes, and the Decisions chapter holds both answers.
   await end.getByRole('button', { name: 'Done' }).click();
   await expect(layer).toBeHidden();
-  // FOR YOU: the questions row is answered (yellow, Margo on it, until she
-  // has read them), and nothing else waits.
+  // FOR YOU: the questions row is gone. Once Margo has drawn every answer
+  // into a version, that draft, nothing keeping it back, waits for the
+  // owner to agree it (#808 A3): BUILD's next push says so. Waited for,
+  // never raced: before her version a push shows nothing waiting.
   await expect(forYouRow(page, 'questions')).toHaveCount(0);
-  await expect(page.locator('#plan-fy-headline')).toHaveText(/^Nothing (else )?waits on you in Pantry Pal$/u);
+  await expect.poll(async () => {
+    await control(page, '/__pulse');
+    return forYouRow(page, 'agree').count();
+  }, { intervals: [250, 500, 1000] }).toBe(1);
+  await expect(page.locator('#plan-fy-headline')).toHaveText('1 thing waits on you in Pantry Pal');
   await page.locator('#plan-tab-decisions').click();
   await expect(page.locator('#plan-sections [data-block="decisions"] .plan-bp__dec-body')).toHaveText([
     /Where does the list live\?A shared account/u,
