@@ -117,6 +117,10 @@ export interface FrozenIntakeEntry {
   readonly title: string;
   readonly briefing: string;
   readonly prerequisites: readonly PipelinePrerequisite[];
+  /** #799: the task profile of a heist GC adds to a game plan's hand-over
+   * (Blueprint copy, take-out), carried to the pipeline entry. Present only
+   * when set, so a record frozen without one keeps its token. */
+  readonly profile?: string;
 }
 export interface IntakeReviewRecord {
   readonly repoPath: string;

@@ -181,7 +181,7 @@ import type { NativeAgentTool, SpawnOptions } from './runtime/types.js';
 import { serviceWorkflowAuthority } from './workflows/session.js';
 import { loadBundledWorkflowRuntime } from './workflows/runtime.js';
 import { REQUIRED_GAME_PLAN_WORKFLOW_FILE } from './workflows/manifest.js';
-import { gameRepoLookup, heistProfileChoices, isGameRepo, nameableTaskProfiles, persistedTaskProfile, proveGameLensModels, reportGameDevRuntimes, resolveTaskProfile, REVIEWER_PROFILE, taskProfileSpawnOptions } from './game-dev.js';
+import { gameRepoLookup, heistProfileChoices, isGameRepo, nameableTaskProfiles, persistedTaskProfile, proveGameLensModels, reportGameDevRuntimes, resolveTaskProfile, restartTaskProfileSpawnOptions, REVIEWER_PROFILE } from './game-dev.js';
 import { runtimeCliBinary, whichBinary } from './runtime/probe.js';
 
 /** The process LISTENING on the configured instance port when it is not us
@@ -1180,12 +1180,7 @@ async function main(): Promise<number> {
     // name it); software jobs read nothing more, and a game job dispatched
     // before profiles were required stays on role config. A repository GC
     // created for a game plan counts before config lists it.
-    taskProfileSpawnOptionsFor: (jobId) => {
-      const job = ledger.getJob(jobId);
-      if (job === null || !isGame(job.repo)) return {};
-      const full = ledger.getJobWithBriefing(jobId);
-      return taskProfileSpawnOptions(ledger, jobId, full?.briefing ?? null);
-    },
+    taskProfileSpawnOptionsFor: (jobId) => restartTaskProfileSpawnOptions(ledger, isGame, jobId),
     // A stall must name its cause: a watchdog thread captures what the main
     // thread is doing while its heartbeat is silent, and the supervisor adds
     // it to the stall record. Supervision off = no stall detection, so no

@@ -190,7 +190,10 @@ export const REVIEWER_PROFILE = 'reviewer';
  * to resolve from config now, or the parent's recorded assignment as is. */
 export type UnnamedGameProfile =
   | { readonly source: 'review-child' | 'fallback'; readonly profile: string }
-  | { readonly source: 'parent'; readonly parentJobId: string; readonly assignment: ResolvedTaskProfile };
+  | { readonly source: 'parent'; readonly parentJobId: string; readonly assignment: ResolvedTaskProfile }
+  /** A pipeline entry accepted when no profile was required of it: it runs
+   * as accepted, on role config, with no assignment. */
+  | { readonly source: 'accepted-before' };
 
 /**
  * #799 owner rulings (2026-12-21): what a dispatch to a game repository runs
@@ -201,7 +204,10 @@ export type UnnamedGameProfile =
  *    parent runs on;
  * 2. any other child copies its parent's recorded assignment exactly;
  * 3. an internal dispatcher's fallback profile;
- * 4. otherwise refused (`TaskProfileMissingError`), listing every profile the
+ * 4. a pipeline entry accepted before profiles were required of it (before
+ *    #799, or before its repository joined `[game_dev] repos`; the enqueue
+ *    door refuses any newer one) runs as accepted, on role config;
+ * 5. otherwise refused (`TaskProfileMissingError`), listing every profile the
  *    caller can name. There is no default: the caller picks.
  */
 export function unnamedGameProfile(input: {
@@ -212,6 +218,8 @@ export function unnamedGameProfile(input: {
   /** The parent's recorded assignment (read only for a non-review child). */
   readonly parentAssignment: (parentJobId: string) => ResolvedTaskProfile | null;
   readonly fallbackProfile: string | undefined;
+  /** Pipeline admission of an entry that names no profile anywhere. */
+  readonly acceptedWithoutProfile?: boolean;
   readonly nameable: () => readonly NameableTaskProfile[];
 }): UnnamedGameProfile {
   if (input.parentJobId !== undefined) {
@@ -220,6 +228,7 @@ export function unnamedGameProfile(input: {
     if (assignment !== null) return { source: 'parent', parentJobId: input.parentJobId, assignment };
   }
   if (input.fallbackProfile !== undefined) return { source: 'fallback', profile: input.fallbackProfile };
+  if (input.acceptedWithoutProfile === true) return { source: 'accepted-before' };
   const profiles = input.nameable();
   const choices = profiles.length === 0
     ? 'this service resolves no task profiles'
@@ -423,6 +432,21 @@ export interface TaskProfileSpawnOptions {
   readonly model?: string;
   readonly thinkingLevel?: string;
   readonly taskProfile?: string;
+}
+
+/** A supervisor restart's task-profile spawn options for a job (#799): a
+ * job in a game repository respawns on its recorded assignment
+ * (`taskProfileSpawnOptions`); a software job reads nothing past its row,
+ * and a game job dispatched before profiles were required stays on role
+ * config. */
+export function restartTaskProfileSpawnOptions(
+  ledger: ProfileEventLedger & Pick<LedgerApi, 'getJob' | 'getJobWithBriefing'>,
+  isGameRepo: (repo: string) => boolean,
+  jobId: string,
+): TaskProfileSpawnOptions {
+  const job = ledger.getJob(jobId);
+  if (job === null || !isGameRepo(job.repo)) return {};
+  return taskProfileSpawnOptions(ledger, jobId, ledger.getJobWithBriefing(jobId)?.briefing ?? null);
 }
 
 /** Spawn options carrying the job's recorded task profile. The recorded

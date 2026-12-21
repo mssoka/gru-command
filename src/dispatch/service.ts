@@ -791,6 +791,11 @@ export class DispatchService {
      * briefing names one. Ignored on a software repository, so callers need
      * no repository check. The HTTP route never sets it. */
     fallbackProfile?: string;
+    /** #799, pipeline admission only: the entry names no profile anywhere,
+     * so it was accepted before a profile was required of it (the enqueue
+     * door refuses any newer one). In a game-dev repository it runs as
+     * accepted, on role config, with a warning; the HTTP route never sets it. */
+    acceptedWithoutProfile?: true;
   }): Promise<DispatchOutcome> {
     if (input.jobId.trim() === '' || input.title.trim() === '' || input.briefing.trim() === '') {
       throw new Error('dispatch requires a non-empty job id, title, and briefing');
@@ -896,9 +901,16 @@ export class DispatchService {
           parentJobId: input.parentJobId,
           parentAssignment: (parentJobId) => persistedTaskProfile(this.opts.ledger, parentJobId),
           fallbackProfile: input.fallbackProfile,
+          acceptedWithoutProfile: input.acceptedWithoutProfile === true,
           nameable: () => this.opts.nameableTaskProfiles?.() ?? [],
         });
-        taskAssignment = unnamed.source === 'parent' ? unnamed.assignment : resolveNamed(unnamed.profile);
+        if (unnamed.source === 'accepted-before') {
+          this.log('warn', 'pipeline entry runs on role config: it was accepted before game task profiles were required of it', {
+            job: input.jobId, repo: repoName,
+          });
+        } else {
+          taskAssignment = unnamed.source === 'parent' ? unnamed.assignment : resolveNamed(unnamed.profile);
+        }
       }
     }
     let preBootstrapPatch: LoadedPreBootstrapPatch | null = null;

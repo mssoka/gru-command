@@ -1128,6 +1128,8 @@ export function createDispatchServer(options: DispatchServerOptions): DispatchSe
         throw error;
       }
       let outcome: Awaited<ReturnType<DispatchService['dispatch']>> | null = null;
+      // #799: whether a failure below left a job this call created.
+      const jobExistedBefore = typeof body['job_id'] === 'string' && options.ledger.getJob(body['job_id']) !== null;
       let accepted = false;
       let markAccepted: () => void = () => {};
       const acceptance = new Promise<null>((resolveAcceptance) => { markAccepted = () => resolveAcceptance(null); });
@@ -1223,7 +1225,20 @@ export function createDispatchServer(options: DispatchServerOptions): DispatchSe
           return true;
         }
         if (error instanceof TaskProfileError) {
-          log('warn', 'dispatch task profile refused', { job: typeof body['job_id'] === 'string' ? body['job_id'] : null, profile: error.profile, detail: error.message });
+          const jobId = typeof body['job_id'] === 'string' ? body['job_id'] : null;
+          // A profile that failed at spawn, after this call created the job:
+          // the job exists, blocked with a note. Say so; never "refused".
+          const created = jobId === null || jobExistedBefore ? null : options.ledger.getJob(jobId);
+          if (created !== null) {
+            log('warn', 'dispatch task profile failed after job admission', { job: jobId, profile: error.profile, detail: error.message });
+            json(res, 409, {
+              error: 'task_profile_dispatch_failed', job_id: created.id, job_status: created.status,
+              detail: `job "${created.id}" was created and is ${created.status}: ${error.message}`,
+              profile: error.profile, retry_authorized: false,
+            });
+            return true;
+          }
+          log('warn', 'dispatch task profile refused', { job: jobId, profile: error.profile, detail: error.message });
           refuseTaskProfile(res, error);
           return true;
         }

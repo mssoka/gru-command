@@ -18,7 +18,7 @@ import { createBuildHandoff, type BuildView } from '../../src/plans/build-handof
 import { planBuildCapture } from '../../src/plans/build-slice.js';
 import { createPlanServer } from '../../src/plans/server.js';
 import { createManagedRepoIntakeResolver, managedRepoPathByName } from '../../src/repos/managed-names.js';
-import type { TaskProfileChoice } from '../../src/game-dev.js';
+import { TaskProfileError, type TaskProfileChoice } from '../../src/game-dev.js';
 import { PANTRY_BUILD, pantryPalAgreedDocument } from '../../web/mock/plan-examples.js';
 
 /**
@@ -70,7 +70,20 @@ export async function handoffFixture(options: {
   // No free minion unless a test frees one: what the approval queues stays
   // queued, in order.
   const room = { free: 0 };
-  const pipeline = new PipelineService({ ledger, dispatch: { dispatch }, capacity: () => ({ capacity: 1, occupied: 1 - room.free, available: room.free, queued: 0 }) });
+  // #799: the enqueue door checks a game heist's profile as GC's own does.
+  const choices = options.gameDev?.profileChoices ?? [];
+  const pipeline = new PipelineService({
+    ledger, dispatch: { dispatch }, capacity: () => ({ capacity: 1, occupied: 1 - room.free, available: room.free, queued: 0 }),
+    taskProfiles: {
+      isGameRepo: (repo) => gameRepos.includes(repo),
+      resolve: (name) => {
+        const choice = choices.find((candidate) => candidate.profile === name);
+        if (choice === undefined) throw new TaskProfileError(`unknown task profile "${name}"`, name);
+        return choice;
+      },
+      nameable: () => choices,
+    },
+  });
   const intake = new IntakeService({
     dataDir, workspaceRoot: workspace, uploadsDir: join(dataDir, 'uploads'),
     managedRepos: createManagedRepoIntakeResolver(workspace, [REPO]),

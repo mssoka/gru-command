@@ -490,7 +490,7 @@ function sizeLimitsOf(source: PlanBuildSource, measure: Measure, context: LimitC
       id: `intake-${revisionId}-${id}`, requestId: `intake-${revisionId}-${id}`, repoPath: measure.repoPath!, title: id, briefing, prerequisites: [],
     } as unknown as FrozenIntakeEntry]));
     try {
-      freezeDecision(proposal, { repoPath: measure.repoPath, intakeId, requestId, revisionId, expectedToken: revisionId, selected: fit }, 'approved', accepted, builtOn);
+      freezeDecision(proposal, { repoPath: measure.repoPath, intakeId, requestId, revisionId, expectedToken: revisionId, selected: fit }, 'approved', accepted, builtOn, context.gameDev === true);
     } catch (error) {
       if (!(error instanceof IntakeError && error.code === 'intake_output_bounds')) throw error;
       limits.push({ kind: 'approval', heists: [], words: APPROVAL_TOO_LARGE });
@@ -1290,7 +1290,7 @@ export function createBuildHandoff(options: BuildHandoffOptions): BuildHandoff {
         }
       }
       try {
-        records = options.approval.preparePlan({ repoPath: repo.path, intakeId, requestId: approvalId, revisionId: proposal.revisionId, expectedToken: null, selected: queueSelection }, acceptedForIntake, builtOn);
+        records = options.approval.preparePlan({ repoPath: repo.path, intakeId, requestId: approvalId, revisionId: proposal.revisionId, expectedToken: null, selected: queueSelection }, acceptedForIntake, builtOn, game);
       } catch (error) {
         if (error instanceof IntakeError && error.code === 'intake_output_bounds') {
           throw new BuildHandoffError('build_too_large', APPROVAL_TOO_LARGE);

@@ -19,7 +19,7 @@ import type { AgentEventEnvelope } from '../runtime/registry.js';
 import { isJobTerminal, type JobStatus } from '../ledger/states.js';
 import type { NotificationCenter } from '../notifications/center.js';
 import {
-  namedDispatchProfile, profileOutsideGameRepoError, unnamedGameProfile,
+  namedDispatchProfile, profileFromBriefing, profileOutsideGameRepoError, unnamedGameProfile,
   type NameableTaskProfile, type ResolvedTaskProfile,
 } from '../game-dev.js';
 
@@ -68,6 +68,11 @@ export interface PipelineDispatchPort {
     readonly pipelineAdmission?: { readonly token: string };
     /** The task profile the entry was accepted with (#799); omitted without one. */
     readonly profile?: string;
+    /** #799: the entry names no profile, on the entry or in its briefing.
+     * The enqueue door refuses such an entry for a game repository, so one
+     * that reaches admission was accepted before a profile was required of
+     * it; dispatch runs it as accepted. */
+    readonly acceptedWithoutProfile?: true;
   }): Promise<{ readonly settled: Promise<unknown> }>;
 }
 
@@ -271,10 +276,13 @@ export class PipelineService {
    * ACCEPTANCE receipt (the frozen matrix: "the same receipt except
    * `duplicate: true`") — live state is the readback endpoint's job, never
    * a mutated receipt. */
-  enqueue(input: PipelineEnqueueInput): PipelineEnqueueReceipt {
+  enqueue(input: PipelineEnqueueInput, internal: { readonly acceptedWithoutProfile?: true } = {}): PipelineEnqueueReceipt {
     // A replay or a conflict is the ledger's to answer; only a new entry
-    // passes the door's profile check.
-    if (this.opts.ledger.getPipelineEntry(input.id) === null) this.admitProfile(input);
+    // passes the door's profile check. `acceptedWithoutProfile` is intake's
+    // replay of an approval recorded before a profile was required of its
+    // entries (the HTTP route never sets it): only the missing-profile
+    // refusal is skipped.
+    if (this.opts.ledger.getPipelineEntry(input.id) === null) this.admitProfile(input, internal.acceptedWithoutProfile === true);
     const { record, created } = this.opts.ledger.enqueuePipelineEntry(input);
     // With the bus wired, the durable pipeline.enqueued event IS the
     // trigger (it fired inside the transaction above); a second explicit
@@ -299,7 +307,11 @@ export class PipelineService {
    * a request and briefing naming different ones, and a game-repository
    * entry that names none (an entry is top-level: no parent, no fallback).
    * Admission still re-checks, as config may change meanwhile. */
-  private admitProfile(input: PipelineEnqueueInput): void {
+  checkEnqueue(input: PipelineEnqueueInput): void {
+    this.admitProfile(input, false);
+  }
+
+  private admitProfile(input: PipelineEnqueueInput, acceptedWithoutProfile: boolean): void {
     const repo = input.repoPath.split('/').filter(Boolean).pop() ?? input.repoPath;
     const named = namedDispatchProfile(input.id, input.profile, input.briefing);
     const port = this.opts.taskProfiles;
@@ -313,7 +325,7 @@ export class PipelineService {
     }
     unnamedGameProfile({
       jobId: input.id, repo, deliverable: undefined, parentJobId: undefined,
-      parentAssignment: () => null, fallbackProfile: undefined, nameable: port.nameable,
+      parentAssignment: () => null, fallbackProfile: undefined, acceptedWithoutProfile, nameable: port.nameable,
     });
   }
 
@@ -817,6 +829,7 @@ export class PipelineService {
             ? { pipelineAdmission: { token: protectedToken } }
             : {}),
           ...(entry.profile === null ? {} : { profile: entry.profile }),
+          ...(entry.profile === null && profileFromBriefing(entry.briefing) === null ? { acceptedWithoutProfile: true as const } : {}),
         });
         settled = outcome.settled;
         // Observe the background settlement IMMEDIATELY (Perkins r2
