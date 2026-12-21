@@ -174,6 +174,14 @@ export interface BuildSummary {
    * stands" offer the build plan only when this is true. Absent (an older
    * server, or before the status fills it): no, never yes. */
   readonly approvable?: boolean;
+  /** The owner can agree the newest version on the Plan page now: it is a
+   * draft that carries its build plan and nothing keeps it back. True
+   * exactly when the build view's `agree.ready` is (`agreeStanding`,
+   * src/plans/build-rules.ts; #808 A3); a planner turn does not change it.
+   * FOR YOU's "waits for you to agree it" row and the counts read it.
+   * Absent (an older server, or a summary that is null because the newest
+   * version has no build plan): no, never yes. */
+  readonly agreeable?: boolean;
   /** When the build was all merged: every heist of the newest version is
    * merged, and this is when the last of them was (its job's last change,
    * the time BUILD's bands read a merged job by). The PLANS band reads a

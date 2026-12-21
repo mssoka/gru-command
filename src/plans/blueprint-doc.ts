@@ -864,6 +864,26 @@ export interface AgreeBlocks {
   readonly noBuildPlan: boolean;
 }
 
+/** The newest version as the owner's agree on the Plan page reads it
+ * (#808, the ledger's `planBlueprintAgreeable`): an agreed version, read
+ * no further, or a draft with what keeps it from being agreed. Whether the
+ * plan is archived rides along, so one function (`agreeStanding`,
+ * src/plans/build-rules.ts) answers the build view and the plans' summary
+ * alike. */
+export type AgreeRead =
+  | { readonly revision: number; readonly archived: boolean; readonly shape: 'agreed' }
+  | AgreeDraft;
+
+/** A draft as the agree rules read it: `agreeBlocks`, and `redraw` when
+ * the draft no longer parses as an agreed Blueprint against the plan as it
+ * stands now for any other reason (a step dashed on a card answered since). */
+export interface AgreeDraft extends AgreeBlocks {
+  readonly revision: number;
+  readonly archived: boolean;
+  readonly shape: 'drafting';
+  readonly redraw: boolean;
+}
+
 export function agreeBlocks(doc: Pick<BlueprintDocument, 'build'>, context: Pick<BlueprintParseContext, 'cards' | 'openNotes'>): AgreeBlocks {
   // A heist's conflict with the plan holds only the heists whose part it
   // is about (#693 phase 6): with two open, the answer to the first must

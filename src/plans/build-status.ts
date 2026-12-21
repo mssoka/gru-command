@@ -127,6 +127,9 @@ export interface BuildStatusInput {
   /** Whether the owner has something to approve of the newest version now
    * (`canApprove`, src/plans/build-rules.ts); false when not given. */
   readonly approvable?: boolean;
+  /** Whether the owner can agree the newest version on the Plan page now
+   * (`agreeStanding`, src/plans/build-rules.ts); false when not given. */
+  readonly agreeable?: boolean;
   /** Heists whose held minion is amended in place when the change is
    * approved (#693 phase 6): the change goes to its running job now. */
   readonly amend?: ReadonlySet<string>;
@@ -343,7 +346,7 @@ export function buildStatus(input: BuildStatusInput): BuildStatus | null {
   const requirements = (input.document?.requirements ?? []).filter((requirement) => !requirement.dropped).map((requirement) => part(requirement.id, [requirement.id]));
   const stepParts = steps.map((step) => part(step.id, step.requirements));
   const doneAt = doneAtOf(ours, input.jobs);
-  const summary = { ...summaryOf(ours, input.handedOver.length > 0, ready, input.approvable ?? false), ...(doneAt === null ? {} : { doneAt }) };
+  const summary = { ...summaryOf(ours, input.handedOver.length > 0, ready, input.approvable ?? false, input.agreeable ?? false), ...(doneAt === null ? {} : { doneAt }) };
   return { heists, requirements, steps: stepParts, summary, lines: buildLines(ours, dropped, summary, title) };
 }
 
@@ -440,17 +443,18 @@ function otherWords(entry: EntryStatus, beside: boolean, olderState: HeistState)
 /** The build in a few numbers: the newest version's heists only (GC's own
  * Blueprint heist and dropped heists are not counted), every pull request
  * of the plan ready for the owner (`ready`; by default the heists' own),
- * and whether the owner has something to approve now (`approvable`; false
- * when not given). */
-export function summaryOf(heists: readonly HeistStatus[], started: boolean, ready?: number, approvable = false): BuildSummary {
+ * whether the owner has something to approve now (`approvable`) and
+ * whether they can agree the newest version now (`agreeable`); both false
+ * when not given. */
+export function summaryOf(heists: readonly HeistStatus[], started: boolean, ready?: number, approvable = false, agreeable = false): BuildSummary {
   const count = (state: HeistState): number => heists.filter((heist) => heist.state === state).length;
-  return { total: heists.length, merged: count('merged'), ready: ready ?? count('ready-to-merge'), failed: count('failed'), held: count('held'), started, unreadable: false, approvable };
+  return { total: heists.length, merged: count('merged'), ready: ready ?? count('ready-to-merge'), failed: count('failed'), held: count('held'), started, unreadable: false, approvable, agreeable };
 }
 
 /** The status of a plan GC can't read: the page says so, and nothing else. */
 export const UNREADABLE_STATUS: BuildStatus = {
   heists: [], requirements: [], steps: [],
-  summary: { total: 0, merged: 0, ready: 0, failed: 0, held: 0, started: false, unreadable: true, approvable: false },
+  summary: { total: 0, merged: 0, ready: 0, failed: 0, held: 0, started: false, unreadable: true, approvable: false, agreeable: false },
   lines: ['GC can\'t tell how this build stands: ask Gru to look into it.'],
 };
 

@@ -404,7 +404,7 @@ import {
   type PlanConflictReport,
   type PlanConflictReporter,
 } from '../plans/plan-conflict.js';
-import { agreeBlocks, BlueprintDocumentError, echo, parseBlueprintDocument, type AgreeBlocks, type BlueprintDocument, type BlueprintParseContext } from '../plans/blueprint-doc.js';
+import { agreeBlocks, BlueprintDocumentError, echo, parseBlueprintDocument, type AgreeRead, type BlueprintDocument, type BlueprintParseContext } from '../plans/blueprint-doc.js';
 import { EXPLAINER_ID_PATTERN, explainerShownSteps, parseExplainerBody, type ExplainerDocument } from '../explainers/explainer-doc.js';
 import {
   challengeReaders,
@@ -15733,27 +15733,31 @@ export class LedgerApi {
     });
   }
 
-  /** Whether the newest version can be agreed as it is (#808), only
-   * reading: what keeps it back by an agreed Blueprint's rules
-   * (`agreeBlocks`), and whether its document still reads against the plan
-   * as it stands now (`reads`: a step dashed on a card answered since does
-   * not). Null without a Blueprint document. */
-  planBlueprintAgreeable(id: string, context: { readonly gameDev?: boolean } = {}): { readonly revision: number; readonly shape: BlueprintDocument['shape']; readonly blocks: AgreeBlocks; readonly reads: boolean } | null {
+  /** The newest version as the owner's agree on the Plan page reads it
+   * (#808, `AgreeRead`), only reading: what keeps a draft back by an
+   * agreed Blueprint's rules (`agreeBlocks`), and whether its document
+   * still reads against the plan as it stands now (`redraw` when not: a
+   * step dashed on a card answered since). Null without a Blueprint
+   * document. `agreeStanding` (src/plans/build-rules.ts) turns it into the
+   * one answer the build view and the plans' summary give. */
+  planBlueprintAgreeable(id: string, context: { readonly gameDev?: boolean } = {}): AgreeRead | null {
     const plan = this.requirePlan(id);
     if (plan.blueprintRevision === 0) return null;
     const current = selectBlueprint(this.db, id, plan.blueprintRevision);
     if (current === null || current.format !== 2) return null;
+    const archived = plan.status === 'archived';
+    if (current.document.shape === 'agreed') return { revision: current.revision, archived, shape: 'agreed' };
     const parse = this.blueprintParseContext(id, current.document, context);
     // The rules an agreed version adds are exactly `agreeBlocks`; the
     // document as it is answers the rest.
-    let reads = true;
+    let redraw = false;
     try {
       parseBlueprintDocument(current.document, parse);
     } catch (error) {
       if (!(error instanceof BlueprintDocumentError)) throw error;
-      reads = false;
+      redraw = true;
     }
-    return { revision: current.revision, shape: current.document.shape, blocks: agreeBlocks(current.document, parse), reads };
+    return { revision: current.revision, archived, shape: 'drafting', ...agreeBlocks(current.document, parse), redraw };
   }
 
   /** The version the owner agreed on the Plan page that version `revision`

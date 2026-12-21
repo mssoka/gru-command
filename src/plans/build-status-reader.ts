@@ -14,7 +14,7 @@ import { JOB_TASK_PROFILE_EVENT, parseTaskProfileEvent } from '../game-dev.js';
 import type { ResolvedTaskProfile } from '../task-profiles.js';
 import { approvalLimits, type LimitContext } from './build-handoff.js';
 import { buildHolds, type BuildCardRef, type BuildHold } from './build-plan.js';
-import { buildFactsOf, canApprove, type BuildViewFacts } from './build-rules.js';
+import { agreeStanding, buildFactsOf, canApprove, type BuildViewFacts } from './build-rules.js';
 import { buildStatus, UNREADABLE_STATUS, UNMANAGED_REMEDY, type HandedOverHeist, type HoldActor, type JobReview } from './build-status.js';
 import { takeOutHeistId, takenOutKey, type BuildHeistChange, type BuildLimit, type BuildStatus, type BuildSummary } from './build-status-types.js';
 import { BLUEPRINT_FILE_HEIST, applyHeistProfiles, planEntryIdentity, planIntakeId, planVersionIdentities, sameHeistIdentity, setUpHeistKey, type PlanBuildSource } from './build-slice.js';
@@ -39,6 +39,12 @@ import { SET_UP_CI_SILENT_MS, setUpCiNotRunWords, setUpCiReason, setUpCiWords } 
  * - the owner's approvable answer (`canApprove` of the shared rules): its
  *   cards, holds and limits are kept per version and answers, and its
  *   standing is read from the entries and jobs above;
+ * - the owner's agreeable answer (`agreeStanding` of the shared rules,
+ *   #808): read only for a plan whose newest version is a draft that
+ *   carries a build plan, and kept per version, answers, the plan's own
+ *   events (each one with the plan's id, as the bus carries it: a note, a
+ *   picture, an approval, archiving) and its heists' jobs' status (the
+ *   set-up's merge); without a bus it is read each time;
  * - the owner-ready gate and the pull request's state for each job in
  *   review: kept per job until the job records a newer event (one statement
  *   checks every job's newest seq) or its GitLab evidence ages out.
@@ -63,7 +69,7 @@ export type BuildStatusLedger = Pick<LedgerApi,
   | 'planBuildStatesOf' | 'planBuildCardsOf' | 'planConflictRaisers' | 'planConflictHeld' | 'listApprovedIntakeReviews' | 'listPlanBuildApprovals' | 'getPlanBlueprint' | 'planBuildSource'
   | 'pipelineEntryStatuses' | 'jobsByIds' | 'latestJobEventSeqs' | 'latestJobEventsOfKind' | 'latestEventByPayloadField'
   | 'listRounds' | 'latestRoundEvent' | 'workRevisionState' | 'latestJobEvent' | 'listPlans' | 'planRepoCreationsOf'
-  | 'iterateJobVerificationCompleted'>;
+  | 'iterateJobVerificationCompleted' | 'planBlueprintAgreeable'>;
 
 /** A plan as the reader needs it. */
 export type BuildStatusPlan = Pick<PlanRecord, 'id' | 'name' | 'repo' | 'blueprintRevision' | 'game'>;
@@ -368,6 +374,11 @@ export function createBuildStatusReader(options: BuildStatusReaderOptions): Buil
   const reviewCache = new Map<string, ReadonlyMap<string, HandedOverHeist>>();
   const versionCache = new Map<string, Version>();
   const rulesCache = new Map<string, Rules>();
+  /** Each draft's agreeable answer, by plan, with what it was read for. */
+  const agreeCache = new Map<string, { readonly signature: string; readonly agreeable: boolean }>();
+  /** By plan id: how many of the plan's own events the bus has carried, so
+   * a kept agreeable answer is read again after any of them. */
+  const planEvents = new Map<string, number>();
   let workflowCache: Workflow | null = null;
   const workflow = (): Workflow => {
     if (workflowCache !== null) return workflowCache;
@@ -564,6 +575,32 @@ export function createBuildStatusReader(options: BuildStatusReaderOptions): Buil
     return canApprove(buildFactsOf(build, view, true), { agreed, repo });
   }
 
+  /** Whether the owner can agree the newest version on the Plan page now,
+   * by the one shared answer (`agreeStanding`, the build view's
+   * `agree.ready`). Only a draft that carries a build plan is read: an
+   * agreed version has nothing to agree, and a draft with no build plan
+   * can't be agreed (`agree_no_build_plan`), so neither costs a parse. */
+  function agreeableOf(
+    plan: BuildStatusPlan,
+    newest: Version,
+    handed: readonly HandedOverHeist[],
+    entries: ReadonlyMap<string, PipelineEntryStatus>,
+    jobs: ReadonlyMap<string, JobSummary>,
+  ): boolean {
+    if (newest.document?.shape !== 'drafting' || newest.document.build === null) return false;
+    const gameDev = isGamePlan(plan, options.isGameRepo);
+    const jobStates = handed.map((heist) => {
+      const jobId = heist.entryId === null ? null : entries.get(heist.entryId)?.jobId ?? null;
+      return `${heist.key}\u0000${jobId === null ? '' : jobs.get(jobId)?.status ?? ''}`;
+    }).join('\u0001');
+    const signature = `${newest.revision}\u0000${newest.answers}\u0000${planEvents.get(plan.id) ?? 0}\u0000${jobStates}\u0000${gameDev ? 'game' : 'software'}`;
+    const cached = options.bus === undefined ? undefined : agreeCache.get(plan.id);
+    if (cached?.signature === signature) return cached.agreeable;
+    const agreeable = agreeStanding(ledger.planBlueprintAgreeable(plan.id, { gameDev })).kind === 'ready';
+    if (options.bus !== undefined) agreeCache.set(plan.id, { signature, agreeable });
+    return agreeable;
+  }
+
   /** The owner-ready gate's answer and the pull request's state for each
    * job in review, kept per job until it records a newer event; and the
    * earliest moment any answer can expire. */
@@ -719,11 +756,12 @@ export function createBuildStatusReader(options: BuildStatusReaderOptions): Buil
         const state = states.get(plan.id) ?? null;
         const newest = version(plan, answersOf(cards), state?.approval.revision === plan.blueprintRevision ? state.approval.profileOverrides as Readonly<Record<string, BuildHeistProfileName>> ?? {} : {});
         const approvable = approvableOf(plan, state, heists, newest, cards, entries, jobs);
+        const agreeable = agreeableOf(plan, newest, heists, entries, jobs);
         const amend = new Set(ledger.planConflictRaisers(plan.id).map((raiser) => raiser.heistKey));
         const setUp = setUpCiOf(creations.get(plan.id), newest.document, heists, entries, jobs);
         const status = buildStatus({
           revision: newest.revision, document: newest.document, identities: newest.identities, handedOver: heists,
-          entries, jobs, holds: held, review: review.answers, approvable, amend, conflictHeld, ...(setUp === null ? {} : { setUp }),
+          entries, jobs, holds: held, review: review.answers, approvable, agreeable, amend, conflictHeld, ...(setUp === null ? {} : { setUp }),
         });
         let expires = Number.POSITIVE_INFINITY;
         for (const heist of status?.heists ?? []) if (heist.jobId !== null) expires = Math.min(expires, review.expiry.get(heist.jobId) ?? Number.POSITIVE_INFINITY);
@@ -760,7 +798,7 @@ export function createBuildStatusReader(options: BuildStatusReaderOptions): Buil
   let timer: NodeJS.Timeout | null = null;
 
   function fingerprint(status: BuildStatus | null): string {
-    return status === null ? '' : `${status.summary.unreadable}\u0001${status.summary.approvable === true ? '1' : '0'}\u0001${status.heists.map((heist) => `${heist.key}\u0000${heist.state}\u0000${heist.words}\u0000${heist.changed ?? ''}`).join('\u0001')}`;
+    return status === null ? '' : `${status.summary.unreadable}\u0001${status.summary.approvable === true ? '1' : '0'}\u0001${status.summary.agreeable === true ? '1' : '0'}\u0001${status.heists.map((heist) => `${heist.key}\u0000${heist.state}\u0000${heist.words}\u0000${heist.changed ?? ''}`).join('\u0001')}`;
   }
   /** One timer, at the earliest moment any watched answer can expire; none
    * when nothing can. Set anew after each read of a watched plan. */
@@ -831,11 +869,12 @@ export function createBuildStatusReader(options: BuildStatusReaderOptions): Buil
     return ids;
   }
   const unsubscribe = options.bus?.subscribe((event) => {
+    const planId = event.kind.startsWith('plan.') ? (event.payload as { planId?: unknown } | null)?.planId : undefined;
+    if (typeof planId === 'string') planEvents.set(planId, (planEvents.get(planId) ?? 0) + 1);
     if (watchers.size === 0) return;
     const ids = eventIds(event);
     // A new approval or version of a watched plan changes which heists and
     // entries it has.
-    const planId = event.kind.startsWith('plan.') ? (event.payload as { planId?: unknown } | null)?.planId : undefined;
     for (const [id, watched] of watchers) {
       if (planId === id || ids.some((candidate) => watched.ids.has(candidate))) dirty.add(id);
     }

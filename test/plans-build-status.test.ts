@@ -247,7 +247,7 @@ describe('how a plan\'s build stands, from the records a heist leaves as it goes
     const planId = h.agreedPlan();
     const before = await h.read(planId);
     expect(before.heists.map((item) => [item.key, item.state, item.words])).toEqual(ALL.map((key) => [key, 'planned', 'Not approved yet']));
-    expect(before.summary).toEqual({ total: 5, merged: 0, ready: 0, failed: 0, held: 0, started: false, unreadable: false, approvable: true });
+    expect(before.summary).toEqual({ total: 5, merged: 0, ready: 0, failed: 0, held: 0, started: false, unreadable: false, approvable: true, agreeable: false });
     expect(before.lines).toEqual(['No heist is approved yet: the build plan has 5 heists.']);
 
     expect(await h.approve(planId, ALL)).toBe(200);
@@ -280,7 +280,7 @@ describe('how a plan\'s build stands, from the records a heist leaves as it goes
     expect(heist(ready, 'shared-list')).toMatchObject({ state: 'ready-to-merge', words: 'Ready for you to merge', prUrl: h.prUrl(shared), heldBy: null, reason: null });
     expect(heist(ready, 'live-updates')).toMatchObject({ state: 'waiting', words: 'Waiting for you to merge Shared list', waitingOn: [{ key: 'shared-list', title: 'Shared list', state: 'ready-to-merge' }] });
     expect(heist(ready, 'quick-add').words).toBe('Waiting for you to merge Shared list, and on Barcode scanning');
-    expect(ready.summary).toEqual({ total: 5, merged: 0, ready: 1, failed: 0, held: 0, started: true, unreadable: false, approvable: false });
+    expect(ready.summary).toEqual({ total: 5, merged: 0, ready: 1, failed: 0, held: 0, started: true, unreadable: false, approvable: false, agreeable: false });
     expect(ready.lines).toEqual([
       '0 of 5 heists merged; 1 ready for you to merge.',
       `Shared list is ready for you to merge: ${h.prUrl(shared)}.`,
@@ -607,7 +607,7 @@ describe('how a plan\'s build stands, from the records a heist leaves as it goes
     // Dated by its last merge, the newest last change of the merged jobs
     // (BUILD's bands read a merged job by the same time).
     const lastMerge = ALL.map((key) => h.ledger.getJob(h.jobOf(key))!.updatedAt).sort().at(-1)!;
-    expect(status.summary).toEqual({ total: 5, merged: 5, ready: 0, failed: 0, held: 0, started: true, unreadable: false, approvable: false, doneAt: lastMerge });
+    expect(status.summary).toEqual({ total: 5, merged: 5, ready: 0, failed: 0, held: 0, started: true, unreadable: false, approvable: false, agreeable: false, doneAt: lastMerge });
     expect(status.lines).toEqual(['All 5 heists merged.']);
     expect(status.requirements.every((part) => part.state === 'merged')).toBe(true);
   });
@@ -1280,7 +1280,7 @@ describe('when the plan, the pull request or the repository moves on', () => {
     const plans = h.ledger.listPlansInPlanning();
     const summaries = reader.summaries(plans);
     expect(summaries.get(good)).toMatchObject({ total: 5, started: true, unreadable: false });
-    expect(summaries.get(bad)).toEqual({ total: 0, merged: 0, ready: 0, failed: 0, held: 0, started: false, unreadable: true, approvable: false });
+    expect(summaries.get(bad)).toEqual({ total: 0, merged: 0, ready: 0, failed: 0, held: 0, started: false, unreadable: true, approvable: false, agreeable: false });
     reader.summaries(plans);
     expect(log.mock.calls).toEqual([['error', 'build status: GC can\'t tell how this plan\'s build stands', { plan_id: bad, plan_name: 'Broken plan', error: 'the review bytes are damaged' }]]);
     expect(reader.status(plans.find((plan) => plan.id === bad)!)).toMatchObject({ heists: [], lines: ['GC can\'t tell how this build stands: ask Gru to look into it.'] });
@@ -1324,7 +1324,7 @@ describe('where the build\'s status is read', () => {
     h.pass(shared, h.openPr(shared));
     const reply = await h.call('GET', '/api/plans');
     const listed = new Map((reply.body['plans'] as { id: string; build: BuildSummary | null }[]).map((plan) => [plan.id, plan.build]));
-    expect(listed.get(planId)).toEqual({ total: 5, merged: 0, ready: 1, failed: 0, held: 0, started: true, unreadable: false, approvable: false });
+    expect(listed.get(planId)).toEqual({ total: 5, merged: 0, ready: 1, failed: 0, held: 0, started: true, unreadable: false, approvable: false, agreeable: false });
     expect(listed.get(bare)).toBeNull();
   });
 
@@ -1338,7 +1338,7 @@ describe('where the build\'s status is read', () => {
     const loose = h.ledger.addJob({ id: 'not-a-plan-job', repo: REPO, title: 'Something else' }).id;
     const engine = new BoardEngine({ ledger: h.ledger, bus: h.bus, planBuilds: (plans) => h.status.board(plans) });
     const snapshot = engine.snapshot();
-    expect(snapshot.plans?.find((plan) => plan.id === planId)?.build).toEqual({ total: 5, merged: 0, ready: 0, failed: 0, held: 0, started: true, unreadable: false, approvable: false });
+    expect(snapshot.plans?.find((plan) => plan.id === planId)?.build).toEqual({ total: 5, merged: 0, ready: 0, failed: 0, held: 0, started: true, unreadable: false, approvable: false, agreeable: false });
     const jobs = new Map(snapshot.repos.flatMap((repo) => repo.jobs).map((job) => [job.id, job.plan]));
     expect(jobs.get(shared)).toEqual({ id: planId, name: 'Pantry Pal' });
     expect(jobs.get(loose)).toBeNull();
@@ -1499,6 +1499,85 @@ describe('the owner\'s approvable answer, from the shared rule', () => {
     await flushed();
     expect(nudges).toHaveBeenCalledTimes(1);
     expect(h.status.status(plan)?.summary.approvable).toBe(false);
+    stop();
+  });
+});
+
+describe('the owner\'s agreeable answer: the build view\'s agree, on every plan (#808 A3)', () => {
+  /** A draft of Pantry Pal that carries its build plan, both cards answered. */
+  const draft = (): Record<string, unknown> => ({ ...pantryPalAgreedDocument(), shape: 'drafting' });
+  const note = (h: Fixture, planId: string): void => {
+    h.ledger.addPlanNote(planId, { text: 'Call it Basket.', on: { revision: 1, part: 'section', key: 'what' } });
+    h.ledger.sendPlanNotes(planId, {});
+  };
+
+  it('says on the status, the plan list, the board and the build route exactly what the build view\'s agree says', async () => {
+    const h = await fixture();
+    const planId = h.agreedPlan(draft());
+    const agreed = h.agreedPlan(pantryPalAgreedDocument(), 'Garden');
+    const everywhere = async (id: string): Promise<readonly unknown[]> => {
+      const view = (await h.call('GET', `/api/plans/${id}/build`)).body['build'] as { agree?: { ready: boolean } | null; status: BuildStatus };
+      const listed = ((await h.call('GET', '/api/plans')).body['plans'] as { id: string; build: BuildSummary | null }[]).find((item) => item.id === id)?.build?.agreeable;
+      const board = new BoardEngine({ ledger: h.ledger, bus: h.bus, planBuilds: (plans) => h.status.board(plans) }).snapshot().plans?.find((item) => item.id === id)?.build?.agreeable;
+      return [view.agree?.ready ?? false, view.status.summary.agreeable, listed, board];
+    };
+    expect(await everywhere(planId)).toEqual([true, true, true, true]);
+    expect(await everywhere(agreed)).toEqual([false, false, false, false]);
+    // A card asked of the draft keeps it back, as a note the owner sent does.
+    h.ledger.askPlanQuestions(planId, [{ key: 'colour', kind: 'open', question: 'Which colour is the list?', context: 'One line is enough.' }]);
+    expect(await everywhere(planId)).toEqual([false, false, false, false]);
+    h.ledger.withdrawPlanQuestion(planId, 'colour');
+    expect(await everywhere(planId)).toEqual([true, true, true, true]);
+    note(h, planId);
+    expect(await everywhere(planId)).toEqual([false, false, false, false]);
+    // Agreed on the page: nothing left to agree anywhere.
+    const other = h.agreedPlan(draft(), 'Orchard');
+    const read = (await h.call('GET', `/api/plans/${other}/build`)).body['build'] as { revision: number; sha256: string };
+    expect((await h.call('POST', `/api/plans/${other}/blueprint/agree`, { surface: 'plan-room', revision: read.revision, sha256: read.sha256 })).status).toBe(200);
+    expect(await everywhere(other)).toEqual([false, false, false, false]);
+    // An archived draft is listed, and can't be agreed.
+    const archived = h.agreedPlan(draft(), 'Attic');
+    h.ledger.archivePlan(archived);
+    const view = (await h.call('GET', `/api/plans/${archived}/build`)).body['build'] as { agree: unknown; status: BuildStatus };
+    expect([view.agree, view.status.summary.agreeable]).toEqual([{ ready: false, words: 'Attic is archived and takes no more changes.' }, false]);
+    expect(((await h.call('GET', '/api/plans')).body['plans'] as { id: string; build: BuildSummary | null }[]).find((item) => item.id === archived)?.build?.agreeable).toBe(false);
+  });
+
+  it('parses only a draft that carries a build plan, and again only after its version, its answers or one of its own events changes', async () => {
+    const h = await fixture();
+    const planId = h.agreedPlan(draft());
+    h.agreedPlan(pantryPalAgreedDocument(), 'Garden');
+    const bare = h.agreedPlan({ ...draft(), build: null }, 'Orchard');
+    const calls = countCalls(h, ['planBlueprintAgreeable']);
+    const board = (): ReadonlyMap<string, boolean | undefined> => new Map([...h.status.board(h.ledger.listPlansInPlanning()).summaries].map(([id, summary]) => [id, summary?.agreeable]));
+    expect([board().get(planId), board().get(bare)]).toEqual([true, undefined]);
+    expect(calls()).toEqual({ planBlueprintAgreeable: 1 });
+    board();
+    expect(calls()).toEqual({ planBlueprintAgreeable: 1 });
+    // A note sent changes no card: the plan's own event reads it again.
+    note(h, planId);
+    expect(board().get(planId)).toBe(false);
+    expect(calls()).toEqual({ planBlueprintAgreeable: 2 });
+    board();
+    expect(calls()).toEqual({ planBlueprintAgreeable: 2 });
+    // Another plan's event leaves it be.
+    h.ledger.askPlanQuestions(bare, [{ key: 'colour', kind: 'open', question: 'Which colour is the list?', context: 'One line is enough.' }]);
+    board();
+    expect(calls()).toEqual({ planBlueprintAgreeable: 2 });
+  });
+
+  it('nudges an open page when the draft stops being agreeable, and only then', async () => {
+    const h = await fixture();
+    const planId = h.agreedPlan(draft());
+    const plan = h.ledger.getPlanView(planId).plan;
+    const nudges = vi.fn();
+    const stop = h.status.watch(plan, nudges);
+    const flushed = (): Promise<void> => new Promise((resolve) => setImmediate(() => setImmediate(resolve)));
+    expect(h.status.status(plan)?.summary.agreeable).toBe(true);
+    note(h, planId);
+    await flushed();
+    expect(nudges).toHaveBeenCalledTimes(1);
+    expect(h.status.status(plan)?.summary.agreeable).toBe(false);
     stop();
   });
 });
