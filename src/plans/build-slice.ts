@@ -297,6 +297,13 @@ function asSetUpHeist(heist: Heist): Heist {
   };
 }
 
+/** Whether `heist` may be the one that set the repository up, handed over
+ * with GC's set-up words: a build heist that waits on nothing. The page, the
+ * summary and intake all ask this one question (#812). */
+function mayHaveSetUp(heist: Heist): boolean {
+  return heist.dependencies.length === 0 && heist.id !== BLUEPRINT_FILE_HEIST && takenOutKey(heist.id) === null;
+}
+
 /** GC's Blueprint heist while the repository's set-up `key` is not merged:
  * the copy waits on it, so its pull request runs the new checks too. */
 function copyAfterSetUp(copy: Heist, key: string): Heist {
@@ -762,8 +769,9 @@ export function planEntryIdentity(briefing: string): string {
  * GC's set-up words end with the set-up's merge, so the set-up heist and
  * the copy that waited on it read differently after it than when they were
  * handed over, though the plan did not change (#812). Once the set-up rule
- * is over, the one first heist and the copy match what they were before it
- * too: words only GC writes, so nothing else can match them. */
+ * is over, a heist that waits on nothing (a later version may have several)
+ * and the copy match what they were before it too: words only GC writes, so
+ * nothing else can match them. */
 export function planVersionIdentities(source: PlanBuildSource): HeistIdentities {
   const capture = planBuildCapture(source);
   const plan = planBuildIntakePlan(source, capture);
@@ -776,9 +784,9 @@ export function planVersionIdentities(source: PlanBuildSource): HeistIdentities 
     identities.set(heist.id, identityOf(heist, slice));
     const before = identityWithProfileOf(heist, slice);
     if (before !== null) identities.recordedBefore(heist.id, before);
-    if (first === null || (heist.id !== first && heist.id !== BLUEPRINT_FILE_HEIST)) continue;
-    const handed = heist.id === first ? asSetUpHeist(heist) : copyAfterSetUp(heist, first);
-    for (const recorded of recordedIdentitiesOf(handed, slice)) identities.recordedBefore(heist.id, recorded);
+    if (source.setUp) continue;
+    const handed = heist.id === BLUEPRINT_FILE_HEIST ? (first === null ? null : copyAfterSetUp(heist, first)) : mayHaveSetUp(heist) ? asSetUpHeist(heist) : null;
+    if (handed !== null) for (const recorded of recordedIdentitiesOf(handed, slice)) identities.recordedBefore(heist.id, recorded);
   }
   return identities;
 }
@@ -797,7 +805,7 @@ export function planProposalIdentity(proposal: Pick<Proposal, 'snapshots'>, heis
 export function planProposalIdentityMatches(proposal: Pick<Proposal, 'snapshots'>, heist: Heist, recorded: string): boolean {
   const slice = sliceOf(proposal, heist.id).slice;
   return recordedIdentitiesOf(heist, slice).includes(recorded) ||
-    (heist.dependencies.length === 0 && takenOutKey(heist.id) === null && recordedIdentitiesOf(asSetUpHeist(heist), slice).includes(recorded));
+    (mayHaveSetUp(heist) && recordedIdentitiesOf(asSetUpHeist(heist), slice).includes(recorded));
 }
 
 /** What a plan heist's briefing is made from. */

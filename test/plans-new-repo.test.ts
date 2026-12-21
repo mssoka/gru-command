@@ -1126,6 +1126,25 @@ describe('the owner\'s approval creates the repository, then hands the heists ov
     expect(read()).toMatchObject({ limits: 0, page: true, summary: true });
   });
 
+  it('a merged set-up that builds a requirement stays handed over beside a new first heist (#812)', async () => {
+    const f = await approvalFixture(oneFirstDocument());
+    await f.approve(['shared-list']);
+    const entry = f.ledger.listPipelineEntries().find((row) => row.title === 'Shared list')!;
+    f.db.handle.prepare('INSERT INTO jobs (id, repo, title, status, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)')
+      .run('job-set-up', 'pantry-pal', 'Shared list', 'merged', '2026-12-16T12:00:00.000Z', '2026-12-16T12:00:00.000Z');
+    f.db.handle.prepare('UPDATE pipeline_entries SET state = ?, job_id = ? WHERE id = ?').run('admitted', 'job-set-up', entry.id);
+    // Barcode scanning waits on nothing now: two first heists, Shared list as it was.
+    f.ledger.recordPlanBlueprint(f.planId, { document: pantryPalAgreedDocument() });
+    const read = standing(f);
+    const now = read();
+    expect(f.build.view(f.planId).heists.find((heist) => heist.key === 'shared-list')).toMatchObject({ handover: 'handed-over', changes: [] });
+    expect(now.ticks).toContain('barcode-scanning');
+    expect(now.ticks).not.toContain('shared-list');
+    const approved = await f.approve(now.ticks, null);
+    expect(approved.handedOver.map((item) => item.key)).not.toContain('shared-list');
+    expect(read()).toMatchObject({ changes: [], ticks: [], copy: true, page: false, summary: false });
+  });
+
   it('a set-up heist whose words changed still reads as a change after its merge (#812)', async () => {
     const f = await approvalFixture();
     await f.approve(['set-up']);
