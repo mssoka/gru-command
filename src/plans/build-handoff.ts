@@ -1100,28 +1100,32 @@ export function createBuildHandoff(options: BuildHandoffOptions): BuildHandoff {
    * writes the next version itself, that version's document unchanged
    * but for `"shape": "agreed"`, with a line in the plan's conversation
    * and a FEED row, all in one transaction. No planner turn starts (owner
-   * ruling 2026-12-19). The same press again writes nothing. Synchronous:
-   * nothing runs between its checks and its write. */
+   * ruling 2026-12-19). The same press again writes nothing. Checked in
+   * this order (A4): the body, an archived plan (the view's words), no
+   * Blueprint document, a version too high, pressed again or already
+   * agreed (200), a planner turn, a newer version, the agree rules, the
+   * build plan's sha256. Synchronous: nothing runs between its checks and
+   * its write. */
   function agree(planId: string, body: Readonly<Record<string, unknown>>): BlueprintAgreed {
     const input = readAgreeBody(body);
     if (isAgreeBodyRefusal(input)) {
       if (input.code === 'plan_invalid') throw new PlanError('plan_invalid', input.words);
       throw new BuildHandoffError(input.code, input.words);
     }
-    const busy = busyPlanName();
-    if (busy !== null) throw new BuildHandoffError('planner_working', AGREE_WORDS.plannerWorking(busy));
     const view = ledger.getPlanView(planId);
     const { plan } = view;
-    if (plan.status === 'archived') throw new PlanError('plan_archived', `plan "${plan.name}" is archived and takes no more changes`);
+    if (plan.status === 'archived') throw new PlanError('plan_archived', AGREE_WORDS.archived(plan.name));
     if (view.blueprint === null || view.blueprint.format !== 2) throw new BuildHandoffError('agree_no_blueprint', AGREE_WORDS.noBlueprint(plan.name));
     const latest = view.blueprint.revision;
     if (input.revision > latest) throw new PlanError('plan_invalid', AGREE_WORDS.noVersion(plan.name, input.revision, latest));
-    if (input.revision < latest) {
-      // Pressed again: the version GC agreed from the one read is the newest.
-      if (latest === input.revision + 1 && ledger.planBlueprintAgreedFrom(planId, latest) === input.revision) return { revision: latest };
-      throw new BuildHandoffError('build_stale', AGREE_WORDS.stale(input.revision, latest, view.blueprint.document.shape === 'agreed'), { revision: latest, changes: [] });
-    }
-    if (view.blueprint.document.shape === 'agreed') return { revision: latest };
+    // Pressed again (the version GC agreed from the one read is the
+    // newest), or pressed on an agreed version: the agreement stands, and a
+    // retry after a lost reply hears so even while a turn runs (#808 A4).
+    if (input.revision === latest - 1 && ledger.planBlueprintAgreedFrom(planId, latest) === input.revision) return { revision: latest };
+    if (input.revision === latest && view.blueprint.document.shape === 'agreed') return { revision: latest };
+    const busy = busyPlanName();
+    if (busy !== null) throw new BuildHandoffError('planner_working', AGREE_WORDS.plannerWorking(busy));
+    if (input.revision < latest) throw new BuildHandoffError('build_stale', AGREE_WORDS.stale(input.revision, latest, view.blueprint.document.shape === 'agreed'), { revision: latest, changes: [] });
     const held = agreeHeld(view);
     if (held !== null && held !== undefined) {
       if (held.code === 'plan_archived') throw new PlanError('plan_archived', held.words);

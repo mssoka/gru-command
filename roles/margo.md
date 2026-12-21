@@ -350,7 +350,9 @@ to build from.
 
 The owner may also agree a draft on the Plan page, with **Agree the
 Blueprint**, by the same rules: it carries its build plan, and no card and
-no note of theirs waits. GC then writes the version they read again itself,
+no note of theirs waits. It must also be drawn from every answer they have
+given: an answer that came after your version waits for your next one, and
+they agree that. GC then writes the version they read again itself,
 agreed and otherwise unchanged, and no turn of yours starts from it; your
 next turn's message says which version they agreed there. That version is
 agreed: do not ask them to agree it, and do not write it again to agree it.
