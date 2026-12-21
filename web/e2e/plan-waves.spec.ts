@@ -211,6 +211,34 @@ test('a draft the owner can agree: FOR YOU and the end card say it waits for the
   await expect(page.locator('#plan-build .plan-waves__approved')).toHaveText(APPROVED_ALL);
 });
 
+test('a draft agreed in FOR YOU\'s open panel: the build plan stays open there under its own row, Approve live and focused, and the approval goes through there (#808 A5)', async ({ page }) => {
+  await control(page, '/__plan-build-repo?name=pantry-pal');
+  await draftPlan(page);
+  await forYouAct(page, 'agree').click();
+  await expect(forYouAct(page, 'agree')).toHaveAttribute('aria-expanded', 'true');
+  const agree = page.locator('#plan-fy-open-agree').getByRole('button', { name: 'Agree the Blueprint' });
+  await agree.focus();
+  await page.keyboard.press('Enter');
+  await expect(page.locator('#plan-doc-title')).toHaveText('Blueprint · version 4');
+  // BUILD's snapshot read again: the Blueprint's row goes, the build plan's
+  // comes, and the build plan stays open under it, never folded.
+  await expect(forYouRow(page, 'agree')).toHaveCount(0);
+  await expect(forYouAct(page, 'build')).toHaveAttribute('aria-expanded', 'true');
+  const lent = page.locator('#plan-fy-open-build');
+  const approve = lent.locator('.plan-waves__approve');
+  const go = approve.locator('.plan-waves__go');
+  await expect(approve).toHaveClass(/is-ready/u);
+  await expect(go).not.toHaveAttribute('aria-disabled', 'true');
+  await expect(go).toBeFocused();
+  await expect(page.locator('#plan-fy-headline')).toHaveText('1 thing waits on you in Pantry Pal');
+  // Approved there: the panel stays, saying what GC did.
+  await lent.locator('.plan-waves__card[data-key="live-updates"]').getByRole('checkbox').uncheck();
+  await expect(go).toHaveText('Approve 3 of 5');
+  await go.click();
+  await expect(approve.locator('.plan-waves__approved')).toHaveText('The build plan for Pantry Pal was approved. GC queued 3 heists: 2 can start now, 1 waits for others. A copy of the plan goes into the repository.');
+  await expect(forYouAct(page, 'build')).toHaveAttribute('aria-expanded', 'true');
+});
+
 test('once approved the standing band says so and folds the Blueprint to the build plan; a heist begun is Being built, nothing moving under the pointer; Read the Blueprint has no Finish; a new draft opens the walk (owner 2026-12-20)', async ({ page }) => {
   await control(page, '/__plan-build-repo?name=pantry-pal');
   await agreedPlan(page);
