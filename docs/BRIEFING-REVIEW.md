@@ -253,7 +253,9 @@ between the markers, that lens's question, the verified GC helper section, the
 identity stamp and the result-submission contract (endpoint, Bearer token,
 exact body, retry rule). It carries no consult transcript, no prior-round
 findings and no other lens's questions or findings. Nefario adds no role file:
-lens jobs run `roles/minion.md` through the normal dispatch path.
+lens jobs run `roles/minion.md` through the normal dispatch path. In a
+repository in game mode they run on the `reviewer` task profile
+([GAME-DEV.md](./GAME-DEV.md#heists-dispatched-outside-a-plan)).
 
 The lens method ships at `resources/gc-workflows/skills/briefing-review/lenses.md`,
 is integrity-pinned in `resources/gc-workflows/runtime.json` (package `@4`), and

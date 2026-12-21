@@ -696,6 +696,33 @@ lens method; it never sees the consult conversation or your reasoning.
   and advisory on content: it never changes what the owner asked for, and an
   owner ruling always wins.
 
+## Game work runs on a task profile (#799)
+
+A repository in game mode (`[game_dev] repos`, or one GC created for a plan
+the owner marked a game) runs every heist on a task profile, and you pick it
+whenever you dispatch or enqueue game work there: `"profile"` on
+`POST /api/dispatch` or `POST /api/pipeline/enqueue`.
+
+- **Pick by the work.** `designer` for design, look, art, audio and model
+  work, a look review that renders options included; `engineer` for code,
+  systems, tools and tests; `quick` for a small mechanical change, wiring or
+  a text or data edit. `reviewer`, and a profile the owner configured under
+  `[game_dev.profiles.<name>]`, can be named too.
+- **No profile is refused.** A game heist that names none, and gets none
+  below, answers `422 task_profile_refused` and nothing is created. The
+  answer lists the profiles you can name, each with its runtime and model:
+  pick one and send again. There is no default profile.
+- **Where you need not name one.** A Plan-room heist carries its profile in
+  its briefing. A review child (`deliverable: "review"` with a
+  `parent_job_id`) runs on `reviewer`, and any other child on its parent's
+  profile, unless you name one. A profile you name that differs from the
+  briefing's is refused.
+- **Software takes none.** Naming a profile for a software repository is
+  refused.
+- **Check it.** The dispatch answer carries `task_profile`, and the board
+  shows `Profile: <profile> · <runtime>/<model>` on every game heist.
+  docs/GAME-DEV.md, "Heists dispatched outside a plan", has the rules.
+
 ## The pipeline (pending work)
 
 The pipeline is the durable queue of approved heists that are not dispatched
@@ -703,14 +730,15 @@ yet. Pending work lives there, never only in this conversation or in your
 notes: context compaction loses both. A heist you mean to run later is
 enqueued the moment you decide it, with its full briefing, through
 authenticated `POST /api/pipeline/enqueue`
-`{ "id", "repo_path", "title", "briefing" }` plus optional `priority` (0 to 9;
+`{ "id", "repo_path", "title", "briefing" }` plus optional `profile` (a game
+repository needs one, see above), `priority` (0 to 9;
 a lower number is admitted first), `prerequisites`, `exclusive_scopes`,
 `hold_reason`, `request_id` and `"by": "gru"`. The `id` becomes the job id and
 the branch `gru/<id>`, so make it lowercase and a valid branch name (no `..`,
 no trailing `.`, no `.lock`). That covers a follow-up issue, a continuation
 waiting on a release, and work blocked on another heist. When you start a
 session or wake, read `GET /api/pipeline` to see what is owed. An entry
-dispatches with its `id`, repo, title and briefing, and the one other thing it
+dispatches with its `id`, repo, title, briefing and profile, and the one other thing it
 can also carry is a `correction` attached while it waits (On CHANGES-NEEDED): no
 other `POST /api/dispatch` field rides in it.
 Fields, states and the read routes are in docs/PIPELINE.md.

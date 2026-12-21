@@ -91,6 +91,8 @@ their findings handback as the deliverable it is, never as a missing PR,
 and name your own job id (the one in your briefing header) as
 `"parent_job_id"` so each reviewer is recorded as a specialist of your
 heist — a megaminion nested under it — not as an unrelated peer heist.
+In a game repository each reviewer runs on the `reviewer` task profile by
+itself, whatever profile your job runs on: name no `"profile"` on it.
 A review dispatch is refused without its target: `"target_ref"` (your
 lane's PR url) and `"target_sha"` (the exact reviewed head), so open
 the lane's ordinary PR before commissioning its review. Name the source

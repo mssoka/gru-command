@@ -58,6 +58,31 @@ completed review, or authority for an automatic retry. Re-dispatch to the
 repository that holds the commits, or re-dispatch with an explicit
 `source_package`.
 
+## Game repositories need a task profile (issue #799)
+
+Every job in a repository in game mode runs on a task profile, and a
+dispatch that names none, and gets none from the rules below, is refused
+before anything is created:
+
+```json
+{"error":"task_profile_refused","detail":"...","profile":null,"retry_authorized":false,
+ "profiles":[{"profile":"engineer","runtime":"claude-code","model":"opus"}]}
+```
+
+- Name `"profile"` on `POST /api/dispatch` (and on
+  `POST /api/pipeline/enqueue`): `designer` for design, look and art work,
+  `engineer` for code, systems and tests, `quick` for a small mechanical
+  change, or a profile the answer lists.
+- A review job (`"deliverable": "review"` with a `"parent_job_id"`) runs on
+  `reviewer` by itself; any other job naming a `"parent_job_id"` copies its
+  parent's profile. A Plan-room heist carries its own in its briefing.
+- A profile on a software repository is refused the same way.
+- A refusal is never a reason to retry the same request: re-dispatch with a
+  profile. The 202 answer names the job's `task_profile`.
+
+Fix directives, re-briefs, resumes and restarts keep the job's recorded
+profile.
+
 ## No tool-call ceilings in briefings or directives (issue #158)
 
 A worker's tool-call count is telemetry, never a boundary. You never

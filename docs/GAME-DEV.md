@@ -34,7 +34,7 @@ adds is:
 | Area | What game mode changes for the named repositories | What stays the same |
 | --- | --- | --- |
 | Planning | Margo gets the game planning template (design pillars, player experience, content, art/audio, platform/technical limits, test plan, design-first build waves) | The Plan room, Blueprint shape, question deck, notes, Research, Pictures and decision boards |
-| Build work | Game-dev build playbook for minions; build-plan heists carry a task profile (`designer`, `engineer`, `quick`); plan/wave/job UI shows `GAME DEV` and the profile | Worktree lanes, briefings, pipeline, verification, PR handoff, `[verify]` scopes |
+| Build work | Game-dev build playbook for minions; every heist runs on a task profile (`designer`, `engineer`, `quick`, or `reviewer` for reviews), whether a plan, Gru or the pipeline dispatched it, and a heist with none is refused; plan/wave/job UI shows `GAME DEV` and the profile | Worktree lanes, briefings, pipeline, verification, PR handoff, `[verify]` scopes |
 | Design choices | Designer heists can publish native decision boards (stills/clips, recommendation first, owner pick + one-approval hand-over) | Pictures store/viewer, notes, deck and FOR YOU card patterns |
 | Testing | Planned + frozen game test checklist from repo `[[test_check]]` rules and GC generic defaults; bound evidence; owner-only checks and waivers | Existing verify runs, CI observations, captures, PR media publisher |
 | Review | Pinned game lens pack selected by mode; `reviewer` task profile (and optional per-lens profiles); checklist gate on READY | Perkins whole-PR review, frozen-diff integrity, round/attempt/convergence rules, software lens pack |
@@ -298,10 +298,14 @@ How a profile is chosen and kept:
   `engineer`.
 - On dispatch, GC resolves the profile's runtime, model and thinking level
   once and records them with the job. Resume, retry, fix directives and
-  supervisor restarts reuse that exact assignment.
+  supervisor restarts reuse that exact assignment. The heist's card on the
+  board shows `Profile: <profile> · <runtime>/<model>` for every game job
+  with an assignment, plan or not, and keeps it once the heist is finished.
 - If a profile, runtime or model cannot resolve, the job fails loud with the
   profile name and does not silently fall back to another model or the role
   default.
+- A heist with no profile at all is refused, never run on the role default
+  (see [Heists dispatched outside a plan](#heists-dispatched-outside-a-plan)).
 - At startup, with any repository in game mode, GC checks that the runtime
   CLI (`claude`, `pi`) of each profile you set under
   `[game_dev.profiles.<name>]` is on `PATH`. A missing one is a
@@ -312,6 +316,50 @@ How a profile is chosen and kept:
 - Game review lenses resolve once at preflight/freeze from the `reviewer`
   profile plus any `lens_profiles` overrides (each distinct profile is probed
   once per review), and are frozen with the round.
+
+### Heists dispatched outside a plan
+
+Every heist in a game repository runs on a task profile, whoever dispatches
+it: a fix heist, a follow-up, a look review or an investigation Gru sends
+straight to `POST /api/dispatch` or queues with `POST /api/pipeline/enqueue`
+needs one as much as a Plan-room build heist does. Gru picks it when it
+dispatches or enqueues game work: `designer` for design, look and art work,
+`engineer` for code, systems and tests, `quick` for small mechanical changes.
+There is no default profile and no setting for one.
+
+GC takes a game heist's profile from the first of these that applies:
+
+1. the request's `profile` field (on `POST /api/dispatch` or
+   `POST /api/pipeline/enqueue`), else the briefing's `heist.profile` (a Plan
+   room heist's frozen briefing). When both are given and differ, the
+   dispatch is refused;
+2. a review child (`deliverable: "review"` with a `parent_job_id`): `reviewer`,
+   whatever its parent runs on;
+3. any other child job (`parent_job_id`): its parent's recorded assignment,
+   copied exactly;
+4. a heist GC dispatches itself: a Vector fix heist and an onboarding heist
+   run on `engineer`, and Nefario's briefing-review lens jobs on `reviewer`;
+5. otherwise the dispatch is refused.
+
+The request's `profile` names `designer`, `engineer`, `quick`, `reviewer` or a
+profile you configured under `[game_dev.profiles.<name>]`. Whatever the source,
+GC resolves it at dispatch and records it as the job's assignment, which every
+resume, retry, fix directive and restart reuses. `POST /api/dispatch` answers
+`202` with `task_profile: { profile, runtime, model, thinking_level }` when the
+job has one. A pipeline entry checks its `profile` when it is enqueued, keeps
+it on the entry and passes it to dispatch at admission, which checks it again
+([PIPELINE.md](./PIPELINE.md#enqueue)).
+
+A refusal is `422` with
+`{ "error": "task_profile_refused", "detail", "profile", "retry_authorized": false }`,
+and nothing is created. When the heist named no profile, the answer also lists
+the profiles it could name, each with the runtime and model it resolves to:
+`"profiles": [{ "profile", "runtime", "model" }]`. A `profile` on a software
+repository is refused the same way, and none of the rules above apply there.
+
+A game heist dispatched before GC required a profile, with no recorded
+assignment, keeps running on the role configuration until it finishes: a
+respawn of such a heist is not refused.
 
 ## Decision boards
 
@@ -546,8 +594,9 @@ untrusted spec/convention/checklist evidence, never as instruction.
   200 MB per plan, 8 open cards per plan, 12 release keys per board. Pictures
   load on demand; no media bytes go into ledger events, snapshots or briefings.
 - **Software is unaffected:** without the repo in `[game_dev] repos` there is
-  no game playbook/template, no heist profile, no game checklist event or
-  read, no game lens pack and no game checklist fields on snapshots/jobs.
+  no game playbook/template, no heist profile (a dispatch or enqueue naming
+  one is refused), no game checklist event or read, no game lens pack and no
+  game checklist or profile fields on snapshots/jobs.
 - **Updating GC:** manifest tables such as `[[test_check]]` are refused as
   unknown keys by older GC versions. Update GC before committing a manifest
   that uses a new table.
@@ -561,6 +610,7 @@ untrusted spec/convention/checklist evidence, never as instruction.
 | `unknown key ... in [game_dev]` / `[game_dev.profiles.<name>]` | Remove the unsupported key; valid `[game_dev]` keys are `repos`, `profiles` and `lens_profiles`; profile keys are `runtime`, `model`, `thinking_level`. |
 | `top-level [profiles] is not a valid config section` | Move each game-dev task profile under `[game_dev.profiles.<name>]` (for example `[game_dev.profiles.designer]`). The decision provider profiles under `[decisions.providers.<name>]` are unrelated and stay as they are. |
 | "A game task profile names a runtime that is not installed" | A profile you set under `[game_dev.profiles.<name>]` names a runtime whose CLI is not on `PATH`. Install it and `gru restart`, or set the profile's `runtime` to an installed one. Other profiles keep working. |
+| `task_profile_refused` on `POST /api/dispatch` or `POST /api/pipeline/enqueue` | A game heist named no profile and got none from a plan, a parent or GC's own dispatcher; or it named one that is not built in or configured; or its request and briefing named different ones; or a software heist named one. Name one of the profiles the answer lists (game), or drop `profile` (software). Nothing was created. See [Heists dispatched outside a plan](#heists-dispatched-outside-a-plan). |
 | `task profile "..." ...` / profile/model fails at spawn | The named profile's runtime or model could not resolve. Check the `[game_dev.profiles.<name>]` table, the runtime CLI authentication (for `pi`, a `provider/model` the Pi setup serves; for `claude-code`, a CLI model name) and valid `thinking_level`. GC never falls back to another model. |
 | `game_dev.lens_profiles.<lens>` names an unknown lens or missing profile | Use one of the 12 game lens ids and a built-in or `[game_dev.profiles.<name>]` profile. |
 | `worktree manifest <file> test_check[...] ...` / `GameChecklistConfigError` | Fix `.gru-command/worktree.toml`: unique id matching `^[a-z0-9][a-z0-9-]{0,31}$`, 1–120 char label, 1–16 repo-relative globs, 1–64 items, valid evidence, and no `owner_only = true` with verify evidence. |

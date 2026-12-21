@@ -74,7 +74,10 @@ commission it yourself. Mark non-PR dispatches
 by kind: reviewer jobs carry `"deliverable": "review"`, artifact-only and
 investigation lanes carry `"deliverable": "artifact"` / `"investigation"`;
 implementation lanes omit the field (PR-owing) — an unmarked non-PR
-dispatch is chased as a missing PR. A report-type dispatch also names its
+dispatch is chased as a missing PR. In a game repository every dispatch
+runs on a task profile (issue #799); the rules and the
+`422 task_profile_refused` refusal are in your ops-dispatch skill ("Game
+repositories need a task profile"). A report-type dispatch also names its
 commissioner and target (issue #220): `"commissioner"` (who owes the
 disposition), `"target_ref"` (the PR url) and `"target_sha"` (the exact
 reviewed head); a review WITHOUT its target is rejected loudly. A review

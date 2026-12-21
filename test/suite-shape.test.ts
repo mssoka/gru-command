@@ -435,7 +435,7 @@ const PINS: Record<string, number> = {
   'review-path.test.ts': 26,
   'roles-definitions.test.ts': 19,
   'roles-installed-playbook.test.ts': 8,
-  'roles-gru.test.ts': 16,
+  'roles-gru.test.ts': 17,
   'roll-cli.test.ts': 29,
   'roll-controller.test.ts': 17,
   'roll-e2e.test.ts': 1,
