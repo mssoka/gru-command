@@ -4,10 +4,10 @@ import { createServer, type Server } from 'node:http';
 import { createConnection, type AddressInfo } from 'node:net';
 import { digest, type Proposal } from '../src/intake/types.js';
 import { tmpdir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { loadConfig } from '../src/config.js';
-import { nameableTaskProfiles, resolveTaskProfile } from '../src/game-dev.js';
+import { nameableTaskProfiles, resolveTaskProfile, TaskProfileError } from '../src/game-dev.js';
 import { createDispatchServer, type DispatchServer } from '../src/dispatch/server.js';
 import { PipelineService } from '../src/dispatch/pipeline.js';
 import { EventBus } from '../src/events/bus.js';
@@ -30,7 +30,7 @@ afterEach(async () => {
     rmSync(h.root, { recursive: true, force: true });
   }
 });
-async function boot(hosted = true, slicing = false, gameRepos: readonly string[] = []) {
+async function boot(hosted = true, slicing = false, gameRepos: readonly string[] = [], unresolvable: string | null = null) {
   const root = realpathSync(mkdtempSync(join(tmpdir(), 'gc-intake-http-')));
   const repo = join(root, 'workspace', 'demo');
   const dataDir = join(root, 'private-home');
@@ -48,10 +48,19 @@ async function boot(hosted = true, slicing = false, gameRepos: readonly string[]
   const pipeline = new PipelineService({
     ledger, dispatch: { dispatch }, bus, capacity: () => ({ capacity: 4, occupied: 4, queued: 0, available: 0 }),
     // #799: the enqueue door, as GC wires it.
-    taskProfiles: { isGameRepo: (name) => gameRepos.includes(name), resolve: (name) => resolveTaskProfile(config, name, 'minion'), nameable: () => nameableTaskProfiles(config) },
+    taskProfiles: {
+      isGameRepo: (name) => gameRepos.includes(name),
+      // A profile config no longer resolves, as profileOf words it.
+      resolve: (name) => {
+        if (name === unresolvable) throw new TaskProfileError(`unknown task profile "${name}" (configured profiles: designer, engineer, reviewer); add [game_dev.profiles.${name}] with runtime and model to config.toml`, name);
+        return resolveTaskProfile(config, name, 'minion');
+      },
+      nameable: () => nameableTaskProfiles(config),
+    },
   });
   const intake = new IntakeService({
     dataDir, workspaceRoot: join(root, 'workspace'), uploadsDir: join(dataDir, 'uploads'), managedRepos: () => [repo],
+    isGameRepo: (repoPath) => gameRepos.includes(basename(repoPath)),
     remote: () => ({ host: 'github.com', owner: 'owner', repo: 'demo' }),
     ghRunner: async () => ({ status: 0, stderr: '', stdout: JSON.stringify({ number: 296, html_url: 'https://github.com/owner/demo/issues/296', title: 'Issue', body: 'APPROVED: schedule work', updated_at: '2026-10-10T12:00:00Z' }) }),
   });
@@ -426,19 +435,28 @@ describe('authenticated intake review and approval HTTP', () => {
   });
 });
 
-it('answers 422 task_profile_refused, recording nothing, to an approval whose game-repository heist names no profile (#799)', async () => {
-  const h = await boot(true, false, ['demo']);
+it('in a game repository, answers 422 task_profile_refused, recording nothing, to a heist profile config cannot run, and approves a heist naming none on engineer (#799)', async () => {
+  const h = await boot(true, false, ['demo'], 'quick');
   const first = (await h.api('POST', '/api/intake/preview', h.request)).body as unknown as Proposal;
-  const p = (await h.api('POST', '/api/intake/revision', { repoPath: h.repo, intakeId: first.intakeId, requestId: 'game', previousRequestId: 'r1', revisionId: first.revisionId, plan: resolvedIntakePlan(first) })).body as unknown as Proposal;
-  const d = { repoPath: h.repo, intakeId: p.intakeId, requestId: p.requestId, revisionId: p.revisionId, expectedToken: null };
+  const plan = resolvedIntakePlan(first);
+  const quick = (await h.api('POST', '/api/intake/revision', { repoPath: h.repo, intakeId: first.intakeId, requestId: 'quick', previousRequestId: 'r1', revisionId: first.revisionId, plan: { ...plan, heists: plan.heists.map((heist) => ({ ...heist, profile: 'quick' })) } })).body as unknown as Proposal;
+  const d = { repoPath: h.repo, intakeId: quick.intakeId, requestId: quick.requestId, revisionId: quick.revisionId, expectedToken: null };
   const review = (await h.api('POST', '/api/intake/review', d)).body.review as { token: string };
   const refused = await h.api('POST', '/api/intake/approve', { ...d, expectedToken: review.token, selected: ['heist-1'] });
   expect(refused.status).toBe(422);
-  expect(refused.body).toMatchObject({ error: 'task_profile_refused', profile: null, retry_authorized: false });
-  expect(String(refused.body.detail)).toContain('game-dev repository "demo" but names no task profile');
-  expect((refused.body.profiles as { profile: string }[]).map(({ profile }) => profile)).toEqual(['designer', 'engineer', 'quick', 'reviewer']);
+  expect(refused.body).toMatchObject({ error: 'task_profile_refused', profile: 'quick', retry_authorized: false });
+  expect(refused.body.detail).toBe('Heist heist-1 cannot run on task profile "quick": unknown task profile "quick" (configured profiles: designer, engineer, reviewer); add [game_dev.profiles.quick] with runtime and model to config.toml. Change the heist\'s "profile" ("designer", "engineer", "quick") in a new revision of the plan, then review and approve that revision, or fix the profile in config.toml');
   expect(h.ledger.listPipelineEntries()).toEqual([]);
-  expect(h.ledger.getApprovedIntakeReview(h.repo, p.intakeId, p.revisionId)).toBeNull();
+  expect(h.ledger.getApprovedIntakeReview(h.repo, quick.intakeId, quick.revisionId)).toBeNull();
+
+  // The revision without the profile: approved, its entry names engineer.
+  const plain = (await h.api('POST', '/api/intake/revision', { repoPath: h.repo, intakeId: first.intakeId, requestId: 'plain', previousRequestId: 'quick', revisionId: quick.revisionId, plan })).body as unknown as Proposal;
+  const next = { repoPath: h.repo, intakeId: plain.intakeId, requestId: plain.requestId, revisionId: plain.revisionId, expectedToken: review.token };
+  const reviewed = (await h.api('POST', '/api/intake/review', next)).body.review as { token: string };
+  const approved = await h.api('POST', '/api/intake/approve', { ...next, expectedToken: reviewed.token, selected: ['heist-1'] });
+  expect(approved.status).toBe(200);
+  expect((approved.body.review as { entries: { profile?: string }[] }).entries.map(({ profile }) => profile)).toEqual(['engineer']);
+  expect(h.ledger.listPipelineEntries().map(({ profile }) => profile)).toEqual(['engineer']);
 });
 
 it('forwards historical decision tokens after a newer review and retries the original partial acceptance', async () => {

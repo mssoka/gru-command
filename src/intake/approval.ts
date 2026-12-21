@@ -4,6 +4,8 @@ import type { LedgerApi } from '../ledger/api.js';
 import type { PipelineService } from '../dispatch/pipeline.js';
 import { architectureSnapshots, isBreakdownPlaceholder } from './breakdown.js';
 import { conservativePlan } from './planner.js';
+import { profileFromBriefing, TaskProfileError, TaskProfileMissingError } from '../game-dev.js';
+import { BUILD_HEIST_PROFILES, DEFAULT_BUILD_HEIST_PROFILE } from '../plans/profile-names.js';
 import { gcPlanHeistProfile, isPlanCapture, planEntryIdentity, planHeistBriefing, planIdOfIntakeId, planIntakeId, planProposalIdentityMatches, takenOutKey } from '../plans/build-slice.js';
 import { boundedCanonical, canonical, digest, IntakeError, type Proposal, type Statement, type IntakeReadback, type IntakeReviewRecord, type FrozenIntakeEntry } from './types.js';
 export type { IntakeReadback, IntakeReviewRecord } from './types.js';
@@ -128,9 +130,12 @@ export function freezeDecision(proposal: Proposal, input: Decision, status: Inta
     if (Buffer.byteLength(briefing) > briefingBudget) throw new IntakeError('intake_output_bounds', `intake JSON output exceeds ${INTAKE_MAX_OUTPUT_BYTES} bytes; narrow sources or refine the proposed plan`, 413);
     briefingBudget -= Buffer.byteLength(briefing);
     const prerequisites = heist.dependencies.map(({ id, milestone }) => ({ id: input.selected.includes(id) ? entryId(id) : accepted.get(id)!.entryId, milestone }));
-    // #799: a heist GC adds to a game plan names its profile on the entry
-    // (the plan's own heists carry theirs in the briefing).
-    const profile = plan && gameDev ? gcPlanHeistProfile(id) : null;
+    // #799: in a game repository every entry names a task profile. A
+    // plan's own heists carry theirs in the briefing and a heist GC adds to
+    // a game plan names its own on the entry; an intake heist whose
+    // briefing names none gets engineer on the entry, as the owner's
+    // approval of a plan heist with none does (DEFAULT_BUILD_HEIST_PROFILE).
+    const profile = !gameDev ? null : plan ? gcPlanHeistProfile(id) : heist.profile === undefined ? DEFAULT_BUILD_HEIST_PROFILE : null;
     return { id: entryId(id), requestId: entryId(id), repoPath: input.repoPath, title: heist.title, briefing, prerequisites: base === undefined ? prerequisites : [...prerequisites, { id: base.id, milestone: 'merged' as const }], ...(profile === null ? {} : { profile }) };
   });
   const body = { repoPath: input.repoPath, intakeId: input.intakeId, requestId: input.requestId, revisionId: input.revisionId, previousToken: input.expectedToken, status, selected: status === 'approved' ? input.selected : [], entries };
@@ -139,6 +144,24 @@ export function freezeDecision(proposal: Proposal, input: Decision, status: Inta
   // reserving space for both worst-case recovery identity projections.
   boundedCanonical({ review: record, accepted: entries.map((entry, index) => ({ heistId: record.selected[index], entryId: entry.id, state: 'cancelled' })), remaining: entries.map((entry, index) => ({ heistId: record.selected[index], entryId: entry.id })) }, INTAKE_MAX_OUTPUT_BYTES);
   return record;
+}
+
+/** #799: the pipeline's task-profile refusal of an intake heist, in the
+ * intake caller's terms: what to change in a new revision of the plan, never
+ * a dispatch to retry. Still a TaskProfileError, so the route answers 422
+ * task_profile_refused. */
+function intakeProfileRefusal(heistId: string, repoPath: string, gameDev: boolean, entry: FrozenIntakeEntry, error: TaskProfileError): TaskProfileError {
+  const repo = repoPath.split('/').filter(Boolean).pop() ?? repoPath;
+  const named = entry.profile ?? profileFromBriefing(entry.briefing);
+  const revise = 'in a new revision of the plan, then review and approve that revision';
+  const choices = BUILD_HEIST_PROFILES.map((name) => `"${name}"`).join(', ');
+  if (error instanceof TaskProfileMissingError) {
+    return new TaskProfileMissingError(`Heist ${heistId} names no task profile and ${repo} is a game-dev repository: give the heist a "profile" (${choices}) ${revise}`, error.profiles);
+  }
+  if (named !== null && !gameDev) {
+    return new TaskProfileError(`Heist ${heistId} names task profile "${named}", but ${repo} is not a game-dev repository: remove the heist's "profile" ${revise}`, named, error);
+  }
+  return new TaskProfileError(`Heist ${heistId} cannot run on task profile "${named ?? error.profile ?? ''}": ${error.message}. Change the heist's "profile" (${choices}) ${revise}, or fix the profile in config.toml`, error.profile, error);
 }
 
 /** Durable acceptance metadata only. PipelineService alone queues/admit work;
@@ -179,8 +202,9 @@ export class IntakeApprovalService {
         const repo = entry.repoPath.split('/').filter(Boolean).pop() ?? entry.repoPath;
         // The original enqueue fingerprint includes a null initial hold. Owner
         // holds and lifecycle fields may subsequently change; they are not frozen.
-        const payloadHash = digest(JSON.stringify({ id: entry.id, repo_path: entry.repoPath, repo, title: entry.title, briefing: entry.briefing, priority: 5, prerequisites: entry.prerequisites, exclusive_scopes: [], hold_reason: null }));
-        if (row.id !== entry.id || row.repo !== repo || row.briefingHash !== digest(entry.briefing) || row.payloadHash !== payloadHash || row.priority !== 5 || row.exclusiveScopes.length !== 0 || row.briefing !== entry.briefing || row.requestId !== entry.requestId || row.repoPath !== entry.repoPath || row.title !== entry.title || canonical(row.prerequisites) !== canonical(entry.prerequisites)) throw new IntakeError('intake_acceptance_conflict', `Pipeline entry ${entry.id} no longer matches frozen acceptance`, 409);
+        // A profile joins it only when the entry names one (#799).
+        const payloadHash = digest(JSON.stringify({ id: entry.id, repo_path: entry.repoPath, repo, title: entry.title, briefing: entry.briefing, priority: 5, prerequisites: entry.prerequisites, exclusive_scopes: [], hold_reason: null, ...(entry.profile === undefined ? {} : { profile: entry.profile }) }));
+        if (row.profile !== (entry.profile ?? null) || row.id !== entry.id || row.repo !== repo || row.briefingHash !== digest(entry.briefing) || row.payloadHash !== payloadHash || row.priority !== 5 || row.exclusiveScopes.length !== 0 || row.briefing !== entry.briefing || row.requestId !== entry.requestId || row.repoPath !== entry.repoPath || row.title !== entry.title || canonical(row.prerequisites) !== canonical(entry.prerequisites)) throw new IntakeError('intake_acceptance_conflict', `Pipeline entry ${entry.id} no longer matches frozen acceptance`, 409);
         accepted.push({ ...identity, state: row.state });
       }
     }
@@ -232,11 +256,18 @@ export class IntakeApprovalService {
   private decide(input: Decision, status: IntakeReviewRecord['status'], request: IntakeRequestScope): IntakeReadback {
     const proposal = this.proposal(input, request, 'intake');
     const accepted: Accepted = status === 'approved' ? acceptedHeists(this.options.ledger, this.options.pipeline, input) : new Map();
-    const record = freezeDecision(proposal, input, status, accepted);
-    // #799: an approval whose entries the pipeline would refuse (a game
-    // repository's heist with no task profile) is refused before it is
-    // recorded, so no recorded approval is left that cannot be queued.
-    for (const entry of record.entries) this.options.pipeline.checkEnqueue(entry);
+    const gameDev = this.options.intake.isGameRepo(input.repoPath);
+    const record = freezeDecision(proposal, input, status, accepted, new Map(), gameDev);
+    // #799: an approval whose entries the pipeline would refuse (a task
+    // profile this service cannot run) is refused before it is recorded, so
+    // no recorded approval is left that cannot be queued; the refusal says
+    // what to change in the plan.
+    for (const [index, entry] of record.entries.entries()) {
+      try { this.options.pipeline.checkEnqueue(entry); } catch (error) {
+        if (error instanceof TaskProfileError) throw intakeProfileRefusal(record.selected[index]!, input.repoPath, gameDev, entry, error);
+        throw error;
+      }
+    }
     this.options.ledger.recordIntakeReview(record);
     return this.readWithRequest(input.repoPath, input.intakeId, record.token, request);
   }
