@@ -491,14 +491,16 @@ producer stopped, so the service answers the two facts separately.
 - **Residue that settles is read again, without a restart (#810).** A
   disposed worker's turn holds its admission until its owner has unwound, so
   the pass waits up to 2 s for the job's admissions to be released before it
-  reads them (and stops any worker one of them registered meanwhile). An
+  reads them, then stops any worker that reached the runtime meanwhile. An
   admission that outlives the wait is residue, named once however many nested
   reservations it has. When it is released, when a verification ends or when a
   review stop is confirmed late, a new pass (`by: "service:residue-settled"`)
-  proves the lane again and settles the incident. That pass finds no worker
-  left to stop, so it credits what an earlier pass of the same hold proved
-  (`proven_targets`), unless a worker's or child's own last outcome in that
-  hold was unproven.
+  proves the lane again: it settles the incident, or corrects the residue it
+  names. That pass finds no worker left to stop, so it credits what an earlier
+  pass of the same hold proved in the same process, unless that hold left any
+  worker or child unproven. A restart drops the credit, because it also
+  forgets the admissions. A verification the scheduler releases by age alone
+  stays residue: its process was never proven gone.
 - **Stopping is not closing.** The job stays parked until the owner moves it
   back to a working status. The stop record and the hold are separate rows,
   so a later reader can tell an administrative hold from a proven producer

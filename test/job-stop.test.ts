@@ -442,9 +442,10 @@ describe('job execution stop (issue #455)', () => {
       });
       const record = f.ledger.getChildWorker('child-1')!;
       const cancel = vi.fn(async (): Promise<ChildWorkerRecord> => ({ ...record, resultState: 'cancelled' }));
+      const handle = fakeHandle('minion-6', 'ceased');
       const stop = new JobExecutionStop({
         ledger: f.ledger,
-        handles: { list: () => [fakeHandle('minion-6', 'ceased')] },
+        handles: { list: () => [handle] },
         children: { cancel },
         reviews: { supersedeReviews: async () => ({ jobId: JOB, roundIds: [], operations: 0, confirmed: true, detail: null }) },
         log: () => {},
@@ -536,7 +537,7 @@ describe('job execution stop (issue #455)', () => {
 
   it('watches park transitions and escalates a failed pass', async () => {
     const bus = new EventBus({});
-    const stop = { stop: vi.fn(async () => { throw new Error('ledger unavailable'); }), recheck: vi.fn(async () => {}) };
+    const stop = { stop: vi.fn(async () => { throw new Error('ledger unavailable'); }), residueSettled: vi.fn(async () => {}) };
     const notifyFailed = vi.fn();
     const log = vi.fn();
     const unsubscribe = watchParkedJobs({ bus, stop, notifyFailed, log });
@@ -1047,6 +1048,172 @@ describe('job stop residue that settles without a restart (issue #810)', () => {
       release();
       await new Promise((resolve) => setTimeout(resolve, 20));
       expect(eventStates(f.ledger)).toEqual(['requested', 'unproven']);
+    } finally {
+      f.close();
+    }
+  });
+
+  it('keeps an unproven handle unproven beside its proven same-id replacement', async () => {
+    const live = new Map([['old', fakeHandle('minion-r', 'unknown')], ['new', fakeHandle('minion-r', 'ceased')]]);
+    const f = fixture({ wired: true, agents: [{ id: 'minion-r', state: 'idle' }], liveHandles: live });
+    try {
+      const outcome = await f.stop.stop(REASON);
+      expect(outcome.agents.map((agent) => agent.state)).toEqual(['unproven', 'stopped']);
+      expect(outcome.state).toBe('unproven');
+      expect(f.cards()).toHaveLength(1);
+    } finally {
+      f.close();
+    }
+  });
+
+  it('does not carry an earlier proof across a restart, which also forgets the admission', async () => {
+    const live: Map<string, AgentHandle> = new Map();
+    live.set('minion-b', fakeHandle('minion-b', 'ceased', { dispose: () => { live.delete('minion-b'); } }));
+    const f = fixture({ wired: true, admissionWaitMs: 5, agents: [{ id: 'minion-b', state: 'idle' }], liveHandles: live });
+    try {
+      f.ledger.beginJobAdmission(JOB, REQUEST);
+      expect((await f.stop.stop(REASON)).state).toBe('unproven');
+      const ledger = new LedgerApi(f.db.handle, { bus: new EventBus({}) });
+      const incidents = jobStopIncidents({ ledger, notifications: new NotificationCenter({ ledger, bus: new EventBus({}), log: () => {} }) });
+      const restarted = new JobExecutionStop({
+        ledger, handles: { list: () => [] }, children: null, reviews: null,
+        notifyUnproven: (outcome) => incidents.open(outcome.jobId, jobStopUnprovenNotice(outcome)),
+        notifyResolved: incidents.resolve, log: () => {},
+      });
+      await restarted.reconcileOnBoot();
+      expect(eventStates(ledger).at(-1)).toBe('unproven');
+      expect(f.cards()).toHaveLength(1);
+    } finally {
+      f.close();
+    }
+  });
+
+  it('never reads a verification released by age as a stop', async () => {
+    for (const reason of ['max-age', 'holder-dead'] as const) {
+      const f = fixture({
+        wired: true,
+        agents: [{ id: 'minion-a', state: 'idle' }],
+        handles: new Map([['minion-a', fakeHandle('minion-a', 'ceased')]]),
+      });
+      try {
+        f.ledger.appendCustomEvent({ kind: 'verification.requested', jobId: JOB, payload: { run_id: 'run-a' } });
+        await f.stop.stop(REASON);
+        f.ledger.appendCustomEvent({ kind: 'verification.stale-released', jobId: JOB, payload: { run_id: 'run-a', reason } });
+        await vi.waitFor(() => expect(eventStates(f.ledger)).toHaveLength(4));
+        expect(eventStates(f.ledger).at(-1)).toBe(reason === 'max-age' ? 'unproven' : 'stopped');
+        expect(f.cards()).toHaveLength(reason === 'max-age' ? 1 : 0);
+        if (reason === 'max-age') expect(f.cards()[0]?.detail).toContain('run-a was released by age, not proven gone');
+      } finally {
+        f.close();
+      }
+    }
+  });
+
+  it('answers for a turn that opened or closed while the pass awaited the reviews', async () => {
+    for (const registered of ['before', 'during', 'no-handle'] as const) {
+      const live: Map<string, AgentHandle> = new Map([['minion-1', fakeHandle('minion-1', 'ceased')]]);
+      const dispose = vi.fn();
+      const f = fixture({
+        wired: true,
+        agents: [{ id: 'minion-1', state: 'idle' }],
+        liveHandles: live,
+        reviews: { supersedeReviews: async () => {
+          if (registered === 'during') f.ledger.registerAgent({ id: 'minion-2', role: 'minion', jobId: JOB, parentage: 'top-level' });
+          if (registered !== 'no-handle') live.set('minion-2', fakeHandle('minion-2', 'ceased', { dispose }));
+          f.ledger.setAgentState('minion-2', 'idle');
+          return { jobId: JOB, roundIds: [], operations: 0, confirmed: true, detail: null };
+        } },
+      });
+      try {
+        if (registered !== 'during') {
+          f.ledger.registerAgent({ id: 'minion-2', role: 'minion', jobId: JOB, parentage: 'top-level' });
+          f.ledger.setAgentState('minion-2', 'spawning');
+        }
+        const outcome = await f.stop.stop(REASON);
+        expect(dispose).toHaveBeenCalledTimes(registered === 'no-handle' ? 0 : 1);
+        expect(outcome.agents.map((agent) => [agent.agentId, agent.state])).toEqual([
+          ['minion-1', 'stopped'], ['minion-2', registered === 'no-handle' ? 'unproven' : 'stopped'],
+        ]);
+      } finally {
+        f.close();
+      }
+    }
+  });
+
+  it('settles the card on a late review confirmation, for a round and for the job, after or during a pass', async () => {
+    for (const kind of ['round.supersession-confirmed', 'job.review-supersession-confirmed']) {
+      for (const during of [false, true]) {
+        let confirmed = false;
+        const f = fixture({
+          wired: true,
+          agents: [{ id: 'minion-c', state: 'idle' }],
+          handles: new Map([['minion-c', fakeHandle('minion-c', 'ceased')]]),
+          reviews: { supersedeReviews: async () => ({
+            jobId: JOB, roundIds: [], operations: 0, confirmed, detail: confirmed ? null : 'review still alive',
+          }) },
+        });
+        const confirm = (): void => {
+          confirmed = true;
+          f.ledger.appendCustomEvent({ kind, jobId: JOB, payload: {} });
+        };
+        try {
+          const release = during ? f.ledger.beginJobAdmission(JOB, REQUEST) : () => {};
+          // The pass has read its reviews and waits for the admission.
+          if (during) setTimeout(() => { confirm(); release(); }, 20);
+          expect((await f.stop.stop(REASON)).state).toBe('unproven');
+          if (!during) confirm();
+          await vi.waitFor(() => expect(eventStates(f.ledger)).toEqual(['requested', 'unproven', 'requested', 'stopped']));
+          expect(f.cards()).toEqual([]);
+        } finally {
+          f.close();
+        }
+      }
+    }
+  });
+
+  it('reads the lane again after an admission with nothing proven: corrects the card, or stops its late worker', async () => {
+    for (const late of [false, true]) {
+      const live: Map<string, AgentHandle> = new Map();
+      const f = fixture({ wired: true, admissionWaitMs: 5, liveHandles: live });
+      try {
+        const release = f.ledger.beginJobAdmission(JOB, 'initial dispatch');
+        await f.stop.stop(REASON);
+        expect(f.cards()[0]?.detail).toContain('initial dispatch.');
+        if (late) {
+          f.ledger.registerAgent({ id: 'minion-l', role: 'minion', jobId: JOB, parentage: 'top-level' });
+          live.set('minion-l', fakeHandle('minion-l', 'ceased'));
+        }
+        release();
+        await vi.waitFor(() => expect(eventStates(f.ledger)).toEqual(['requested', 'unproven', 'requested', late ? 'stopped' : 'unproven']));
+        expect(f.cards()).toHaveLength(late ? 0 : 1);
+        if (!late) expect(f.cards()[0]?.detail).toContain('no stop target exists');
+      } finally {
+        f.close();
+      }
+    }
+  });
+
+  it('ends unproven when new workers never stop arriving', async () => {
+    const f = fixture({ agents: [{ id: 'minion-n', state: 'idle' }] });
+    try {
+      const stop = new JobExecutionStop({
+        ledger: f.ledger, handles: { list: () => [fakeHandle('minion-n', 'ceased')] }, children: null, reviews: null, log: () => {},
+      });
+      const outcome = await stop.stop(REASON);
+      expect(outcome.state).toBe('unproven');
+      expect(outcome.outstanding).toEqual(['new workers kept reaching the runtime while the job was being stopped']);
+    } finally {
+      f.close();
+    }
+  });
+
+  it('ends the admission wait when shutdown joins the pass', async () => {
+    const f = fixture({ wired: true, admissionWaitMs: 20_000 });
+    try {
+      f.ledger.beginJobAdmission(JOB, REQUEST);
+      const pass = f.stop.stop(REASON);
+      await f.stop.settled();
+      expect((await pass).state).toBe('unproven');
     } finally {
       f.close();
     }

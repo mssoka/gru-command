@@ -14,6 +14,10 @@ import type { WaveRunner } from './perkins.js';
  * admission that outlives it is residue, read again when it is released. */
 export const JOB_STOP_ADMISSION_WAIT_MS = 2_000;
 
+/** How often a pass sweeps for workers that reached the runtime while it ran,
+ * before it stops and names them as residue. */
+const MAX_LATE_SWEEPS = 5;
+
 type Log = (level: LogLevel, msg: string, fields?: Record<string, unknown>) => void;
 
 /** One target's verdict. `stopped` is only ever recorded on positive
@@ -61,6 +65,9 @@ export interface JobStopOutcome {
   readonly reviews: JobStopReviewOutcome;
   readonly outstanding: readonly string[];
 }
+
+/** What a pass can name as residue that later settles with a ledger event. */
+export type ResidueKind = 'review' | 'verification';
 
 export interface JobStopDeps {
   readonly ledger: Pick<
@@ -203,30 +210,57 @@ export class JobExecutionStop {
   private readonly inFlight = new Map<string, Promise<JobStopOutcome>>();
   /** Jobs whose unproven pass is read again once their admissions settle. */
   private readonly awaitingAdmissions = new Set<string>();
+  /** What this process's own passes proved about a job's current hold (#810).
+   * In memory on purpose: a restart also forgets the admissions a pass left
+   * as residue, so after one the earlier proof no longer covers the lane. */
+  private readonly holdProofs = new Map<string, { readonly holdSeq: number; readonly proven: boolean; readonly lost: boolean }>();
+  /** Per in-flight pass: the settling events it can no longer see itself. */
+  private readonly passReads = new Map<string, { readonly done: Set<ResidueKind>; missed: boolean }>();
   private draining = false;
+  private endDrainWait!: () => void;
+  private readonly drained = new Promise<void>((resolve) => { this.endDrainWait = resolve; });
 
   constructor(private readonly deps: JobStopDeps) {}
 
   stop(input: { readonly jobId: string; readonly by: string; readonly reason: string }): Promise<JobStopOutcome> {
     const running = this.inFlight.get(input.jobId);
     if (running !== undefined) return running;
-    const pass = this.run(input).finally(() => {
-      if (this.inFlight.get(input.jobId) === pass) this.inFlight.delete(input.jobId);
+    const reads = { done: new Set<ResidueKind>(), missed: false };
+    this.passReads.set(input.jobId, reads);
+    const pass = this.run(input, reads.done).finally(() => {
+      this.inFlight.delete(input.jobId);
+      this.passReads.delete(input.jobId);
+      if (reads.missed) this.recheckLogged(input.jobId, 'residue the last stop pass named settled while it ran');
     });
     this.inFlight.set(input.jobId, pass);
     return pass;
   }
 
-  /** Prove a still-parked lane's stop again, after something its last pass
-   * named as residue settled (#810). Does nothing while a pass runs (that
-   * pass's own cancels settle things too), once the stop is proven, or
-   * during shutdown, where the next boot re-proves. */
-  async recheck(jobId: string, reason: string): Promise<void> {
-    if (this.draining || this.inFlight.has(jobId)) return;
+  /** Work an unproven pass may have named as residue settled (#810): prove a
+   * still-parked lane's stop again. While a pass runs, its own cancels settle
+   * things too, so only what it has already read counts, and is read again
+   * after it. During shutdown nothing starts; the next boot re-proves. */
+  async residueSettled(jobId: string, kind: ResidueKind): Promise<void> {
+    const reads = this.passReads.get(jobId);
+    if (reads !== undefined) {
+      if (reads.done.has(kind)) reads.missed = true;
+      return;
+    }
+    await this.recheck(jobId, `${kind} work the last stop pass may have named settled`);
+  }
+
+  private async recheck(jobId: string, reason: string): Promise<void> {
+    if (this.draining) return;
     if (this.deps.ledger.getJob(jobId)?.status !== 'parked') return;
     const latest = this.deps.ledger.latestJobEvent(jobId, 'job.execution-stop');
     if ((latest?.payload as { readonly state?: unknown } | null | undefined)?.state !== 'unproven') return;
     await this.stop({ jobId, by: 'service:residue-settled', reason });
+  }
+
+  private recheckLogged(jobId: string, reason: string): void {
+    void this.recheck(jobId, reason).catch((error: unknown) => {
+      this.deps.log('error', 'job execution stop re-proof failed', { job: jobId, error: describe(error) });
+    });
   }
 
   private recheckOnceAdmissionsSettle(jobId: string): void {
@@ -236,55 +270,28 @@ export class JobExecutionStop {
       .then(async () => {
         this.awaitingAdmissions.delete(jobId);
         await this.inFlight.get(jobId)?.catch(() => {}); // its own caller reports a failed pass
-        await this.recheck(jobId, 'the in-flight producer admission the last stop pass named was released');
-      })
-      .catch((error: unknown) => {
-        this.deps.log('error', 'job execution stop re-proof failed', { job: jobId, error: describe(error) });
+        this.recheckLogged(jobId, 'the in-flight producer admission the last stop pass named was released');
       });
   }
 
-  /** Wait, within the bound, for the job's in-flight admissions to be released. */
+  /** Wait, within the bound, for the job's in-flight admissions to be
+   * released. Shutdown ends the wait: it joins the pass under its own bound. */
   private async admissionsSettled(jobId: string): Promise<void> {
     let timer: NodeJS.Timeout | undefined;
     const bound = new Promise<void>((resolve) => {
       timer = setTimeout(resolve, this.deps.admissionWaitMs ?? JOB_STOP_ADMISSION_WAIT_MS);
     });
     try {
-      await Promise.race([this.deps.ledger.whenJobAdmissionsSettle(jobId), bound]);
+      await Promise.race([this.deps.ledger.whenJobAdmissionsSettle(jobId), bound, this.drained]);
     } finally {
       clearTimeout(timer);
     }
   }
 
-  /** Whether an earlier unproven pass of the CURRENT hold already proved a
-   * producer stopped. The worker it disposed is gone, so a later pass has no
-   * target left to prove; only the recorded evidence says why. A worker or
-   * child whose last recorded outcome in the hold is unproven withholds the
-   * credit: its absence now is not evidence. */
-  private provenEarlierInHold(jobId: string, holdStartSeq: number): boolean {
-    const verdicts = this.deps.ledger
-      .listJobEventsByKinds(jobId, ['job.execution-stop'])
-      .filter((event) => event.seq > holdStartSeq)
-      .map((event) => event.payload as {
-        readonly state?: unknown;
-        readonly proven_targets?: unknown;
-        readonly agents?: readonly JobStopAgentOutcome[];
-        readonly children?: readonly JobStopChildOutcome[];
-      })
-      .filter((payload) => payload.state === 'unproven')
-      .reverse(); // oldest first, so the last write per target wins
-    const last = new Map<string, JobStopTargetState>();
-    for (const verdict of verdicts) {
-      for (const agent of verdict.agents ?? []) last.set(`agent ${agent.agentId}`, agent.state);
-      for (const child of verdict.children ?? []) last.set(`child ${child.childId}`, child.state);
-    }
-    return [...last.values()].every((state) => state === 'stopped') &&
-      verdicts.some((verdict) => typeof verdict.proven_targets === 'number' && verdict.proven_targets > 0);
-  }
-
   /** Await every pass started so far (shutdown join). */
   async settled(): Promise<void> {
     this.draining = true;
+    this.endDrainWait();
     while (this.inFlight.size > 0) {
       await Promise.allSettled([...this.inFlight.values()]);
     }
@@ -329,7 +336,7 @@ export class JobExecutionStop {
     readonly jobId: string;
     readonly by: string;
     readonly reason: string;
-  }): Promise<JobStopOutcome> {
+  }, readsDone: Set<ResidueKind>): Promise<JobStopOutcome> {
     const { ledger, log } = this.deps;
     const job = ledger.getJob(input.jobId);
     if (job === null) throw new RecordNotFound(`job "${input.jobId}" not found`);
@@ -349,24 +356,33 @@ export class JobExecutionStop {
     // A tracked child's own agent row is answered by the child cancellation
     // target below; reporting it twice would make a proven stop look unproven.
     const childAgentIds = new Set(openChildren.flatMap((child) => (child.agentId === null ? [] : [child.agentId])));
-    const agentOutcomes = new Map<string, JobStopAgentOutcome>();
+    // Rows with an open turn when the pass began: one that closes while the
+    // pass awaits something else was still never proven stopped by it.
+    const openAtStart = ledger.listAgents().filter((agent) =>
+      agent.jobId === input.jobId && (agent.state === 'spawning' || agent.state === 'streaming'));
+    // One outcome per handle, not per agent id: the registry keeps a handle
+    // whose cessation is unknown beside its same-id replacement, and proving
+    // one says nothing about the other.
+    const agents: JobStopAgentOutcome[] = [];
     const disposed = new Set<AgentHandle>();
     // A live handle is a producer even when its agent row reads idle/error:
     // the row is a projection, the runtime handle is the process.
-    const stopLiveHandles = async (): Promise<void> => {
+    const stopLiveHandles = async (): Promise<boolean> => {
+      let found = false;
       const jobAgentIds = new Set(ledger.listAgents().filter((agent) => agent.jobId === input.jobId).map((agent) => agent.id));
       for (const handle of this.deps.handles.list()) {
         if (!jobAgentIds.has(handle.id) || disposed.has(handle)) continue;
         disposed.add(handle);
+        found = true;
         const { id: agentId, role } = handle;
         try {
           await handle.dispose();
         } catch (error) {
-          agentOutcomes.set(agentId, { agentId, role, state: 'unproven', detail: `dispose failed: ${describe(error)}` });
+          agents.push({ agentId, role, state: 'unproven', detail: `dispose failed: ${describe(error)}` });
           continue;
         }
         const ceased = adapterCessationEvidence(handle) === 'ceased';
-        agentOutcomes.set(agentId, {
+        agents.push({
           agentId,
           role,
           state: ceased ? 'stopped' : 'unproven',
@@ -375,6 +391,7 @@ export class JobExecutionStop {
             : 'disposal returned without the adapter observing cessation of every owned run and child',
         });
       }
+      return found;
     };
     await stopLiveHandles();
 
@@ -433,27 +450,7 @@ export class JobExecutionStop {
         : { state: 'skipped', roundIds: [], detail: 'no review service is wired and no live round is recorded' };
     }
 
-    // An admission is a producer between its reservation and its end, and the
-    // turn just disposed still holds its own until its owner unwinds: reading
-    // it now would report a proven stop as unproven (#810). Wait for that, and
-    // stop any worker an admission registered meanwhile, while the hold stands.
-    if (ledger.listJobAdmissions(input.jobId).length > 0) {
-      await this.admissionsSettled(input.jobId);
-      if (ledger.getJob(input.jobId)?.status === 'parked') await stopLiveHandles();
-    }
-    // The other direction: the ledger claims an open turn the runtime no
-    // longer holds. That is not a proven stop either.
-    for (const agent of ledger.listAgents()) {
-      if (agent.jobId !== input.jobId || agentOutcomes.has(agent.id) || childAgentIds.has(agent.id)) continue;
-      if (agent.state !== 'spawning' && agent.state !== 'streaming') continue;
-      agentOutcomes.set(agent.id, {
-        agentId: agent.id,
-        role: agent.role,
-        state: 'unproven',
-        detail: `ledger records an open ${agent.state} turn but the runtime holds no handle — cessation is unproven (not a claim of stop)`,
-      });
-    }
-    const agents = [...agentOutcomes.values()];
+    readsDone.add('review');
 
     // Review evidence proves a stop only when it proves something: a
     // genuine round supersession (already proven terminal by
@@ -509,6 +506,47 @@ export class JobExecutionStop {
         'an unsettled verification run remains — it may finish; this service hosts no per-job verification stop',
       );
     }
+    readsDone.add('verification');
+
+    // An admission is a producer between its reservation and its end, and the
+    // turn just disposed still holds its own until its owner unwinds: reading
+    // it now would report a proven stop as unproven (#810). Wait for that.
+    if (ledger.listJobAdmissions(input.jobId).length > 0) await this.admissionsSettled(input.jobId);
+    // Then stop any worker that reached the runtime while this pass awaited,
+    // while the hold stands. This is the pass's last await: everything below
+    // is read in one turn of the event loop.
+    let settledHandles = false;
+    for (let sweep = 0; sweep < MAX_LATE_SWEEPS && !settledHandles; sweep += 1) {
+      if (ledger.getJob(input.jobId)?.status !== 'parked') break;
+      settledHandles = !(await stopLiveHandles());
+    }
+    if (!settledHandles && ledger.getJob(input.jobId)?.status === 'parked') {
+      outstanding.push('new workers kept reaching the runtime while the job was being stopped');
+    }
+    // The other direction: the ledger claims an open turn the runtime no
+    // longer holds. That is not a proven stop either.
+    const openNow = ledger.listAgents().filter((agent) =>
+      agent.jobId === input.jobId && (agent.state === 'spawning' || agent.state === 'streaming'));
+    const answered = new Set([...childAgentIds, ...agents.map((agent) => agent.agentId)]);
+    for (const agent of [...openAtStart, ...openNow]) {
+      if (answered.has(agent.id)) continue;
+      answered.add(agent.id);
+      agents.push({
+        agentId: agent.id,
+        role: agent.role,
+        state: 'unproven',
+        detail: `ledger records an open ${agent.state} turn but the runtime holds no handle — cessation is unproven (not a claim of stop)`,
+      });
+    }
+    // The scheduler gives up on an earlier process's holder by age alone,
+    // dead or not. That frees its slot; it proves nothing about the process.
+    const holdSeq = parkedAt?.seq ?? 0;
+    for (const event of ledger.listJobEventsByKinds(input.jobId, ['verification.stale-released'])) {
+      const release = event.payload as { readonly run_id?: unknown; readonly reason?: unknown } | null;
+      if (event.seq <= holdSeq || release?.reason !== 'max-age') continue;
+      outstanding.push(`verification run ${String(release.run_id)} was released by age, not proven gone — its process may still run`);
+    }
+
     // A proven-gone cancel IS a proven stop target — the run was a live
     // producer — and the proof is the LEDGER row, never this pass's verdict:
     // the pass that cancels writes `verification.cancelled` and a later pass
@@ -522,12 +560,22 @@ export class JobExecutionStop {
         .some((event) =>
           (event.payload as { readonly process_group_gone?: unknown } | null)?.process_group_gone === true &&
           event.seq > fence);
+    // The worker an earlier pass of this hold disposed is gone, so this pass
+    // has no target left to prove. Its proof counts, unless any worker or
+    // child in the hold was left unproven: its absence now is not evidence.
+    const earlier = this.holdProofs.get(input.jobId);
+    const sameHold = earlier !== undefined && earlier.holdSeq === holdSeq ? earlier : undefined;
     const provenTargets =
       agents.filter((agent) => agent.state === 'stopped').length +
       children.filter((child) => child.state === 'stopped').length +
       (reviewProven ? 1 : 0) +
       (verificationProven ? 1 : 0) +
-      (this.provenEarlierInHold(input.jobId, parkedAt?.seq ?? 0) ? 1 : 0);
+      (sameHold?.proven === true && !sameHold.lost ? 1 : 0);
+    this.holdProofs.set(input.jobId, {
+      holdSeq,
+      proven: provenTargets > 0,
+      lost: sameHold?.lost === true || [...agents, ...children].some((target) => target.state === 'unproven'),
+    });
 
     // A vacuous review `stopped` (no rounds, no job-level receipt) is "no
     // review target": it is neither proof nor residue. A failed/unknown
@@ -580,7 +628,6 @@ export class JobExecutionStop {
         children: outcome.children,
         reviews: outcome.reviews,
         outstanding: outcome.outstanding,
-        proven_targets: provenTargets,
       },
     });
     log(superseded || state === 'stopped' ? 'info' : 'warn', `job execution stop ${superseded ? 'superseded' : state}`, {
@@ -592,9 +639,10 @@ export class JobExecutionStop {
     });
     if (!superseded && state === 'unproven') this.deps.notifyUnproven?.(outcome);
     else this.deps.notifyResolved?.(input.jobId);
-    // Only where the admission is all that is left: its release then proves
-    // the stop. With other residue a new pass would only repeat the verdict.
-    if (!superseded && cleanBesidesAdmissions && provenTargets > 0 && admissions.length > 0) {
+    // Only where the admission is all that is left: its release can then prove
+    // the stop, and a worker it started late is stopped. With other residue a
+    // new pass would only repeat the verdict.
+    if (!superseded && cleanBesidesAdmissions && admissions.length > 0) {
       this.recheckOnceAdmissionsSettle(input.jobId);
     }
     return outcome;
@@ -603,19 +651,20 @@ export class JobExecutionStop {
 
 /** Events that can settle residue an unproven pass named: a verification's
  * end, or a review stop confirmed late. */
-const RESIDUE_SETTLING_KINDS: ReadonlySet<string> = new Set([
-  'verification.completed',
-  'verification.cancelled',
-  'verification.stale-released',
-  'verification.reconciled',
-  'verification.lock-timeout',
-  'verification.no-start',
-  'job.review-supersession-confirmed',
+const RESIDUE_SETTLING_KINDS: ReadonlyMap<string, ResidueKind> = new Map([
+  ['verification.completed', 'verification'],
+  ['verification.cancelled', 'verification'],
+  ['verification.stale-released', 'verification'],
+  ['verification.reconciled', 'verification'],
+  ['verification.lock-timeout', 'verification'],
+  ['verification.no-start', 'verification'],
+  ['round.supersession-confirmed', 'review'],
+  ['job.review-supersession-confirmed', 'review'],
 ]);
 
 export interface JobStopWatcherDeps {
   readonly bus: { subscribe(listener: (event: BusEvent) => void): () => void };
-  readonly stop: Pick<JobExecutionStop, 'stop' | 'recheck'>;
+  readonly stop: Pick<JobExecutionStop, 'stop' | 'residueSettled'>;
   readonly notifyFailed: (jobId: string, error: unknown) => void;
   readonly log: Log;
 }
@@ -627,8 +676,9 @@ export function watchParkedJobs(deps: JobStopWatcherDeps): () => void {
   return deps.bus.subscribe((event) => {
     const jobId = event.jobId;
     if (jobId === null) return;
-    if (RESIDUE_SETTLING_KINDS.has(event.kind)) {
-      void deps.stop.recheck(jobId, `${event.kind} settled work the last stop pass may have named`).catch((error: unknown) => {
+    const settled = RESIDUE_SETTLING_KINDS.get(event.kind);
+    if (settled !== undefined) {
+      void deps.stop.residueSettled(jobId, settled).catch((error: unknown) => {
         deps.log('error', 'job execution stop re-proof failed', { job: jobId, error: describe(error) });
       });
       return;
