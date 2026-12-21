@@ -33,6 +33,7 @@ import {
   SET_UP_VERIFICATION,
   type PlanBuildSource,
 } from '../src/plans/build-slice.js';
+import { buildFactsOf, canApprove, firstTicks } from '../src/plans/build-rules.js';
 import { pantryPalAgreedDocument, pantryPalNewRepoDocument } from '../web/mock/plan-examples.js';
 import { NEW_REPO_STEP_WORDS } from '../web/src/lib/plan-new-repo.js';
 import { MANIFEST_RECLAIM_RULE, MANIFEST_SETUP_RULE, renderOnboardingBriefing } from '../src/onboarding/briefing.js';
@@ -1038,6 +1039,104 @@ describe('the owner\'s approval creates the repository, then hands the heists ov
     expect(intake.heists.flatMap((heist) => heist.scope.map((statement) => statement.text))).not.toContain(SET_UP_SCOPE);
     expect(intake.heists.find((heist) => heist.id === BLUEPRINT_FILE_HEIST)!.dependencies).toEqual([]);
     assertNoRealHost(f.box.host);
+  });
+
+  /** The set-up's entry becomes a job with this status, as GC sees it move. */
+  const setUpJob = (f: Awaited<ReturnType<typeof approvalFixture>>, status: string): void => {
+    const entry = f.ledger.listPipelineEntries().find((row) => row.title === 'Set up the repository')!;
+    f.db.handle.prepare('INSERT INTO jobs (id, repo, title, status, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT (id) DO UPDATE SET status = excluded.status')
+      .run('job-set-up', 'pantry-pal', 'Set up the repository', status, '2026-12-16T12:00:00.000Z', '2026-12-16T12:00:00.000Z');
+    f.db.handle.prepare('UPDATE pipeline_entries SET state = ?, job_id = ? WHERE id = ?').run('admitted', 'job-set-up', entry.id);
+  };
+  /** The page's answers and the summary's, from one reader that stays up. */
+  const standing = (f: Awaited<ReturnType<typeof approvalFixture>>) => {
+    const reader = createBuildStatusReader({ ledger: f.ledger, repoPath: (name) => managedRepoPathByName(f.box.workspace, f.registry.names(), name) });
+    return () => {
+      const { plan: record, blueprint } = f.ledger.getPlanView(f.planId);
+      const document = blueprint?.format === 2 ? blueprint.document : null;
+      const view = f.build.view(f.planId);
+      const facts = buildFactsOf(document!.build!, view, true);
+      return {
+        setUp: view.heists.find((heist) => heist.key === 'set-up')?.handover,
+        changes: view.heists.flatMap((heist) => heist.changes),
+        ticks: [...firstTicks(facts)],
+        copy: view.blueprintFile.current,
+        limits: view.limits.length,
+        page: canApprove(facts, { agreed: document!.shape === 'agreed', repo: true }),
+        summary: reader.status(record)!.summary.approvable,
+      };
+    };
+  };
+
+  it('a merged set-up reads handed over as it was, with nothing to approve, on the page and in the summary (#812)', async () => {
+    for (const game of [null, { listed: true }]) {
+      const document = structuredClone(pantryPalNewRepoDocument());
+      const heists = (document['build'] as { heists: { key: string; profile?: string }[] }).heists;
+      if (game !== null) for (const heist of heists) heist.profile = 'engineer';
+      const f = await approvalFixture(document, undefined, game);
+      await f.approve(heists.map((heist) => heist.key));
+      const read = standing(f);
+      const done = { setUp: 'handed-over', changes: [], ticks: [], copy: true, limits: 0, page: false, summary: false };
+      setUpJob(f, 'working');
+      expect(read()).toEqual(done);
+      setUpJob(f, 'merged');
+      expect(f.ledger.planSetUp(f.planId).needed).toBe(false);
+      expect(read()).toEqual(done);
+      assertNoRealHost(f.box.host);
+    }
+  });
+
+  it('with only the copy left out, a merged set-up leaves only the copy to update (#812)', async () => {
+    const f = await approvalFixture();
+    const keys = f.build.view(f.planId).heists.map((heist) => heist.key);
+    await f.approve(keys, undefined, false);
+    setUpJob(f, 'merged');
+    expect(standing(f)()).toEqual({ setUp: 'handed-over', changes: [], ticks: [], copy: false, limits: 0, page: false, summary: false });
+    const copied = await f.approve([], null);
+    expect(copied.handedOver.map((item) => item.key)).toEqual([BLUEPRINT_FILE_HEIST]);
+    expect(standing(f)()).toMatchObject({ setUp: 'handed-over', ticks: [], copy: true });
+  });
+
+  it('a heist that waits on the merged set-up is approved without handing the set-up over again (#812)', async () => {
+    const f = await approvalFixture();
+    await f.approve(['set-up']);
+    const read = standing(f);
+    const before = read();
+    setUpJob(f, 'merged');
+    const after = read();
+    expect(after).toEqual(before);
+    expect(after.ticks).not.toContain('set-up');
+    expect([after.page, after.summary]).toEqual([true, true]);
+    const setUp = f.ledger.listPipelineEntries().find((row) => row.title === 'Set up the repository')!;
+    const next = await f.approve(['shared-list'], null);
+    expect(next.handedOver.map((item) => item.key)).toEqual(['shared-list']);
+    const rows = f.ledger.listPipelineEntries();
+    expect(rows.filter((row) => row.title === 'Set up the repository')).toHaveLength(1);
+    expect(rows.find((row) => row.title === 'Shared list')!.prerequisites).toEqual([expect.objectContaining({ id: setUp.id, milestone: 'merged' })]);
+  });
+
+  it('a version the set-up rule held is offered by the summary too once the set-up merges (#812)', async () => {
+    const f = await approvalFixture();
+    await f.approve(['set-up']);
+    f.ledger.recordPlanBlueprint(f.planId, { document: pantryPalAgreedDocument() });
+    const read = standing(f);
+    setUpJob(f, 'working');
+    expect(read()).toMatchObject({ limits: 1, page: false, summary: false });
+    setUpJob(f, 'merged');
+    expect(read()).toMatchObject({ limits: 0, page: true, summary: true });
+  });
+
+  it('a set-up heist whose words changed still reads as a change after its merge (#812)', async () => {
+    const f = await approvalFixture();
+    await f.approve(['set-up']);
+    const document = structuredClone(pantryPalNewRepoDocument());
+    (document['build'] as { heists: Record<string, unknown>[] }).heists[0]!['goal'] = 'The repository is ready, with a linter too.';
+    f.ledger.recordPlanBlueprint(f.planId, { document });
+    setUpJob(f, 'merged');
+    const now = standing(f)();
+    expect(now.setUp).toBe('started');
+    expect(now.ticks).toContain('set-up');
+    expect(now.summary).toBe(true);
   });
 
   it('a failure is one line for the page, recorded, nothing queued; Try again or another name finishes it', async () => {
