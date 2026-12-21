@@ -290,7 +290,8 @@ How a profile is chosen and kept:
   gives a handed-over heist a profile (or another profile) does not count as
   changing it, so nothing is handed over again. A heist handed over again
   there (its job failed, or the plan changed it) that still names no profile
-  goes with `engineer`.
+  goes with the profile its earlier hand-over ran on, and with `engineer`
+  only when that one ran on none.
 - A profile you pick for a heist you leave unticked stays picked for the
   next approval, until Margo rewrites that heist.
 - A decision board's approval hands its released heists over too: for each

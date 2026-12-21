@@ -723,9 +723,10 @@ whenever you dispatch or enqueue game work there: `"profile"` on
 - **Where you need not name one.** A Plan-room heist carries its profile in
   its briefing. A review child (`deliverable: "review"` with a
   `parent_job_id`) runs on `reviewer`, and any other child on its parent's
-  profile, unless you name one. A child whose parent has no recorded profile
-  is refused unless it names one. A profile you name that differs from the
-  briefing's is refused.
+  profile, unless you name one. Any other child whose parent has no
+  recorded profile is refused unless it names one; a review child still
+  runs on `reviewer`. A profile you name that differs from the briefing's
+  is refused.
 - **Software takes none.** Naming a profile for a software repository is
   refused.
 - **Check it.** The dispatch answer carries `task_profile` (a review

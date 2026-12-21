@@ -62,7 +62,10 @@ fields are ignored. Admission dispatches `job_id`, `repo_path`, `title`,
 `briefing` and the entry's `profile` when it has one, plus the briefing-review
 provenance the gate attaches when it admits with one and the
 [correction](#correction) attached to the entry, and nothing else: an admitted
-job is dispatched as `POST /api/dispatch` would with only those fields. The pipeline carries none of that route's other optional fields
+job is dispatched as `POST /api/dispatch` would with only those fields, with
+one exception: an entry accepted with no profile in a game repository runs on
+the role configuration, where a direct dispatch with no profile is refused (see
+[Task profiles](#task-profiles)). The pipeline carries none of that route's other optional fields
 (display name, deliverable, review target, parent job, completion handoff,
 pre-bootstrap patch), and it never carries a caller-supplied `briefing_review`
 block. A correction is not an enqueue field: it is attached afterwards.
@@ -102,7 +105,7 @@ built in or configured is refused. A refusal is `422` and writes nothing:
 each profile it could name with the runtime and model it resolves to now.
 The runtime and model are not fixed at enqueue: admission resolves the stored
 profile again and records the assignment on the job, so a profile changed in
-`config.toml` in between applies. A profile that no longer resolves then
+`config.toml` in between applies once `gru restart` has loaded it. A profile that no longer resolves then
 refuses the dispatch before any job exists (see [Admission](#admission)).
 
 The entries a Plan-room approval enqueues carry their profile too: a build

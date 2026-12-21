@@ -540,7 +540,7 @@ describe('gru role definition', () => {
       'Never dispatch it again under that id.',
       'once the profile is fixed bin the job and dispatch the work again under a new id',
       'Resume only when nothing recorded has to change',
-      'A child whose parent has no recorded profile is refused unless it names one.',
+      'Any other child whose parent has no recorded profile is refused unless it names one; a review child still runs on `reviewer`.',
       'on every game heist with a recorded assignment',
       'a review request\'s early answer does not',
       'runs on `reviewer`, and any other child on its parent\'s profile, unless you name one',
