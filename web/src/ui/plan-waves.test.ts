@@ -399,7 +399,9 @@ describe('Agree the Blueprint (#808)', () => {
     expect([agreeButton(r).getAttribute('aria-disabled'), r.$('.plan-waves__why-wait').textContent]).toEqual(['true', words]);
     agreeButton(r).click();
     expect(agreeBlueprint).not.toHaveBeenCalled();
-    // The note GC's words are about: a way to it.
+    // The note GC's words are about: one way to it (Approve's own waits on
+    // the draft, never on the note, so it adds none).
+    expect(r.$$('[data-focus="to-notes"]')).toHaveLength(1);
     r.$('[data-focus="to-notes"]').click();
     expect(showNote).toHaveBeenCalledWith('N1');
     // No words from GC: said plainly, never an empty line.
@@ -481,6 +483,24 @@ describe('Agree the Blueprint (#808)', () => {
     expect(r.$$('[data-focus="agree"]')).toEqual([]);
     r.draw({ blueprint: revision(3, agreed), build: buildView({ agree: null }), actions: { ...r.actions, agreeBlueprint: vi.fn() } });
     expect(r.$$('[data-focus="agree"]')).toEqual([]);
+  });
+
+  it('puts Agree\'s box in view on the way there, whichever box holds it; for Approve only the big box, as before, never the copy-only line', () => {
+    const seen: Element[] = [];
+    vi.spyOn(HTMLElement.prototype, 'scrollIntoView').mockImplementation(function (this: HTMLElement) { seen.push(this); });
+    const { r } = drafted({ ready: true, words: null });
+    expect(r.part.showApprove!()).toBe(true);
+    expect([seen.at(-1) === r.$('.plan-waves__approve'), document.activeElement === agreeButton(r)]).toEqual([true, true]);
+    // A draft with nothing to approve: Agree's own quiet box.
+    r.draw({ build: buildView({ shape: 'drafting', agree: { ready: true, words: null }, approvals: [approval(KEYS)], blueprintFile: { path: COPY, current: true } }, handedAll) });
+    seen.length = 0;
+    expect(r.part.showApprove!()).toBe(true);
+    expect([seen.at(-1) === r.$('.plan-waves__agree-only'), document.activeElement === agreeButton(r)]).toEqual([true, true]);
+    // An agreed version with only the copy left: focused, not scrolled, as before #808.
+    r.draw({ blueprint: revision(3, agreed), build: buildView({ approvals: [{ ...approval(KEYS), blueprintFile: false }], status: status({}), agree: null }, handedAll) });
+    seen.length = 0;
+    expect(r.part.showApprove!()).toBe(true);
+    expect([seen, document.activeElement === r.$('.plan-waves__copy-go')]).toEqual([[], true]);
   });
 
   it('offers Agree on its own when nothing in the draft waits to be approved', () => {

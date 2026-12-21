@@ -335,7 +335,7 @@ class WavesView implements BlueprintPartHandle {
   showApprove(): boolean {
     const go = this.goButton();
     if (go === null) return false;
-    go.closest<HTMLElement>('[data-anchor="approve"]')?.scrollIntoView?.({ block: 'nearest', behavior: reducedMotion() ? 'auto' : 'smooth' });
+    goBox(go)?.scrollIntoView?.({ block: 'nearest', behavior: reducedMotion() ? 'auto' : 'smooth' });
     go.focus({ preventScroll: true });
     return true;
   }
@@ -362,7 +362,7 @@ class WavesView implements BlueprintPartHandle {
     this.draw();
     const go = this.goButton();
     if (go !== null) {
-      go.closest<HTMLElement>('[data-anchor="approve"]')?.scrollIntoView?.({ block: 'nearest' });
+      goBox(go)?.scrollIntoView?.({ block: 'nearest' });
       go.focus({ preventScroll: true });
     }
     return true;
@@ -2101,6 +2101,13 @@ function failedWords(error: unknown): string {
   if (error instanceof PlanClientError && error.code === 'plan_unreachable') return NO_ANSWER_WORDS;
   if (error instanceof PlanClientError) return error.message;
   return 'GC gave an answer this page could not read. Reload the page, then look at the build plan again.';
+}
+
+/** The box to put in view for the box's next step: Agree's, whichever box
+ * holds it (#808); for Approve only the big Approve box, as before #808 (the
+ * copy-only line was never scrolled to). */
+function goBox(go: HTMLElement): HTMLElement | null {
+  return go.dataset['focus'] === 'agree' ? go.closest<HTMLElement>('[data-anchor="approve"]') : go.closest<HTMLElement>('.plan-waves__approve');
 }
 
 /** Why a press of Agree did not go (#808), in the owner's words: GC's own
