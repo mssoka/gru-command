@@ -3645,6 +3645,14 @@ describe('the build in the Plan room', () => {
         .toEqual(['Being built', '1 of 5 merged. A minion is building Barcode scanning.', `${PLANNER_NAME} is drafting version 4. The minions keep building what you approved.`]);
       expect(road(h)).toBe(false);
       expect(h.$('#plan-stage [data-step="build"] .plan-stage__chip').textContent).toBe('1 of 5 merged');
+      // GC says that draft can be agreed (#808): it waits for the owner, not
+      // Margo, and the band leads to Agree the Blueprint.
+      h.client.build.mockResolvedValue({ ...buildRead({ 'shared-list': 'merged', 'barcode-scanning': 'working' }), revision: 4, shape: 'drafting', agree: { ready: true, words: null } });
+      h.stream().onEvent({ type: 'plan' });
+      await h.settle();
+      expect(h.text('#plan-standing-changing')).toBe('Version 4 is a draft that waits for you to agree it. The minions keep building what you approved.Go to Agree');
+      h.$<HTMLButtonElement>('#plan-standing-go-agree').click();
+      expect((document.activeElement as HTMLElement).textContent).toBe('Agree the Blueprint');
     });
 
     it('draws no band and folds nothing on a plan with nothing handed over, an archived plan, or a build GC can\'t read: the walk ends at Finish as before', async () => {

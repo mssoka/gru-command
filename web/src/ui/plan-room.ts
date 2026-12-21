@@ -2993,6 +2993,7 @@ export class PlanRoomView {
       build: standing?.summary ?? null,
       heists: standing?.build.status?.heists ?? [],
       approvals: standing?.build.approvals ?? [],
+      agreeable: this.agreeNow(view) !== null,
     });
     return { now, standing };
   }
@@ -3027,7 +3028,7 @@ export class PlanRoomView {
       toApprove: now.moreToApprove ? heistsToApprove(standing.doc.build, standing.build) : 0,
       blueprintRevision: revision,
     });
-    this.bandDrawn = { planId, words, said: [now.standing, now.moreToApprove, now.changing].join(':') };
+    this.bandDrawn = { planId, words, said: [now.standing, now.moreToApprove, now.changing, now.toAgree].join(':') };
     this.drawBand();
   }
 

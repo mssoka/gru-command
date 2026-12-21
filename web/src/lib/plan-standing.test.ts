@@ -35,11 +35,11 @@ const facts = (states: readonly HeistState[] = [], more: Partial<PlanStandingFac
   };
 };
 
-const approvedView: PlanStandingView = { standing: 'approved', moreToApprove: false, changing: false, approvedVersion: 3 };
+const approvedView: PlanStandingView = { standing: 'approved', moreToApprove: false, changing: false, toAgree: false, approvedVersion: 3 };
 
 describe('where an approved plan stands', () => {
   it('is open while nothing is handed over, GC can\'t read the build, there is none, or the plan is archived', () => {
-    const open = { standing: 'open', moreToApprove: false, changing: false, approvedVersion: null };
+    const open = { standing: 'open', moreToApprove: false, changing: false, toAgree: false, approvedVersion: null };
     expect(planStanding(facts([], { build: summary({ started: false, approvable: true }), heists: Array.from({ length: 5 }, () => ({ state: 'planned' as const })), approvals: [] }))).toEqual(open);
     expect(planStanding(facts(['working'], { build: summary({ unreadable: true }) }))).toEqual(open);
     expect(planStanding(facts([], { build: null }))).toEqual(open);
@@ -112,7 +112,7 @@ describe('the standing band\'s words', () => {
   it('says Plan approved, the version, and that nothing has started', () => {
     expect(words(approvedView)).toEqual({
       tone: 'done', headline: 'Plan approved', version: 'version 3', sentence: '5 heists are with the minions. Nothing has started yet.',
-      done: false, approve: null, changing: null, stopped: null,
+      done: false, approve: null, changing: null, toAgree: false, stopped: null,
     });
     expect(words(approvedView, { handedOver: 1 }).sentence).toBe('1 heist is with the minions. Nothing has started yet.');
   });
@@ -121,7 +121,7 @@ describe('the standing band\'s words', () => {
     const building = { ...approvedView, standing: 'building' as const };
     expect(words(building, { build: summary({ merged: 2, failed: 1, held: 2 }), building: ['Shared list', 'Export'] })).toEqual({
       tone: 'work', headline: 'Being built', version: null, sentence: '2 of 5 merged. Minions are building Shared list and Export.',
-      done: false, approve: null, changing: null, stopped: '1 stopped, 2 held',
+      done: false, approve: null, changing: null, toAgree: false, stopped: '1 stopped, 2 held',
     });
     expect(words(building, { build: summary({ merged: 1 }) }).sentence).toBe('1 of 5 merged.');
   });
@@ -140,7 +140,7 @@ describe('the standing band\'s words', () => {
     const partly = { ...approvedView, moreToApprove: true };
     expect(words(partly, { handedOver: 3, toApprove: 2 })).toEqual({
       tone: 'done', headline: 'Partly approved', version: 'version 3', sentence: null, done: false,
-      approve: '3 of 5 heists are with the minions; nothing has started yet. 2 wait for your approval.', changing: null, stopped: null,
+      approve: '3 of 5 heists are with the minions; nothing has started yet. 2 wait for your approval.', changing: null, toAgree: false, stopped: null,
     });
     expect(words(partly, { handedOver: 1, toApprove: 4 }).approve).toBe('1 of 5 heists is with the minions; nothing has started yet. 4 wait for your approval.');
     expect(words(partly, { handedOver: 4, toApprove: 1 }).approve).toBe('4 of 5 heists are with the minions; nothing has started yet. 1 waits for your approval.');
@@ -161,6 +161,19 @@ describe('the standing band\'s words', () => {
     expect(words(changing, { blueprintRevision: 4 }).changing).toBe(`${PLANNER_NAME} is drafting version 4. The minions keep building what you approved.`);
     const built = words({ ...changing, standing: 'built' }, { build: summary({ merged: 5 }), blueprintRevision: 4 });
     expect([built.headline, built.sentence, built.done, built.changing]).toEqual(['Built', 'All 5 heists are merged.', false, `${PLANNER_NAME} is drafting version 4. What you approved stays built.`]);
+  });
+
+  it('says a newer draft GC says can be agreed waits for the owner to agree it, not that Margo is drafting (#808)', () => {
+    expect(planStanding(facts(['working'], { blueprintRevision: 4, shape: 'drafting', agreeable: true }))).toMatchObject({ changing: true, toAgree: true });
+    expect(planStanding(facts(['working'], { blueprintRevision: 4, shape: 'drafting', agreeable: false })).toAgree).toBe(false);
+    // Agreed, or no newer version: nothing to agree.
+    expect(planStanding(facts(['working'], { blueprintRevision: 4, shape: 'agreed', agreeable: true })).toAgree).toBe(false);
+    expect(planStanding(facts(['working'], { blueprintRevision: 3, shape: 'drafting', agreeable: true })).toAgree).toBe(false);
+    const toAgree = { ...approvedView, standing: 'building' as const, changing: true, toAgree: true };
+    expect([words(toAgree, { blueprintRevision: 4 }).changing, words(toAgree, { blueprintRevision: 4 }).toAgree])
+      .toEqual(['Version 4 is a draft that waits for you to agree it. The minions keep building what you approved.', true]);
+    expect(words({ ...toAgree, standing: 'built' }, { build: summary({ merged: 5 }), blueprintRevision: 4 }).changing)
+      .toBe('Version 4 is a draft that waits for you to agree it. What you approved stays built.');
   });
 
   it('has no words for an open plan', () => {

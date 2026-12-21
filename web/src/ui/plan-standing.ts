@@ -22,7 +22,8 @@ export interface StandingBandActions {
   readonly toggle: () => void;
   /** The focus into Margo's composer. */
   readonly changePlan: () => void;
-  /** The way to Approve, while more of the Blueprint waits for it. */
+  /** The way to Approve, while more of the Blueprint waits for it; and to
+   * Agree the Blueprint, in the same box, while a draft waits for that (#808). */
   readonly goApprove: () => void;
 }
 
@@ -49,6 +50,8 @@ export class PlanStandingBand {
   private readonly approveLine: HTMLElement;
   private readonly approveWords: HTMLElement;
   private readonly changingLine: HTMLElement;
+  private readonly changingWords: HTMLElement;
+  private readonly agreeButton: HTMLButtonElement;
   private readonly toggleWords: HTMLElement;
   private readonly voice: HTMLElement;
   /** The plan the band was last drawn for, and its standing then ('open'
@@ -95,6 +98,14 @@ export class PlanStandingBand {
     this.changingLine = el('p', 'plan-standing__line plan-standing__line--changing');
     this.changingLine.id = 'plan-standing-changing';
     this.changingLine.hidden = true;
+    this.changingWords = el('span', 'plan-standing__line-words');
+    // A draft that waits for the owner to agree it (#808): the way there.
+    this.agreeButton = el('button', 'pp-btn plan-sm plan-standing__approve', 'Go to Agree');
+    this.agreeButton.type = 'button';
+    this.agreeButton.id = 'plan-standing-go-agree';
+    this.agreeButton.dataset['focus'] = 'standing:agree';
+    this.agreeButton.addEventListener('click', () => actions.goApprove());
+    this.changingLine.append(this.changingWords);
 
     const acts = el('div', 'plan-standing__acts');
     this.toggleButton = el('button', 'pp-btn pp-btn--secondary plan-sm plan-standing__toggle');
@@ -156,7 +167,10 @@ export class PlanStandingBand {
     this.approveLine.hidden = words.approve === null;
     this.approveWords.textContent = words.approve ?? '';
     this.changingLine.hidden = words.changing === null;
-    this.changingLine.textContent = words.changing ?? '';
+    this.changingWords.textContent = words.changing ?? '';
+    // On the line only while the draft waits for the owner.
+    if (words.toAgree) this.changingLine.append(this.agreeButton);
+    else this.agreeButton.remove();
     this.toggleWords.textContent = state.folded ? 'Read the Blueprint' : 'Fold the Blueprint';
     this.toggleButton.setAttribute('aria-expanded', String(!state.folded));
     if (arrived) this.voice.textContent = [`${words.headline}.`, words.sentence, words.approve, words.changing].filter((part) => part !== null).join(' ');
