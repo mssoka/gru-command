@@ -39,28 +39,31 @@ export const BLUEPRINT_FILE_TITLE = 'Put the Blueprint in the repository';
  * keeps it apart from every build heist's key. */
 export const TAKE_OUT_HEIST_PREFIX = 'plan.take-out.';
 
-/** A version's heist identities, by key. A hand-over recorded with an
- * identity from before task profiles were left out of it (GC 1.1.1) still matches its
- * heist here ({@link sameHeistIdentity}). */
+/** A version's heist identities, by key. A hand-over recorded with another
+ * identity the same heist had still matches it here ({@link
+ * sameHeistIdentity}): the one from before task profiles were left out of it
+ * (GC 1.1.1), or the set-up heist's from before its merge (#812). */
 export class HeistIdentities extends Map<string, string> {
-  readonly #withProfile = new Map<string, string>();
+  readonly #before = new Map<string, readonly string[]>();
 
-  /** Records the identity GC 1.1.1 gave `key` (its profile included). */
+  /** Records another identity a hand-over of `key` may carry. */
   recordedBefore(key: string, identity: string): void {
-    this.#withProfile.set(key, identity);
+    this.#before.set(key, [...this.#before.get(key) ?? [], identity]);
   }
 
   /** Whether `recorded`, an identity a hand-over recorded, is heist `key`
    * as this version reads it. */
   matches(key: string, recorded: string | null | undefined): boolean {
     if (recorded === null || recorded === undefined) return false;
-    return this.get(key) === recorded || this.#withProfile.get(key) === recorded;
+    return this.get(key) === recorded || this.#before.get(key)?.includes(recorded) === true;
   }
 
   /** The same identities without `key`. */
   without(key: string): HeistIdentities {
     const copy = new HeistIdentities([...this].filter(([candidate]) => candidate !== key));
-    for (const [candidate, identity] of this.#withProfile) if (candidate !== key) copy.recordedBefore(candidate, identity);
+    for (const [candidate, before] of this.#before) {
+      if (candidate !== key) for (const identity of before) copy.recordedBefore(candidate, identity);
+    }
     return copy;
   }
 }

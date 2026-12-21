@@ -275,6 +275,41 @@ export const SET_UP_SCOPE = `This repository is new: GC created it for this plan
 export const SET_UP_ACCEPTANCE = `${MANIFEST_PATH} says how a fresh clone is set up and tested, a first test passes with its full verify command, and the repository's CI runs that command on this pull request.`;
 export const SET_UP_VERIFICATION = 'Run the setup commands twice (the second run changes nothing) and the full verify command in your lane, and show that CI ran on this pull request and passed: until CI runs green on a pull request here, none can be ready to merge.';
 
+/** GC's words for a heist that builds no requirement and is not the set-up:
+ * only a version accepted before the set-up merged has one. */
+const NO_REQUIREMENT_SCOPE = 'This heist builds no requirement of this version: show what it does and what you checked.';
+const NO_REQUIREMENT_ACCEPTANCE = 'What this heist does holds, shown with what was checked.';
+
+function gcWords(text: string): Statement {
+  return { text, traces: [], clarification: true };
+}
+
+/** `heist` as the one that sets up the plan's new repository: GC's set-up
+ * words in its scope, its acceptance when it builds no requirement, and its
+ * verification. */
+function asSetUpHeist(heist: Heist): Heist {
+  const [show, ...checks] = heist.verification;
+  return {
+    ...heist,
+    scope: [gcWords(SET_UP_SCOPE), ...heist.scope.filter((statement) => statement.text !== NO_REQUIREMENT_SCOPE)],
+    acceptance: heist.acceptance.map((item) => (item.requirementIds.length === 0 ? { ...item, text: SET_UP_ACCEPTANCE } : item)),
+    verification: [show!, gcWords(SET_UP_VERIFICATION), ...checks],
+  };
+}
+
+/** Whether `heist` may be the one that set the repository up, handed over
+ * with GC's set-up words: a build heist that waits on nothing. The page, the
+ * summary and intake all ask this one question (#812). */
+function mayHaveSetUp(heist: Heist): boolean {
+  return heist.dependencies.length === 0 && heist.id !== BLUEPRINT_FILE_HEIST && takenOutKey(heist.id) === null;
+}
+
+/** GC's Blueprint heist while the repository's set-up `key` is not merged:
+ * the copy waits on it, so its pull request runs the new checks too. */
+function copyAfterSetUp(copy: Heist, key: string): Heist {
+  return { ...copy, dependencies: [{ ...gcWords('The repository is set up first: this copy waits until that heist is merged, so its pull request runs the new checks.'), id: key, milestone: 'merged' as const }] };
+}
+
 /** The intake plan of a version's build: one heist per build heist, in the
  * plan's order, and GC's Blueprint heist last. Requirements are all mapped
  * (the build plan covers every live one), so nothing is unmapped and no
@@ -295,29 +330,26 @@ export function planBuildIntakePlan(source: PlanBuildSource, capture: Capture, t
     const covered = heist.covers.map((id) => part(PART.requirement(id)));
     const said = (text: string, traces: readonly Trace[]): Statement => ({ text, traces, clarification: false });
     const gc = (text: string, traces: readonly Trace[] = []): Statement => ({ text, traces, clarification: true });
-    const coversNothingAfter = heist.key !== setUp && covered.length === 0;
-    return {
+    const ordinary: Heist = {
       id: heist.key,
       title: heist.title,
       goal: said(heist.goal, [span(own, spans.goal)]),
       // Each requirement in its words, traced to its part by id.
       scope: [
-        ...(heist.key === setUp ? [gc(SET_UP_SCOPE)] : []),
-        ...(coversNothingAfter ? [gc('This heist builds no requirement of this version: show what it does and what you checked.')] : []),
+        ...(covered.length === 0 ? [gc(NO_REQUIREMENT_SCOPE)] : []),
         ...covered.map((snapshot) => said(snapshot.text, [requirementId(snapshot)])),
       ],
       exclusions: [gc('The plan\'s other heists are separate heists: nothing outside the requirements this heist builds is in scope.')],
-      // The set-up builds no requirement: its acceptance is GC's, and the
-      // plan's own check stays in its verification. A covers-less heist from
-      // a version accepted before the set-up merged stays valid in the view.
+      // A heist that builds no requirement has GC's acceptance, and the
+      // plan's own check stays in its verification: the set-up's
+      // (`asSetUpHeist`), or once that is merged, a version accepted before.
       acceptance: heist.covers.length === 0
-        ? [{ ...gc(heist.key === setUp ? SET_UP_ACCEPTANCE : 'What this heist does holds, shown with what was checked.'), requirementIds: [] }]
+        ? [{ ...gc(NO_REQUIREMENT_ACCEPTANCE), requirementIds: [] }]
         : [{ ...said(heist.verify, [span(own, spans.verify), ...covered.map(requirementId)]), requirementIds: [...heist.covers] }],
       // GC's sentence holds no plan text; the plan's check follows it in the
       // plan's own words.
       verification: [
         gc('Show that this heist\'s acceptance holds, with tests in the repository\'s own language and tools where it has any; otherwise show what you checked.'),
-        ...(heist.key === setUp ? [gc(SET_UP_VERIFICATION)] : []),
         said(heist.verify, [span(own, spans.verify)]),
       ],
       milestones: ['delivered', 'merged'],
@@ -333,6 +365,7 @@ export function planBuildIntakePlan(source: PlanBuildSource, capture: Capture, t
       splitMergeRationale: gc('One heist of the build plan the owner agreed with the planner: one pull request\'s worth, useful and checkable on its own.'),
       ...(heist.profile === undefined ? {} : { profile: heist.profile }),
     };
+    return heist.key === setUp ? asSetUpHeist(ordinary) : ordinary;
   });
   // GC's own words, traced to nothing: the Blueprint reaches the minion once,
   // in its slice, never copied into every statement's trace.
@@ -352,13 +385,11 @@ export function planBuildIntakePlan(source: PlanBuildSource, capture: Capture, t
     acceptance: [{ ...gc(`${path} holds exactly the Blueprint given, and it is the only file the change touches.`), requirementIds: [] }],
     verification: [gc(`Show that ${path} matches the Blueprint given, byte for byte.`)],
     milestones: ['delivered', 'merged'],
-    // In a repository GC created, the copy waits until it is set up, so its
-    // pull request runs the new checks too.
-    dependencies: setUp === null ? [] : [{ ...gc('The repository is set up first: this copy waits until that heist is merged, so its pull request runs the new checks.'), id: setUp, milestone: 'merged' as const }],
+    dependencies: [],
     unresolvedQuestions: [],
     splitMergeRationale: gc('GC\'s own heist in every approved build: the repository keeps the plan its heists are built from.'),
   };
-  return { heists: [...heists, ...takeOuts.map((heist) => planTakeOutHeist(heist.key, heist.title)), blueprint], unmapped: [], questions: [] };
+  return { heists: [...heists, ...takeOuts.map((heist) => planTakeOutHeist(heist.key, heist.title)), setUp === null ? blueprint : copyAfterSetUp(blueprint, setUp)], unmapped: [], questions: [] };
 }
 
 /** The profile a heist GC itself adds to a game plan's hand-over runs on
@@ -535,6 +566,12 @@ function identityOf(heist: unknown, plan: Readonly<Record<string, unknown>>): st
  * never changed. */
 function identityWithProfileOf(heist: unknown, plan: Readonly<Record<string, unknown>>): string | null {
   return heistWork(heist) === heist ? null : digest(canonical({ heist, plan: sliceWork(plan) }));
+}
+
+/** Every identity GC may have recorded for this heist and slice. */
+function recordedIdentitiesOf(heist: Heist, plan: Readonly<Record<string, unknown>>): readonly string[] {
+  const withProfile = identityWithProfileOf(heist, plan);
+  return [identityOf(heist, plan), ...(withProfile === null ? [] : [withProfile])];
 }
 
 function sliceWork(plan: Readonly<Record<string, unknown>>): Readonly<Record<string, unknown>> {
@@ -727,18 +764,29 @@ export function planEntryIdentity(briefing: string): string {
  * holds (`dashedHeistSteps`: a draft's, while its card waits) has none: no
  * slice is made for it, so it never reads as handed over as it is, and the
  * card that holds it says why (`buildHolds`). Every other heist's identity
- * is the one its hand-over records. */
+ * is the one its hand-over records.
+ *
+ * GC's set-up words end with the set-up's merge, so the set-up heist and
+ * the copy that waited on it read differently after it than when they were
+ * handed over, though the plan did not change (#812). Once the set-up rule
+ * is over, a heist that waits on nothing (a later version may have several)
+ * and the copy match what they were before it too: words only GC writes, so
+ * nothing else can match them. */
 export function planVersionIdentities(source: PlanBuildSource): HeistIdentities {
   const capture = planBuildCapture(source);
   const plan = planBuildIntakePlan(source, capture);
   const dashed = dashedHeistSteps(source.document);
   const identities = new HeistIdentities();
+  const first = source.setUp ? null : setUpHeistKey({ setUp: true, document: source.document });
   for (const heist of plan.heists) {
     if (dashed.has(heist.id)) continue;
     const slice = sliceOf(capture, heist.id).slice;
     identities.set(heist.id, identityOf(heist, slice));
     const before = identityWithProfileOf(heist, slice);
     if (before !== null) identities.recordedBefore(heist.id, before);
+    if (source.setUp) continue;
+    const handed = heist.id === BLUEPRINT_FILE_HEIST ? (first === null ? null : copyAfterSetUp(heist, first)) : mayHaveSetUp(heist) ? asSetUpHeist(heist) : null;
+    if (handed !== null) for (const recorded of recordedIdentitiesOf(handed, slice)) identities.recordedBefore(heist.id, recorded);
   }
   return identities;
 }
@@ -750,11 +798,14 @@ export function planProposalIdentity(proposal: Pick<Proposal, 'snapshots'>, heis
 }
 
 /** Whether `recorded`, an accepted hand-over's identity, is this heist of
- * a proposal: its identity now, or the one GC 1.1.1 recorded with the
- * heist's task profile in it. */
+ * a proposal: its identity now, the one GC 1.1.1 recorded with the heist's
+ * task profile in it, or, for a heist that waits on nothing, the one it had
+ * as the set-up of a new repository (#812): a heist that waits on it is
+ * approved after its merge without handing it over again. */
 export function planProposalIdentityMatches(proposal: Pick<Proposal, 'snapshots'>, heist: Heist, recorded: string): boolean {
   const slice = sliceOf(proposal, heist.id).slice;
-  return recorded === identityOf(heist, slice) || recorded === identityWithProfileOf(heist, slice);
+  return recordedIdentitiesOf(heist, slice).includes(recorded) ||
+    (mayHaveSetUp(heist) && recordedIdentitiesOf(asSetUpHeist(heist), slice).includes(recorded));
 }
 
 /** What a plan heist's briefing is made from. */

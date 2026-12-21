@@ -3376,7 +3376,10 @@ without a merge), before it was merged, the rule stands and says so:
 "Pantry Pal's repository isn't set up yet: the heist that set it up failed
 before it was merged, so one heist sets it up first …". Once one is
 merged the plan is an ordinary plan: no `setup` hold, every heist builds a
-requirement, and no heist gets the set-up briefing. Its title is GC's,
+requirement, and no heist gets the set-up briefing. The merged set-up
+itself, and the copy of the Blueprint that waited on it, still read as
+handed over: GC's set-up words end with the merge, and that is no change of
+the plan (#812). Its title is GC's,
 "Set up the repository", whatever the owner names the repository; Margo's
 write is refused with any other. The owner sees an ordinary first card,
 which says what it does. Its briefing is GC's (`SET_UP_SCOPE` in

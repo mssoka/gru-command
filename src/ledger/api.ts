@@ -363,7 +363,7 @@ import {
   planRepoCreatedOf,
   planRepoFailedOf,
 } from './plans.js';
-import { planBuildCapture, planHeistPartHashes, planIntakeId, planVersionIdentities, setUpHeistKey, type PlanBuildSource, type PlanSetUp, type PlanSetUpBefore } from '../plans/build-slice.js';
+import { planBuildCapture, planHeistPartHashes, planIntakeId, planVersionIdentities, sameHeistIdentity, setUpHeistKey, type PlanBuildSource, type PlanSetUp, type PlanSetUpBefore } from '../plans/build-slice.js';
 import { conflictPartHeists, dashedHeistSteps } from '../plans/build-plan.js';
 import {
   BOARD_HISTORY_MAX,
@@ -16521,8 +16521,7 @@ export class LedgerApi {
       if (dashed.has(raiser.heistKey)) continue;
       if (amendments.some((item) => item.revision === plan.blueprintRevision && (item.key === raiser.heistKey || item.conflictKey === raiser.conflictKey))) continue;
       const hand = state?.handOvers.filter((item) => item.key === raiser.heistKey).at(-1);
-      const identity = identities.get(raiser.heistKey);
-      if (hand !== undefined && identity !== undefined && hand.identity === identity) continue;
+      if (hand !== undefined && sameHeistIdentity(identities, raiser.heistKey, hand.identity)) continue;
       return { revision: plan.blueprintRevision, key: raiser.conflictKey, heistKey: raiser.heistKey, heistTitle: raiser.heistTitle };
     }
     return null;

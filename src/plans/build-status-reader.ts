@@ -6,6 +6,7 @@ import type { BusEvent, EventBus } from '../events/bus.js';
 import type { IntakeReviewRecord } from '../intake/types.js';
 import type { JobSummary, LedgerApi } from '../ledger/api.js';
 import type { PipelineEntryStatus } from '../ledger/pipeline.js';
+import { isJobTerminal } from '../ledger/states.js';
 import type { PlanBuildState, PlanHandOver, PlanRecord, PlanRepoCreated } from '../ledger/plans.js';
 import { loadBundledWorkflowRuntime } from '../workflows/runtime.js';
 import type { BlueprintDocument, BuildHeistProfileName, BuildPlan } from './blueprint-doc.js';
@@ -33,7 +34,8 @@ import { SET_UP_CI_SILENT_MS, setUpCiNotRunWords, setUpCiReason, setUpCiWords } 
  * - the newest Blueprint version's document and its heists' identities
  *   (`planVersionIdentities`): read once per new version and its answers,
  *   then kept (the answers are the cards' status and whether an answer is
- *   newer than the version);
+ *   newer than the version, and for a repository GC created, how its heists
+ *   ended: its set-up rule ends with the set-up's merge);
  * - the pipeline entries and their jobs: one statement each for every plan
  *   asked about;
  * - the owner's approvable answer (`canApprove` of the shared rules): its
@@ -160,6 +162,8 @@ interface Version {
   readonly identities: ReadonlyMap<string, string>;
   readonly source: PlanBuildSource | null;
   readonly overridesKey: string;
+  /** How the heists of a repository GC created ended (`setUpEndsOf`). */
+  readonly setUp: string;
 }
 
 /** What the shared rules need that only changes with the version and the
@@ -458,11 +462,12 @@ export function createBuildStatusReader(options: BuildStatusReaderOptions): Buil
 
   /** The newest version's document, its heists' identities, and its source
    * for the limits: kept per revision and answers, since the writer's known
-   * answers (`knew`) can change without a new revision. */
-  function version(plan: BuildStatusPlan, answers: string, overrides: Readonly<Record<string, BuildHeistProfileName>>): Version {
+   * answers (`knew`) can change without a new revision, and per `setUp`
+   * (`setUpEndsOf`), since a new repository's set-up rule ends with it. */
+  function version(plan: BuildStatusPlan, answers: string, overrides: Readonly<Record<string, BuildHeistProfileName>>, setUp: string): Version {
     const overridesKey = JSON.stringify(Object.entries(overrides).sort(([left], [right]) => left.localeCompare(right)));
     const cached = versionCache.get(plan.id);
-    if (cached?.revision === plan.blueprintRevision && cached.answers === answers && cached.overridesKey === overridesKey) return cached;
+    if (cached?.revision === plan.blueprintRevision && cached.answers === answers && cached.overridesKey === overridesKey && cached.setUp === setUp) return cached;
     let document: BlueprintDocument | null = null;
     if (plan.blueprintRevision > 0) {
       const blueprint = ledger.getPlanBlueprint(plan.id, plan.blueprintRevision);
@@ -476,7 +481,7 @@ export function createBuildStatusReader(options: BuildStatusReaderOptions): Buil
       source = applyHeistProfiles(ledger.planBuildSource(plan.id, plan.blueprintRevision), overrides);
       identities = planVersionIdentities(source).without(BLUEPRINT_FILE_HEIST);
     }
-    const read = { revision: plan.blueprintRevision, answers, document, identities, source, overridesKey };
+    const read = { revision: plan.blueprintRevision, answers, document, identities, source, overridesKey, setUp };
     versionCache.set(plan.id, read);
     return read;
   }
@@ -487,7 +492,7 @@ export function createBuildStatusReader(options: BuildStatusReaderOptions): Buil
   function rulesFor(plan: BuildStatusPlan, newest: Version, path: string, cards: readonly BuildCardRef[], context: LimitContext): Rules {
     const gameDev = isGamePlan(plan, options.isGameRepo);
     const bases = [...context.builtBefore?.entries() ?? []].map(([key, briefing]) => `${key}=${briefing.length}`).join(',');
-    const signature = `${newest.revision}\u0000${newest.answers}\u0000${newest.overridesKey}\u0000${path}\u0000${context.approvalId ?? ''}\u0000${bases}\u0000${(context.takeOuts ?? []).map((item) => item.key).join(',')}\u0000${gameDev ? 'game' : 'software'}`;
+    const signature = `${newest.revision}\u0000${newest.answers}\u0000${newest.overridesKey}\u0000${newest.setUp}\u0000${path}\u0000${context.approvalId ?? ''}\u0000${bases}\u0000${(context.takeOuts ?? []).map((item) => item.key).join(',')}\u0000${gameDev ? 'game' : 'software'}`;
     const cached = rulesCache.get(plan.id);
     if (cached?.signature === signature) return cached;
     const document = newest.document;
@@ -663,6 +668,25 @@ export function createBuildStatusReader(options: BuildStatusReaderOptions): Buil
     return { answers, expiry };
   }
 
+  /** How each heist of a plan GC created a repository for ended, which is
+   * all that can change its set-up rule (`planSetUp`) under one version: it
+   * stays the same while heists only move along. Empty for any other plan. */
+  function setUpEndsOf(
+    created: PlanRepoCreated | undefined,
+    heists: readonly HandedOverHeist[],
+    entries: ReadonlyMap<string, PipelineEntryStatus>,
+    jobs: ReadonlyMap<string, JobSummary>,
+  ): string {
+    if (created === undefined) return '';
+    return heists.flatMap((heist) => {
+      const entry = heist.entryId === null ? undefined : entries.get(heist.entryId);
+      if (entry === undefined) return [];
+      const job = entry.jobId === null ? undefined : jobs.get(entry.jobId)?.status;
+      const end = job !== undefined && isJobTerminal(job) ? job : entry.state === 'failed' || entry.state === 'cancelled' ? entry.state : null;
+      return end === null ? [] : [`${heist.entryId}=${end}`];
+    }).join(',');
+  }
+
   /** The set-up heist's card note about CI for a plan GC created a repository
    * for: the host's reason a job never started, what GC read of the
    * repository's CI settings when it made it, or that CI has not run yet
@@ -771,7 +795,7 @@ export function createBuildStatusReader(options: BuildStatusReaderOptions): Buil
         const heists = mine ?? [];
         const cards = cardsByPlan.get(plan.id) ?? [];
         const state = states.get(plan.id) ?? null;
-        const newest = version(plan, answersOf(cards), state?.approval.revision === plan.blueprintRevision ? state.approval.profileOverrides as Readonly<Record<string, BuildHeistProfileName>> ?? {} : {});
+        const newest = version(plan, answersOf(cards), state?.approval.revision === plan.blueprintRevision ? state.approval.profileOverrides as Readonly<Record<string, BuildHeistProfileName>> ?? {} : {}, setUpEndsOf(creations.get(plan.id), heists, entries, jobs));
         const approvable = approvableOf(plan, state, heists, newest, cards, entries, jobs);
         const agreeable = agreeableOf(plan, newest, heists, entries, jobs);
         const amend = new Set(ledger.planConflictRaisers(plan.id).map((raiser) => raiser.heistKey));
