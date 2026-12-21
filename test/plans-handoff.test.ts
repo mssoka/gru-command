@@ -1981,10 +1981,10 @@ describe('the owner agrees the Blueprint on the Plan page (#808)', () => {
     expect(h.agreedFeed).toHaveLength(1);
   });
 
-  it('takes the press only from the owner on the Plan page, never during any planner turn, and only for the newest version as GC keeps it', async () => {
+  it('takes the press only from the owner on the Plan page, never during any planner turn (which the view does not carry), and only for the newest version as GC keeps it', async () => {
     const h = await fixture();
     const planId = draftPlan(h);
-    const other = h.agreedPlan();
+    const other = h.ledger.createPlan({ name: 'Garden' }, () => false).id;
     const read = await h.buildView(planId);
     const before = agreements(h, planId);
     expect((await h.agree(planId, {}, null)).status).toBe(401);
@@ -2001,12 +2001,13 @@ describe('the owner agrees the Blueprint on the Plan page (#808)', () => {
       status: 409, body: { error: 'build_changed', detail: 'This is not the build plan of version 1 as GC keeps it: read it again, then agree what you see.' },
     });
     // Margo holds the owner's token: no press while a turn of any plan runs,
-    // and the build view says so before the press.
-    const working = 'Margo is working on Pantry Pal right now. Agree once she has finished, so the Blueprint you agree is the one you read.';
-    for (const running of [planId, other]) {
+    // and the words name the plan whose turn it is. The build view carries
+    // no turn (#808 A1): nothing would tell this page when Garden's ends.
+    const working = (name: string): string => `Margo is working on ${name} right now. Agree once she has finished, so the Blueprint you agree is the one you read.`;
+    for (const [running, name] of [[planId, 'Pantry Pal'], [other, 'Garden']] as const) {
       h.turn.busy = running;
-      expect((await h.buildView(planId)).agree).toEqual({ ready: false, words: working });
-      expect(await h.agree(planId)).toMatchObject({ status: 409, body: { error: 'planner_working', detail: working } });
+      expect((await h.buildView(planId)).agree).toEqual({ ready: true, words: null });
+      expect(await h.agree(planId)).toMatchObject({ status: 409, body: { error: 'planner_working', detail: working(name) } });
     }
     h.turn.busy = null;
     expect(agreements(h, planId)).toEqual(before);
