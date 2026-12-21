@@ -1172,6 +1172,7 @@ describe('plan routes', () => {
       '      return { baseUrl: `http://${dialHost(state.handle.host)}:${state.handle.port}`, configPath: configPathFor(config.instanceDir) };',
       '    },',
       '    buildLimits: (planId) => buildHandoff.limits(planId),',
+      '    approvable: (plan) => buildStatus.status(plan)?.summary.approvable === true,',
       '    pendingTurnPlans: () => ledger.plansWithPendingPlannerTurns(),',
       '    dataDir: config.dataDir,',
       '    log: (level, msg, fields) => logger.log(level, msg, fields),',
