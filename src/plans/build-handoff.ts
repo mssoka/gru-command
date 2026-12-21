@@ -4,7 +4,7 @@ import type { IntakeService } from '../intake/service.js';
 import { INTAKE_MAX_AGGREGATE_BYTES } from '../intake/sources.js';
 import { canonical, digest, IntakeError, type FrozenIntakeEntry, type Proposal, type Snapshot } from '../intake/types.js';
 import type { PipelineService } from '../dispatch/pipeline.js';
-import { TaskProfileError } from '../game-dev.js';
+import { persistedTaskProfile, profileFromBriefing, TaskProfileError } from '../game-dev.js';
 import type { LedgerApi } from '../ledger/api.js';
 import type { PipelineEntryRecord } from '../ledger/pipeline.js';
 import type { LogLevel } from '../logger.js';
@@ -131,7 +131,7 @@ export interface BuildHandoffOptions {
   readonly ledger: Pick<LedgerApi,
     | 'getPlanView' | 'getPlanBlueprint' | 'planBuildSource' | 'recordPlanBuildApproval' | 'listPlanBuildApprovals' | 'planBuildState' | 'recordPlanNotice' | 'answerPlanQuestion'
     | 'listApprovedIntakeReviews' | 'getJob' | 'planConflictHeld' | 'heldPlanConflictKey' | 'planConflictRaisers' | 'addJobAmendment' | 'effectiveContract' | 'recordPlanBuildAmended'
-    | 'recordPlanRepoCreated' | 'recordPlanRepoFailed' | 'latestPlanRepoFailure' | 'planRepoCreation'>;
+    | 'recordPlanRepoCreated' | 'recordPlanRepoFailed' | 'latestPlanRepoFailure' | 'planRepoCreation' | 'latestJobEvent'>;
   readonly intake: Pick<IntakeService, 'previewPlan' | 'workflow' | 'previewRequestFolder' | 'holdPreview' | 'markPreviewRefused'>;
   readonly approval: Pick<IntakeApprovalService, 'preparePlan' | 'commitPlan'>;
   readonly pipeline: Pick<PipelineService, 'entry' | 'cancel' | 'assess' | 'atomically'>;
@@ -587,6 +587,16 @@ export function createBuildHandoff(options: BuildHandoffOptions): BuildHandoff {
     if (kept === null) return EMPTY_STATE;
     const handed = kept.handOvers.map(handedOf);
     return { newest: kept.approval, handed, current: new Map(handed.map((item) => [item.key, item])) };
+  }
+
+  /** The build profile a hand-over ran on (#799), from what GC recorded
+   * for it: its entry's profile, else its briefing's, else its job's
+   * recorded assignment; only a build heist profile counts. */
+  function profileRanOn(item: Handed | undefined): BuildHeistProfileName | null {
+    if (item === undefined) return null;
+    const jobId = item.row.jobId ?? item.entryId;
+    const profile = item.row.profile ?? profileFromBriefing(item.row.briefing) ?? persistedTaskProfile(options.ledger, jobId)?.profile ?? null;
+    return profile !== null && (BUILD_HEIST_PROFILES as readonly string[]).includes(profile) ? profile as BuildHeistProfileName : null;
   }
 
   function entriesOf(state: BuildState, key: string): readonly Handed[] {
@@ -1133,6 +1143,14 @@ export function createBuildHandoff(options: BuildHandoffOptions): BuildHandoff {
         if (handoverOf(state, baselineIdentities, heist.key) !== 'new') {
           const kept = previousOverrides[heist.key];
           if (kept !== undefined) profileOverrides[heist.key] = kept;
+          // Handed over again with no profile kept or in the Blueprint: the
+          // one its newest hand-over ran on (#799), so a later version that
+          // names none never switches it silently. With none, its entry
+          // runs on engineer (`freezeDecision`).
+          else if (heist.profile === undefined && selected.has(heist.key)) {
+            const ranOn = profileRanOn(state.current.get(heist.key));
+            if (ranOn !== null) profileOverrides[heist.key] = ranOn;
+          }
           continue;
         }
         if (!selected.has(heist.key)) continue;

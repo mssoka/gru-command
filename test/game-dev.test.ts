@@ -40,13 +40,13 @@ import { renderReferenceConfig } from '../src/config-reference.js';
 import { BoardEngine } from '../src/board/engine.js';
 import { createBuildStatusReader } from '../src/plans/build-status-reader.js';
 import { NO_REVIEW_OWNER_LEDGER } from './helpers/no-review-owner-ledger.js';
-import { handoffFixture, entriesByHeist, writeVersion } from './helpers/plans-handoff-fixture.js';
+import { handoffFixture, entriesByHeist, writeVersion, type HandoffFixture } from './helpers/plans-handoff-fixture.js';
 import { canonical, digest } from '../src/intake/types.js';
 import { routeFixDirectiveToMinion } from '../src/dispatch/fix-directive.js';
 import { BLUEPRINT_FILE_HEIST } from '../src/plans/build-status-types.js';
 import { spyOnSql } from './helpers/sql-spy.js';
 import { validatePlan } from '../src/intake/planner.js';
-import { planBuildCapture, planBuildIntakePlan } from '../src/plans/build-slice.js';
+import { planBuildCapture, planBuildIntakePlan, planEntryIdentity } from '../src/plans/build-slice.js';
 
 const runs: (() => void)[] = [];
 afterEach(() => {
@@ -615,6 +615,26 @@ repos = ["pantry"]
 
 /** The build plan with each heist's profile set by `profileOf` (none when it
  * gives undefined). */
+/** Admits plan entry `entryId` through a real pipeline and dispatcher on
+ * `config`, and returns what its minion was spawned with. */
+async function admitEntry(h: HandoffFixture, entryId: string, config: GruCommandConfig, gameRepos: readonly string[]): Promise<SpawnOptions | undefined> {
+  const seen: SpawnOptions[] = [];
+  const dispatch = new DispatchService({
+    ledger: h.ledger,
+    worktrees: new InMemoryWorktreePort(join(h.root, `lanes-${entryId}`), h.ledger),
+    resolveTaskProfile: (name) => resolveTaskProfile(config, name, 'minion'),
+    isGameRepo: (repo) => gameRepos.includes(repo),
+    spawner: async (_role, options): Promise<AgentHandle> => { seen.push(options ?? {}); return fakeHandle(`agent-${entryId}`, []); },
+  });
+  h.db.handle.prepare("UPDATE pipeline_entries SET prerequisites = '[]' WHERE id = ?").run(entryId);
+  const admitting = new PipelineService({ ledger: h.ledger, dispatch, capacity: () => ({ capacity: 4, occupied: 0, queued: 0, available: 4 }) });
+  runs.push(() => admitting.dispose());
+  admitting.schedule();
+  await admitting.whenIdle();
+  expect(h.ledger.getPipelineEntry(entryId)?.state).toBe('admitted');
+  return seen.find((options) => options.cwd?.endsWith(`job-${entryId}`) === true);
+}
+
 function withProfiles(doc: Record<string, unknown>, profileOf: (key: string) => string | undefined): Record<string, unknown> {
   const build = doc['build'] as { heists: Record<string, unknown>[] };
   return {
@@ -727,23 +747,41 @@ describe('a repository turned game-dev with a plan in flight', () => {
     expect(second.profile).toBe('engineer');
     expect(profileFromBriefing(second.briefing)).toBeNull();
     // Admission dispatches it on engineer, and the job records it.
-    const seen: SpawnOptions[] = [];
-    const dispatch = new DispatchService({
-      ledger: h.ledger,
-      worktrees: new InMemoryWorktreePort(join(h.root, 'lanes-again'), h.ledger),
-      resolveTaskProfile: (name) => resolveTaskProfile(config, name, 'minion'),
-      isGameRepo: (repo) => gameRepos.includes(repo),
-      spawner: async (_role, options): Promise<AgentHandle> => { seen.push(options ?? {}); return fakeHandle('agent-again', []); },
-    });
-    h.db.handle.prepare("UPDATE pipeline_entries SET prerequisites = '[]' WHERE id = ?").run(second.id);
-    const admitting = new PipelineService({ ledger: h.ledger, dispatch, capacity: () => ({ capacity: 4, occupied: 0, queued: 0, available: 4 }) });
-    runs.push(() => admitting.dispose());
-    admitting.schedule();
-    await admitting.whenIdle();
-    expect(h.ledger.getPipelineEntry(second.id)?.state).toBe('admitted');
+    const spawned = await admitEntry(h, second.id, config, gameRepos);
     const engineer = resolveTaskProfile(config, 'engineer', 'minion');
     expect(persistedTaskProfile(h.ledger, second.id)).toEqual(engineer);
-    expect(seen.find((options) => options.cwd?.endsWith(`job-${second.id}`) === true)).toMatchObject({ taskProfile: 'engineer', runtimeId: engineer.runtime, model: engineer.model, thinkingLevel: engineer.thinkingLevel });
+    expect(spawned).toMatchObject({ taskProfile: 'engineer', runtimeId: engineer.runtime, model: engineer.model, thinkingLevel: engineer.thinkingLevel });
+  });
+
+  it('hands a heist over again on the profile its last hand-over ran on when a later version names none, never switching it to engineer (#799)', async () => {
+    const gameRepos: string[] = [];
+    const config = configWith('');
+    const h = await handoffFixture({ gameDev: { repos: gameRepos, profileChoices: heistProfileChoices(config) } });
+    // Version 1 is saved while the repository is software; then it joins
+    // [game_dev] repos and the owner picks designer for the shared list.
+    const planId = h.agreedPlan('pantry', pantryPalAgreedDocument(), [], false);
+    gameRepos.push('pantry');
+    const picked = await h.approve(planId, ['shared-list'], { profiles: { 'shared-list': 'designer' } });
+    expect(picked.status, JSON.stringify(picked.body)).toBe(200);
+    const first = h.ledger.getPipelineEntry(entriesByHeist(h).get('shared-list')!.id)!;
+    expect(profileFromBriefing(first.briefing)).toBe('designer');
+    expect((await admitEntry(h, first.id, config, gameRepos))?.taskProfile).toBe('designer');
+    // Margo saves version 2: every other heist gets a profile, the shared
+    // list (handed over) none. Its job fails; the owner ticks it again.
+    writeVersion(h, planId, (doc) => withProfiles(doc, (key) => (key === 'shared-list' ? undefined : 'engineer')));
+    const view = await h.buildView(planId);
+    expect(view.revision).toBe(2);
+    h.db.handle.prepare("UPDATE pipeline_entries SET state = 'failed' WHERE id = ?").run(first.id);
+    const again = await h.approve(planId, ['shared-list']);
+    expect(again.status, JSON.stringify(again.body)).toBe(200);
+    const second = h.ledger.getPipelineEntry(entriesByHeist(h).get('shared-list')!.id)!;
+    expect(second.id).not.toBe(first.id);
+    expect([second.profile, profileFromBriefing(second.briefing)]).toEqual([null, 'designer']);
+    // Its identity is the heist's: the profile is never part of it.
+    expect(planEntryIdentity(second.briefing)).toBe(planEntryIdentity(first.briefing));
+    const designer = resolveTaskProfile(config, 'designer', 'minion');
+    expect(await admitEntry(h, second.id, config, gameRepos)).toMatchObject({ taskProfile: 'designer', runtimeId: designer.runtime, model: designer.model });
+    expect(persistedTaskProfile(h.ledger, second.id)).toEqual(designer);
   });
 
   it('refuses by name, never as "interrupted", a hand-over whose task profile the pipeline cannot run (#799)', async () => {
