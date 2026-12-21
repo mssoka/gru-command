@@ -886,8 +886,8 @@ check: GC takes her writes only during the turn of the plan they name.
   armed (a decision board still waiting) and the answer already read by
   her turn, the turn that ends does not follow by itself, and the window
   wakes her only for answers she has not read, so no turn starts for it;
-  the retry row stands. A draft that must be redrawn as well stays in it: the owner is
-  told to wait for that same version. A card still waiting, an agreed
+  the retry row stands. A draft that must be redrawn as well stays in it:
+  the owner is told to wait for that same version. A card still waiting, an agreed
   version or one with no build plan owes her nothing new. A card
   answered during a turn while other cards still wait is not: the quiet
   window armed for it wakes her once for the deck, so the deck is still
