@@ -607,7 +607,7 @@ function listNotes(host: string, kind: RepoHostKind, account: string): { readonl
   return {
     hidden: `GC can't see your organisations on ${where}: gh's sign-in may not read them. To create the repository in one of them, run \`gh auth refresh -h ${host} -s read:org\`, then check again.`,
     unlisted: `${where} didn't list your ${these} just now, so GC offers only ${account}'s own account: check again to see them.`,
-    sso: `${where} left out organisations that require single sign-on, since gh's sign-in isn't authorised for them yet: sign in to each through its single sign-on (on ${where}, open the organisation and follow its sign-on prompt), then run \`gh auth refresh -h ${host}\`, then check again.`,
+    sso: `${where} left out organisations that require single sign-on, since gh's sign-in isn't authorised for them: for each, sign in at https://${host}/orgs/<organisation>/sso, then run \`gh auth refresh -h ${host}\` and check again.`,
     cut: `GC read only the first ${String(LIST_PAGE)} of your ${these} on ${where}, so one you belong to may be missing from the list.`,
   };
 }
