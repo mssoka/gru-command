@@ -1,4 +1,4 @@
-import { expect, test, type Page, type TestInfo } from '@playwright/test';
+import { expect, test, type Locator, type Page, type TestInfo } from '@playwright/test';
 import { answerQuestions, forYouAct } from './for-you.js';
 
 /**
@@ -117,6 +117,18 @@ async function openBuild(page: Page): Promise<void> {
   if (await page.locator('#plan-show-doc').isVisible()) await page.locator('#plan-show-doc').click();
   await page.locator('#plan-tab-build').click();
   await expect(page.locator('#plan-tab-build')).toHaveAttribute('aria-selected', 'true');
+}
+
+/** The contrast of a control's own text on its own fill (WCAG ratio). */
+function contrast(target: Locator): Promise<number> {
+  return target.evaluate((node) => {
+    const style = getComputedStyle(node);
+    const rgb = (value: string): number[] => (value.match(/[\d.]+/gu) ?? []).slice(0, 3).map(Number);
+    const channel = (value: number): number => { const s = value / 255; return s <= 0.03928 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4; };
+    const light = (value: string): number => { const [r = 0, g = 0, b = 0] = rgb(value); return 0.2126 * channel(r) + 0.7152 * channel(g) + 0.0722 * channel(b); };
+    const [a, b] = [light(style.color), light(style.backgroundColor)];
+    return (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05);
+  });
 }
 
 /** GC's note when it can't read the organisations (#805): only the account. */
@@ -382,6 +394,9 @@ for (const [width, height, name] of [[1440, 900, 'desktop'], [390, 844, 'phone']
       }
       expect(await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)).toBeLessThanOrEqual(0);
       await expect.poll(() => page.locator('#plan-chapter-panel').evaluate((node) => node.scrollWidth - node.clientWidth)).toBeLessThanOrEqual(0);
+      // Readable in both themes: the ready box brings its own light fields.
+      expect(await contrast(pick)).toBeGreaterThanOrEqual(4.5);
+      expect(await contrast(block.locator('#plan-new-repo-name'))).toBeGreaterThanOrEqual(4.5);
       // No scrollbar of its own inside the Approve box.
       expect(await block.evaluate((node) => [node, ...node.querySelectorAll('*')].filter((child) => child.scrollWidth > child.clientWidth + 1 && getComputedStyle(child).overflowX !== 'visible' && !(child instanceof HTMLSelectElement)).length)).toBe(0);
     };
@@ -410,6 +425,7 @@ for (const [width, height, name] of [[1440, 900, 'desktop'], [390, 844, 'phone']
       await expect(block.locator('#plan-new-repo-sentence')).toHaveText('GC will create a private repository, pantry-pal, on GitHub as mona, when you approve.');
       await expect(approve.locator('.plan-waves__why-wait')).toHaveText('');
       await expect(block.getByRole('button', { name: 'Check again' })).toBeVisible();
+      expect(await contrast(block.locator('#plan-new-repo-owners-note .plan-new-repo__terminal-line'))).toBeGreaterThanOrEqual(4.5);
       expect(await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)).toBeLessThanOrEqual(0);
       await shot(page, info, `owner-note-${name}-${theme}`);
       await block.screenshot({ path: info.outputPath('new-repo', `owner-note-${name}-${theme}-block.png`) });
