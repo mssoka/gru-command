@@ -1307,6 +1307,8 @@ describe('#805: the owner chooses where the new repository lives', () => {
     // Any other failure of the read.
     const failed = sandbox(withOrgs([fakeOrg('octo-org', 2)], { orgsStatus: 500 }));
     expect(await checkUnder(failed)).toMatchObject({ owners: [{ owner: 'mona', kind: 'account' }], ownersNote: 'GitHub didn\'t list your organisations just now, so GC offers only mona\'s own account: check again to see them.', ready: true });
+    // At the press, an organisation the short list lacks is refused with why.
+    expect((await refusal(createUnder(failed, 'octo-org'))).message).toBe('GC doesn\'t create repositories under octo-org on GitHub: choose one of the owners it offers. GitHub didn\'t list your organisations just now, so GC offers only mona\'s own account: check again to see them.');
     const lab = sandbox(withOrgs([fakeOrg('team', 7)], { orgsStatus: 500 }, 'glab'));
     expect(await checkUnder(lab)).toMatchObject({ owners: [{ owner: 'mona', kind: 'account' }], ownersNote: 'GitLab didn\'t list your groups just now, so GC offers only mona\'s own account: check again to see them.', ready: true });
     // An organisation hidden from the token (single sign-on, restricted apps) is no choice.

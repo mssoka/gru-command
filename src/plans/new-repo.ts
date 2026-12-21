@@ -821,7 +821,7 @@ export function createNewRepoService(options: NewRepoOptions): NewRepoService {
    * name may be someone else's there, so the words say asked, not made. */
   function pinnedProblem(name: string, marker: Marker | null, host: string, account: string | null, owner: string | null): string | null {
     if (marker === null || !marker.remote || marker.host === null || marker.account === null) return null;
-    const pinnedOwner = markerOwner(marker) ?? marker.account;
+    const pinnedOwner = marker.owner ?? marker.account;
     if (marker.host === host && (account === null || marker.account === account) && (owner === null || owner === pinnedOwner)) return null;
     const pinnedKind = kindOf(marker.host) ?? 'github';
     const where = hostName(marker.host, pinnedKind);
@@ -943,8 +943,10 @@ export function createNewRepoService(options: NewRepoOptions): NewRepoService {
     if (wanted !== signedIn.account) {
       const folder = folderState(name, planId, readmeOf(planName));
       const pinned = folder.kind === 'ours' && folder.marker.remote && folder.marker.host === host && folder.marker.account === signedIn.account ? markerOwner(folder.marker) : null;
-      const offered = (await ownersOf(kind, host, signedIn, pinned)).owners.find((entry) => entry.owner === wanted);
-      if (offered === undefined) throw new NewRepoError('check', ownerRefusal(wanted, host, kind));
+      const listed = await ownersOf(kind, host, signedIn, pinned);
+      const offered = listed.owners.find((entry) => entry.owner === wanted);
+      // A short list says why: the organisation may only be hidden.
+      if (offered === undefined) throw new NewRepoError('check', listed.note === null ? ownerRefusal(wanted, host, kind) : `${ownerRefusal(wanted, host, kind)} ${listed.note}`);
       owner = offered;
     }
     const where = hostName(host, kind);
