@@ -178,3 +178,10 @@ export function resolveNotificationRouting(
   }
   return { routing: requested, overridden: false };
 }
+
+/** The one owner card about a job's unproven producer stop (issue #455). The
+ * stop pass opens it; the ledger closes it with the write that ends the
+ * hold (#810), so both name it here. */
+export function jobStopUnprovenKind(jobId: string): string {
+  return `job-stop-unproven:${jobId}`;
+}

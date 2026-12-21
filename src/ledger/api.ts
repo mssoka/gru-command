@@ -92,7 +92,7 @@ import {
   parseDecisionNote,
 } from './notification-decision.js';
 import { assertOwnerCardLanguage, hasRefusedReasonChars, hasVisibleCharacters } from '../notifications/owner-language.js';
-import { producerFollowsDecisionThrough } from '../notifications/attention.js';
+import { jobStopUnprovenKind, producerFollowsDecisionThrough } from '../notifications/attention.js';
 import {
   canonicalIsoTimestamp,
   categoryKey,
@@ -1834,6 +1834,8 @@ export class LedgerApi {
    * has a registered spawning turn. Historical durable requests are NOT a
    * permanent blocker after their runtime attempt settles or crashes. */
   private readonly activeJobAdmissions = new Set<{ readonly jobId: string; readonly kind: string }>();
+  /** Waits for a job's last in-flight admission to be released (#810). */
+  private readonly jobAdmissionWaiters = new Map<string, { readonly settled: Promise<void>; readonly resolve: () => void }>();
 
   /** Where the ledger says what it read and could not use (the service log). */
   private readonly log: (level: 'warn', msg: string, fields: Record<string, unknown>) => void;
@@ -3615,7 +3617,11 @@ export class LedgerApi {
    * administrative-closeout edge); the write shape lives in one place. */
   private writeJobStatus(id: string, from: JobStatus, to: JobStatus, extra?: Readonly<Record<string, unknown>>): EventRecord {
     this.db.prepare('UPDATE jobs SET status = ?, updated_at = ? WHERE id = ?').run(to, nowIso(), id);
-    return this.appendEvent({ kind: 'job.status', jobId: id, payload: { ...extra, from, to } });
+    const event = this.appendEvent({ kind: 'job.status', jobId: id, payload: { ...extra, from, to } });
+    // The unproven-stop card is about the owner's hold: the write that ends
+    // the hold settles it, in the same transaction (#810).
+    if (from === 'parked' && to !== 'parked') this.resolveNotificationsByExactKind(jobStopUnprovenKind(id), 'job-hold-ended');
+    return event;
   }
 
   setJobStatus(id: string, status: string, context?: BlockerContext): JobSummary {
@@ -3974,9 +3980,9 @@ export class LedgerApi {
     if (openTurns.length > 0) {
       blockers.push(`open worker turn(s): ${openTurns.map((agent) => `${agent.id} (${agent.state})`).join(', ')}`);
     }
-    const admissions = [...this.activeJobAdmissions].filter((entry) => entry.jobId === jobId);
+    const admissions = this.listJobAdmissions(jobId);
     if (admissions.length > 0) {
-      blockers.push(`in-flight admission(s): ${admissions.map((entry) => entry.kind).join(', ')}`);
+      blockers.push(`in-flight admission(s): ${admissions.join(', ')}`);
     }
     const children = this.listChildWorkers({ jobId }).filter((child) => child.resultState === null);
     if (children.length > 0) {
@@ -7131,7 +7137,24 @@ export class LedgerApi {
     if (!ownRepairDirective && ((kind.startsWith('property ') && prior.length > 0) || (prior.some((entry) => entry.startsWith('property ')) && !kind.startsWith('provider wait establishment ')))) throw new LaneWriterConflictError(`job "${jobId}" has a competing property/producer admission — wait for its proven settlement`);
     const admission = { jobId, kind };
     this.activeJobAdmissions.add(admission);
-    return () => { this.activeJobAdmissions.delete(admission); };
+    return () => {
+      this.activeJobAdmissions.delete(admission);
+      if (this.listJobAdmissions(jobId).length > 0) return;
+      this.jobAdmissionWaiters.get(jobId)?.resolve();
+      this.jobAdmissionWaiters.delete(jobId);
+    };
+  }
+
+  /** Resolves once the job has no in-flight admission; at once when it has
+   * none now. Only a signal to read again: a new admission may have begun. */
+  whenJobAdmissionsSettle(jobId: string): Promise<void> {
+    if (this.listJobAdmissions(jobId).length === 0) return Promise.resolve();
+    const waiting = this.jobAdmissionWaiters.get(jobId);
+    if (waiting !== undefined) return waiting.settled;
+    let resolve!: () => void;
+    const settled = new Promise<void>((done) => { resolve = done; });
+    this.jobAdmissionWaiters.set(jobId, { settled, resolve });
+    return settled;
   }
 
   /** A durable claimed wait is permission to attempt ONE runtime recovery,
@@ -13876,9 +13899,10 @@ export class LedgerApi {
   /** The in-flight process-local admissions for one job (the same registry
    * every producer reserves before its first await). Exposed read-only so
    * guarded operations can refuse while any producer is between reservation
-   * and registration. */
+   * and registration. One producer's nested reservations (the HTTP route's
+   * and the executor's, for one directive) are one entry (#810). */
   listJobAdmissions(jobId: string): readonly string[] {
-    return [...this.activeJobAdmissions].filter((entry) => entry.jobId === jobId).map((entry) => entry.kind);
+    return [...new Set([...this.activeJobAdmissions].filter((entry) => entry.jobId === jobId).map((entry) => entry.kind))];
   }
 
   /** Open provider-recovery ownership for one job: a waiting/claimable or
