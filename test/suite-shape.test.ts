@@ -286,7 +286,7 @@ const PINS: Record<string, number> = {
   'intake-approval-packaged.test.ts': 2,
   'intake-approval.test.ts': 32,
   'intake-breakdown.test.ts': 42,
-  'intake-server.test.ts': 20,
+  'intake-server.test.ts': 21,
   'intake-slicing.test.ts': 18,
   'intake.test.ts': 73,
   'interrupted-dispatch.test.ts': 28,

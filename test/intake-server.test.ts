@@ -7,6 +7,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { loadConfig } from '../src/config.js';
+import { nameableTaskProfiles, resolveTaskProfile } from '../src/game-dev.js';
 import { createDispatchServer, type DispatchServer } from '../src/dispatch/server.js';
 import { PipelineService } from '../src/dispatch/pipeline.js';
 import { EventBus } from '../src/events/bus.js';
@@ -29,7 +30,7 @@ afterEach(async () => {
     rmSync(h.root, { recursive: true, force: true });
   }
 });
-async function boot(hosted = true, slicing = false) {
+async function boot(hosted = true, slicing = false, gameRepos: readonly string[] = []) {
   const root = realpathSync(mkdtempSync(join(tmpdir(), 'gc-intake-http-')));
   const repo = join(root, 'workspace', 'demo');
   const dataDir = join(root, 'private-home');
@@ -44,7 +45,11 @@ async function boot(hosted = true, slicing = false) {
   const bus = new EventBus({});
   const ledger = new LedgerApi(db.handle, { bus });
   const dispatch = vi.fn(async () => ({ settled: Promise.resolve() }));
-  const pipeline = new PipelineService({ ledger, dispatch: { dispatch }, bus, capacity: () => ({ capacity: 4, occupied: 4, queued: 0, available: 0 }) });
+  const pipeline = new PipelineService({
+    ledger, dispatch: { dispatch }, bus, capacity: () => ({ capacity: 4, occupied: 4, queued: 0, available: 0 }),
+    // #799: the enqueue door, as GC wires it.
+    taskProfiles: { isGameRepo: (name) => gameRepos.includes(name), resolve: (name) => resolveTaskProfile(config, name, 'minion'), nameable: () => nameableTaskProfiles(config) },
+  });
   const intake = new IntakeService({
     dataDir, workspaceRoot: join(root, 'workspace'), uploadsDir: join(dataDir, 'uploads'), managedRepos: () => [repo],
     remote: () => ({ host: 'github.com', owner: 'owner', repo: 'demo' }),
@@ -419,6 +424,21 @@ describe('authenticated intake review and approval HTTP', () => {
     expect((await h.api('POST', '/api/intake/approve', input)).body).toMatchObject({ remaining: [] });
     expect(h.ledger.listPipelineEntries()).toHaveLength(1);
   });
+});
+
+it('answers 422 task_profile_refused, recording nothing, to an approval whose game-repository heist names no profile (#799)', async () => {
+  const h = await boot(true, false, ['demo']);
+  const first = (await h.api('POST', '/api/intake/preview', h.request)).body as unknown as Proposal;
+  const p = (await h.api('POST', '/api/intake/revision', { repoPath: h.repo, intakeId: first.intakeId, requestId: 'game', previousRequestId: 'r1', revisionId: first.revisionId, plan: resolvedIntakePlan(first) })).body as unknown as Proposal;
+  const d = { repoPath: h.repo, intakeId: p.intakeId, requestId: p.requestId, revisionId: p.revisionId, expectedToken: null };
+  const review = (await h.api('POST', '/api/intake/review', d)).body.review as { token: string };
+  const refused = await h.api('POST', '/api/intake/approve', { ...d, expectedToken: review.token, selected: ['heist-1'] });
+  expect(refused.status).toBe(422);
+  expect(refused.body).toMatchObject({ error: 'task_profile_refused', profile: null, retry_authorized: false });
+  expect(String(refused.body.detail)).toContain('game-dev repository "demo" but names no task profile');
+  expect((refused.body.profiles as { profile: string }[]).map(({ profile }) => profile)).toEqual(['designer', 'engineer', 'quick', 'reviewer']);
+  expect(h.ledger.listPipelineEntries()).toEqual([]);
+  expect(h.ledger.getApprovedIntakeReview(h.repo, p.intakeId, p.revisionId)).toBeNull();
 });
 
 it('forwards historical decision tokens after a newer review and retries the original partial acceptance', async () => {
