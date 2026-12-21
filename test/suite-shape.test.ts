@@ -255,7 +255,7 @@ const PINS: Record<string, number> = {
   'dispatch-correction.test.ts': 19,
   'dispatch-e2e.test.ts': 8,
   'dispatch-joins.test.ts': 2,
-  'dispatch-server.test.ts': 80,
+  'dispatch-server.test.ts': 82,
   'docs-contracts.test.ts': 9,
   'directive-own-run-fence.test.ts': 11,
   'directive-producer-inspection.test.ts': 2,
