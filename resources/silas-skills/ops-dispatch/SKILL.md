@@ -78,7 +78,14 @@ before anything is created:
   parent's profile. A Plan-room heist carries its own in its briefing.
 - A profile on a software repository is refused the same way.
 - A refusal is never a reason to retry the same request: re-dispatch with a
-  profile. The 202 answer names the job's `task_profile`.
+  profile. The 202 answer names the job's `task_profile` (a review request's
+  early 202 does not; the job's record and the board do).
+- `409 task_profile_dispatch_failed` (`job_id`, `job_status`, `profile`,
+  `detail`, `retry_authorized: false`) is not a refusal: the job was created
+  and its profile failed when the worker started, so the job is blocked with
+  a note. Never dispatch it again under that id; escalate the `detail` (the
+  profile's runtime or model is the owner's config), then resume or bin the
+  job once it is fixed.
 
 Fix directives, re-briefs, resumes and restarts keep the job's recorded
 profile.

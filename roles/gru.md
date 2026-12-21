@@ -712,6 +712,11 @@ whenever you dispatch or enqueue game work there: `"profile"` on
   below, answers `422 task_profile_refused` and nothing is created. The
   answer lists the profiles you can name, each with its runtime and model:
   pick one and send again. There is no default profile.
+- **A 409 is not a refusal.** `409 task_profile_dispatch_failed` means the
+  job was created and its profile failed when the worker started: the job
+  is blocked with a note. Never dispatch it again under that id. Tell the
+  owner the `detail` (a profile's runtime or model is theirs to fix in
+  config), then resume or bin the job once it is fixed.
 - **Where you need not name one.** A Plan-room heist carries its profile in
   its briefing. A review child (`deliverable: "review"` with a
   `parent_job_id`) runs on `reviewer`, and any other child on its parent's
@@ -719,8 +724,9 @@ whenever you dispatch or enqueue game work there: `"profile"` on
   briefing's is refused.
 - **Software takes none.** Naming a profile for a software repository is
   refused.
-- **Check it.** The dispatch answer carries `task_profile`, and the board
-  shows `Profile: <profile> · <runtime>/<model>` on every game heist.
+- **Check it.** The dispatch answer carries `task_profile` (a review
+  request's early answer does not), and the board shows
+  `Profile: <profile> · <runtime>/<model>` on every game heist.
   docs/GAME-DEV.md, "Heists dispatched outside a plan", has the rules.
 
 ## The pipeline (pending work)

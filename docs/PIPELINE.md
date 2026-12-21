@@ -48,7 +48,7 @@ read is `404 not_found` (both below).
 | `repo_path` | yes | Path of the repository the lane is created from. Enqueue checks only that it is not blank; a path the dispatch service refuses surfaces at admission. |
 | `title` | yes | The heist title. |
 | `briefing` | yes | The complete briefing, stored verbatim. |
-| `profile` | game repositories | The game task profile the heist runs on: `designer`, `engineer`, `quick`, `reviewer` or a profile configured under `[game_dev.profiles.<name>]`, as a non-empty string. Needed for a repository in game mode unless the briefing names one (`heist.profile`, as a Plan-room heist's does); refused for a software repository. Checked here, stored on the entry and passed to dispatch at admission. See [Task profiles](#task-profiles). |
+| `profile` | game repositories | The game task profile the heist runs on: `designer`, `engineer`, `quick`, `reviewer` or a profile configured under `[game_dev.profiles.<name>]`, as a non-empty string. Needed for a repository in game mode unless the briefing names one (`heist.profile`, as a Plan-room heist's does); refused for a software repository. A blank or non-string value is a 400. Checked here, stored on the entry (trimmed) and passed to dispatch at admission. See [Task profiles](#task-profiles). |
 | `request_id` | no | A string. A non-string is ignored and the `id` is used. Idempotency identity. Defaults to `id`. |
 | `priority` | no | A JSON number, an integer from 0 to 9. Default 5. See [Priority](#priority). |
 | `prerequisites` | no | Array of `{ "id": "<entry id>", "milestone": "<milestone>" }`. See [Prerequisites](#prerequisites-and-milestones). |
@@ -107,7 +107,9 @@ refuses the dispatch before any job exists (see [Admission](#admission)).
 
 The entries a Plan-room approval enqueues carry their profile too: a build
 heist's in its briefing, and on the entry `quick` for the Blueprint copy and
-`engineer` for a take-out heist. An entry with no profile and none in its
+`engineer` for a take-out heist. An intake approval in a game repository puts
+`engineer` on the entry of a heist whose plan names no profile
+([INTAKE.md](./INTAKE.md)). An entry with no profile and none in its
 briefing reaches admission only when it was accepted before GC required a
 profile, or before its repository joined `[game_dev] repos`: it is admitted on
 the role configuration, as it was accepted, with a warning in GC's log naming

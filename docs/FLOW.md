@@ -45,9 +45,14 @@ one, from this field or from the rules in
 briefing's `heist.profile`, `reviewer` for a review child, the parent's
 for another child); a game job with none, or a `profile` on a software
 repository, is refused `422 task_profile_refused` before anything is
-created. The `202` answer adds `task_profile: {profile, runtime, model,
-thinking_level}` when the job has an assignment, and the job records it as
-its `job.task-profile` event.
+created. A blank or non-string `profile` is a `400`. The `202` answer adds
+`task_profile: {profile, runtime, model, thinking_level}` when the job has an
+assignment (a review request's early `202`, below, does not: the job's record
+and the board have it), and the job records it as its `job.task-profile`
+event. A profile that fails only when the worker starts, after the job was
+created, answers `409 task_profile_dispatch_failed` with `job_id`,
+`job_status`, `profile`, `detail` and `retry_authorized: false`: the job
+exists, blocked with a note, and is not dispatched again under that id.
 `correction` (`{body, supersedes?, approval: {by, reference}}`, #640) is one
 material amendment that travels with an ordinary implementation dispatch, for
 example the fix for a pushed-back briefing review: it is committed with the job

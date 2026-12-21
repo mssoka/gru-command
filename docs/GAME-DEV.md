@@ -346,11 +346,14 @@ GC takes a game heist's profile from the first of these that applies:
 5. otherwise the dispatch is refused.
 
 The request's `profile` names `designer`, `engineer`, `quick`, `reviewer` or a
-profile you configured under `[game_dev.profiles.<name>]`. Whatever the source,
+profile you configured under `[game_dev.profiles.<name>]`; a blank or
+non-string value is a `400 bad_request`. Whatever the source,
 GC resolves it at dispatch and records it as the job's assignment, which every
 resume, retry, fix directive and restart reuses. `POST /api/dispatch` answers
 `202` with `task_profile: { profile, runtime, model, thinking_level }` when the
-job has one. A pipeline entry checks its `profile` when it is enqueued, keeps
+job has one. A review request (a review dispatch with a `request_id`, answered
+`202` as soon as it is accepted) has no `task_profile` in that answer: its job's
+record and its card on the board have it. A pipeline entry checks its `profile` when it is enqueued, keeps
 it on the entry and passes it to dispatch at admission, which checks it again
 ([PIPELINE.md](./PIPELINE.md#enqueue)).
 
@@ -360,6 +363,27 @@ and nothing is created. When the heist named no profile, the answer also lists
 the profiles it could name, each with the runtime and model it resolves to:
 `"profiles": [{ "profile", "runtime", "model" }]`. A `profile` on a software
 repository is refused the same way, and none of the rules above apply there.
+
+A profile can also fail only when the worker starts, after `POST /api/dispatch`
+created the job: for example a model its runtime cannot resolve. That answers
+`409` with
+`{ "error": "task_profile_dispatch_failed", "job_id", "job_status", "profile", "detail", "retry_authorized": false }`.
+It is not a refusal: the job exists, blocked with a note naming the failure.
+Do not dispatch it again under the same id. Fix what the `detail` names (the
+profile's runtime or model in `config.toml`, then `gru restart`), then resume or
+bin the blocked job.
+
+**Intake approvals.** Approving intake work (**Approve selected work**,
+`POST /api/intake/approve`, [INTAKE.md](./INTAKE.md)) is the owner's own
+action, as an approval in the Plan room is. In a game repository a heist whose
+plan names no `profile` goes with `engineer`, as an owner approval of a Plan
+room heist with no profile does, and a heist with `heist.profile` keeps it. The
+planning minion that slices an intake in a game repository gives every heist
+a profile. An intake approval is refused (`422 task_profile_refused`) only for
+a profile that does not resolve: change that heist's `profile` in a new plan
+revision and approve it. An approval recorded before GC required a profile and
+interrupted before its entries were queued completes as accepted when it is
+approved again.
 
 Work accepted before GC required a profile runs as it was accepted:
 
@@ -623,7 +647,8 @@ untrusted spec/convention/checklist evidence, never as instruction.
 | `unknown key ... in [game_dev]` / `[game_dev.profiles.<name>]` | Remove the unsupported key; valid `[game_dev]` keys are `repos`, `profiles` and `lens_profiles`; profile keys are `runtime`, `model`, `thinking_level`. |
 | `top-level [profiles] is not a valid config section` | Move each game-dev task profile under `[game_dev.profiles.<name>]` (for example `[game_dev.profiles.designer]`). The decision provider profiles under `[decisions.providers.<name>]` are unrelated and stay as they are. |
 | "A game task profile names a runtime that is not installed" | A profile you set under `[game_dev.profiles.<name>]` names a runtime whose CLI is not on `PATH`. Install it and `gru restart`, or set the profile's `runtime` to an installed one. Other profiles keep working. |
-| `task_profile_refused` on `POST /api/dispatch` or `POST /api/pipeline/enqueue` | A game heist named no profile and got none from a plan, a parent or GC's own dispatcher; or it named one that is not built in or configured; or its request and briefing named different ones; or a software heist named one. Name one of the profiles the answer lists (game), or drop `profile` (software). Nothing was created. See [Heists dispatched outside a plan](#heists-dispatched-outside-a-plan). |
+| `task_profile_refused` on `POST /api/dispatch` or `POST /api/pipeline/enqueue` | A game heist named no profile and got none from a plan, a parent or GC's own dispatcher; or it named one that is not built in or configured; or its request and briefing named different ones; or a software heist named one; on an intake approval, a heist's profile does not resolve. Name one of the profiles the answer lists (game), drop `profile` (software), or change the heist's `profile` in a new plan revision (intake). Nothing was created. See [Heists dispatched outside a plan](#heists-dispatched-outside-a-plan). |
+| `task_profile_dispatch_failed` (`409`) on `POST /api/dispatch` | The job was created, then its profile failed when the worker started (often a model its runtime cannot resolve). The job is blocked with a note; it is not refused. Fix the profile's runtime or model under `[game_dev.profiles.<name>]`, `gru restart`, then resume or bin the job. Do not dispatch it again under the same id. |
 | `task profile "..." ...` / profile/model fails at spawn | The named profile's runtime or model could not resolve. Check the `[game_dev.profiles.<name>]` table, the runtime CLI authentication (for `pi`, a `provider/model` the Pi setup serves; for `claude-code`, a CLI model name) and valid `thinking_level`. GC never falls back to another model. |
 | `game_dev.lens_profiles.<lens>` names an unknown lens or missing profile | Use one of the 12 game lens ids and a built-in or `[game_dev.profiles.<name>]` profile. |
 | `worktree manifest <file> test_check[...] ...` / `GameChecklistConfigError` | Fix `.gru-command/worktree.toml`: unique id matching `^[a-z0-9][a-z0-9-]{0,31}$`, 1–120 char label, 1–16 repo-relative globs, 1–64 items, valid evidence, and no `owner_only = true` with verify evidence. |
