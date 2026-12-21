@@ -474,6 +474,26 @@ describe('Agree the Blueprint (#808)', () => {
     expect(r.$$('.plan-waves__agree-refused')).toEqual([]);
   });
 
+  it('says a refused press once when GC\'s view, read again, gives the same sentence: in the refusal, which then describes the buttons', async () => {
+    const { r, agreeBlueprint } = drafted({ ready: true, words: null });
+    const words = '“Who shops?” waits for your answer: answer it, then agree the Blueprint.';
+    agreeBlueprint.mockImplementationOnce(async () => {
+      // Margo asked a card since: the page reads the plan again before the refusal comes back.
+      r.draw({ build: buildView({ shape: 'drafting', agree: { ready: false, words } }) });
+      throw new PlanClientError('agree_cards_waiting', words, 409);
+    });
+    agreeButton(r).click();
+    await r.settle();
+    const box = r.$('.plan-waves__approve');
+    expect(box.textContent!.split(words).length - 1).toBe(1);
+    expect([r.$('.plan-waves__agree-refused').textContent, r.$('.plan-waves__why-wait').textContent]).toEqual([words, '']);
+    expect([agreeButton(r).getAttribute('aria-describedby'), r.$('[data-focus="approve"]').getAttribute('aria-describedby'), r.$('.plan-waves__agree-refused').id])
+      .toEqual(['plan-waves-agree-refused', 'plan-waves-agree-refused', 'plan-waves-agree-refused']);
+    // Other words than the line's: both said, each where it belongs.
+    r.draw({ build: buildView({ shape: 'drafting', agree: { ready: false, words: 'Margo has not closed your note N1 on R1 yet: agree once she has, so the Blueprint you agree takes it in.' } }) });
+    expect(r.$$('.plan-waves__agree-refused')).toEqual([]);
+  });
+
   it('looks as it did for a GC from before the press, an agreed version or a page that cannot press it', () => {
     const old = drafted(undefined);
     expect([old.r.$$('[data-focus="agree"]'), old.r.$('.plan-waves__why-wait').textContent]).toEqual([[], 'This is a draft: agree the Blueprint with Margo first, then approve its build plan.']);
