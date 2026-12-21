@@ -1958,9 +1958,10 @@ describe('the owner agrees the Blueprint on the Plan page (#808)', () => {
     expect([approved.status, (approved.body['approval'] as { revision: number }).revision]).toEqual([200, 2]);
   });
 
-  it('writes nothing when pressed again: the version it agreed answers, and so does an agreed version, until Margo writes a newer one', async () => {
+  it('writes nothing when pressed again: the version it agreed answers, and so does an agreed version, even during a planner turn, until Margo writes a newer one', async () => {
     const h = await fixture();
     const planId = draftPlan(h);
+    const garden = h.ledger.createPlan({ name: 'Garden' }, () => false).id;
     const read = await h.buildView(planId);
     const path = `/api/plans/${planId}/blueprint/agree`;
     const body = { surface: 'plan-room', revision: read.revision, sha256: read.sha256 };
@@ -1968,6 +1969,12 @@ describe('the owner agrees the Blueprint on the Plan page (#808)', () => {
     const once = agreements(h, planId);
     expect(await h.call('POST', path, body)).toEqual({ status: 200, body: { revision: 2 } });
     expect(await h.call('POST', path, { ...body, revision: 2 })).toEqual({ status: 200, body: { revision: 2 } });
+    // A retry after a lost reply hears that the agreement stands, even
+    // while a planner turn runs (#808 A4); a fresh press would be refused.
+    h.turn.busy = garden;
+    expect(await h.call('POST', path, body)).toEqual({ status: 200, body: { revision: 2 } });
+    expect(await h.call('POST', path, { ...body, revision: 2 })).toEqual({ status: 200, body: { revision: 2 } });
+    h.turn.busy = null;
     expect(agreements(h, planId)).toEqual(once);
     // Margo takes it back to a draft: the press of version 1 is stale now.
     writeVersion(h, planId, (doc) => ({ ...doc, shape: 'drafting' }));
@@ -2015,7 +2022,7 @@ describe('the owner agrees the Blueprint on the Plan page (#808)', () => {
     // An archived plan takes no press, and says so.
     h.ledger.archivePlan(planId);
     expect((await h.buildView(planId)).agree).toEqual({ ready: false, words: 'Pantry Pal is archived and takes no more changes.' });
-    expect(await h.agree(planId)).toMatchObject({ status: 409, body: { error: 'plan_archived' } });
+    expect(await h.agree(planId)).toMatchObject({ status: 409, body: { error: 'plan_archived', detail: 'Pantry Pal is archived and takes no more changes.' } });
     expect(h.ledger.listPlanBlueprints(planId)).toHaveLength(1);
   });
 
