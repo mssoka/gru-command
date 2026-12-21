@@ -300,9 +300,18 @@ test('Go to Agree on the standing band, taken away while it has the focus (an an
   await say(page, 'Add a recipe view.', 5);
   const goAgree = page.locator('#plan-standing-go-agree');
   await expect(goAgree).toBeVisible();
+  // A read that keeps it (a message from another tab; her reply writes
+  // nothing, so the draft still waits): the same button keeps the focus.
+  await control(page, '/__plan-write-nothing?on=1');
+  await goAgree.focus();
+  const sent = await page.request.post(`${MOCK_BASE}/api/plans/${planId}/messages`, { headers: { authorization: `Bearer ${MOCK_TOKEN}` }, data: { text: 'Keep it simple.' } });
+  expect(sent.ok()).toBe(true);
+  await expect(page.locator('#plan-log')).toContainText('I have read the plan as it stands.');
+  await expect(page.locator('#plan-turn')).toHaveText('ready');
+  await expect(goAgree).toBeVisible();
+  await expect(goAgree).toBeFocused();
   // An answer given since holds the draft; her turns write nothing, so it
   // stays held while the page is looked at.
-  await control(page, '/__plan-write-nothing?on=1');
   await goAgree.focus();
   await answerAgain(page, planId, 'sign-in', { kind: 'change', text: 'A four-digit code.' });
   await expect(goAgree).toHaveCount(0);

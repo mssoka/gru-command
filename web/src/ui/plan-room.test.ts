@@ -3756,6 +3756,17 @@ describe('the build in the Plan room', () => {
       expect(h.text('#plan-standing-changing')).toBe('Version 4 is a draft that waits for you to agree it. The minions keep building what you approved.Go to Agree');
       h.$<HTMLButtonElement>('#plan-standing-go-agree').click();
       expect((document.activeElement as HTMLElement).textContent).toBe('Agree the Blueprint');
+      // A read that keeps Go to Agree (a message, say) keeps the same button
+      // in place: never taken out and put back, which drops its focus.
+      const kept = h.$('#plan-standing-go-agree');
+      const moved: MutationRecord[] = [];
+      const watch = new MutationObserver((records) => { moved.push(...records); });
+      watch.observe(h.$('#plan-standing-changing'), { childList: true });
+      h.stream().onEvent({ type: 'plan' });
+      await h.settle();
+      moved.push(...watch.takeRecords());
+      watch.disconnect();
+      expect([h.$('#plan-standing-go-agree') === kept, kept.isConnected, moved.length]).toEqual([true, true, 0]);
       // A read that takes Go to Agree away while it has the focus (a card
       // asked): the focus stays in the band, on its heading.
       h.$<HTMLButtonElement>('#plan-standing-go-agree').focus();
