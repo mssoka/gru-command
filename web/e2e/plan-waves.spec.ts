@@ -326,10 +326,11 @@ test('once approved the standing band says so and folds the Blueprint to the bui
   await toggle.click();
   await expect(road).toBeHidden();
 
-  // Margo drafts a change: the band says so and the walk opens to read it.
+  // Margo drafts a change: the walk opens to read it, and the band says the
+  // draft, nothing keeping it back, waits for the owner to agree it (#808).
   await control(page, '/__plan-draft-next');
   await say(page, 'Add a recipe view.', 5);
-  await expect(page.locator('#plan-standing-changing')).toHaveText('Margo is drafting version 5. The minions keep building what you approved.');
+  await expect(page.locator('#plan-standing-changing')).toHaveText('Version 5 is a draft that waits for you to agree it. The minions keep building what you approved.Go to Agree');
   await expect(head).toHaveText('Being built');
   await expect(road).toBeVisible();
   await expect(page.locator('#plan-stage [data-step="build"] .plan-stage__chip')).toHaveText('0 of 5 merged');
