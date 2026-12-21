@@ -571,6 +571,10 @@ export interface AgreeFacts {
   readonly sameVersion: boolean;
   /** GC's `agree` of that version. */
   readonly agree: { readonly ready: boolean; readonly words: string | null };
+  /** The retry row's words while the page offers Ask her again for answers
+   * Margo owes and is not drawing (#808 A6), else null: only a version she
+   * writes can be agreed, so the line says why none comes. */
+  readonly askAgain: string | null;
 }
 
 /** Agree waits while Margo is about to read answers the owner gave. */
@@ -591,7 +595,10 @@ export function agreeWait(facts: AgreeFacts): string | null {
   if (facts.agree.ready) return null;
   // GC says why; a GC that says ready false with no words is said plainly.
   const words = facts.agree.words?.trim() ?? '';
-  return words === '' ? `GC says this version can't be agreed yet, without saying why: ask ${PLANNER_NAME} about it.` : words;
+  const why = words === '' ? `GC says this version can't be agreed yet, without saying why: ask ${PLANNER_NAME} about it.` : words;
+  // Margo owes answers and is not drawing them (#808 A6): what the retry
+  // row says, after GC's words.
+  return facts.askAgain === null ? why : `${why} ${facts.askAgain}`;
 }
 
 /**

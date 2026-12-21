@@ -573,6 +573,9 @@ export class PlanRoomView {
   private owed = 0;
   /** Owner card answers the planner's last finished turn has not read. */
   private owedAnswers = 0;
+  /** The retry row's words while it offers Ask her again for answers Margo
+   * owes (#808 A6); null otherwise. */
+  private askAgain: string | null = null;
   private liveTurn: LiveTurn = { partial: '', working: null, settling: false };
   private deck: PlanDeckHandle | null = null;
   private deckPlanId: string | null = null;
@@ -1204,6 +1207,7 @@ export class PlanRoomView {
     this.turn = { state: 'idle', partial: '' };
     this.owed = 0;
     this.owedAnswers = 0;
+    this.askAgain = null;
     this.liveTurn = { partial: '', working: null, settling: false };
     this.composeStatus.textContent = '';
     this.deckStatus.textContent = '';
@@ -2456,13 +2460,21 @@ export class PlanRoomView {
             ? `${PLANNER_NAME} has not written version ${nextVersion} from your answer yet.`
             : `${PLANNER_NAME} has not drawn your last ${answers} into the plan yet.`;
     }
+    // Answers she owes and is not drawing (#808 A6): only her next version
+    // can be agreed, so the Agree box and the end card say so too, with the
+    // way to Ask her again.
+    const askAgain = retry && this.owedAnswers > 0 ? this.retryText.textContent : null;
+    if (askAgain !== this.askAgain) {
+      this.askAgain = askAgain;
+      this.chapters.refreshEnd();
+    }
     if (this.stickToBottom) this.scrollToEnd();
     else if (showLive) this.showJump();
     // The boards and the Blueprint last: a part of theirs that cannot be
     // drawn never leaves her bubble up over a reply already read.
     this.updateBoards();
     // Approve waits while she works on the plan.
-    if (this.view !== null) this.blueprint.setTurn(state, this.turn.answersWakeAt !== undefined);
+    if (this.view !== null) this.blueprint.setTurn(state, this.turn.answersWakeAt !== undefined, this.askAgain);
     // Margo at work keeps FOR YOU's yellow row for answers she reads.
     this.drawForYou();
   }
@@ -2490,6 +2502,7 @@ export class PlanRoomView {
         plan: view.plan, blueprint, questions: view.questions, marks: view.marks, notes: view.notes, unreadableNotes: view.unreadableNotes, actions: this.blueprintActions(view.plan.id),
         figure: this.figureFor(view.plan.id), pictures: view.pictures ?? [],
         build: this.build?.planId === view.plan.id ? this.build : null, buildError: this.buildError, turn: this.turn.state, answersWake: this.turn.answersWakeAt !== undefined,
+        askAgain: this.askAgain,
       });
       this.chapters.follow();
       this.challenge.update({
@@ -2601,6 +2614,7 @@ export class PlanRoomView {
    * again after it, refused or not. */
   private blueprintActions(planId: string): BlueprintActions {
     return {
+      goAskAgain: () => { if (planId === this.planId) this.goAskAgain(); },
       keep: (key, revision) => this.cardWrite(planId, () => this.client.keep(planId, key, revision)),
       star: (key, starred) => this.cardWrite(planId, () => this.client.star(planId, key, starred)),
       say: (text, about) => this.cardWrite(planId, async () => {
@@ -2941,6 +2955,15 @@ export class PlanRoomView {
       // FOR YOU, above the room, lists it: its first button takes the focus.
       see.addEventListener('click', () => { this.forYou.focusFirst(); });
       wait.append(el('span', 'plan-chapter__spacer'), see);
+    } else if (this.askAgain !== null) {
+      // Margo owes answers she is not drawing (#808 A6): she does not carry
+      // on by herself, so the owner is told, with the way to Ask her again.
+      wait.dataset['tone'] = 'wait';
+      const go = el('button', 'pp-btn plan-sm plan-chapter__end-act', `Go to ${PLANNER_NAME}`);
+      go.type = 'button';
+      go.dataset['focus'] = 'end:ask-again';
+      go.addEventListener('click', () => this.goAskAgain());
+      wait.append(el('b', '', this.askAgain), el('span', 'plan-chapter__spacer'), go);
     } else {
       wait.dataset['tone'] = 'calm';
       wait.append(el('b', '', 'Nothing waits on you.'), ` ${PLANNER_NAME} carries on with the plan as it is.`);
@@ -3071,6 +3094,12 @@ export class PlanRoomView {
   private changePlan(): void {
     if (window.matchMedia(PHONE_QUERY).matches) this.showPane('talk');
     this.composeInput.focus();
+  }
+
+  /** The way to Ask her again, under Margo's conversation (#808 A6). */
+  private goAskAgain(): void {
+    if (window.matchMedia(PHONE_QUERY).matches) this.showPane('talk');
+    this.retryButton.focus();
   }
 
   /** The owner's stored Read / Fold for `planId`, when it was chosen in the

@@ -3189,6 +3189,58 @@ describe('the build in the Plan room', () => {
     expect(h.fyRow('agree')).toBeNull();
   });
 
+  it('a draft held only by an answer Margo owes and is not drawing: the Agree box and the end card say what the retry row says, each with the way to Ask her again (#808 A6)', async () => {
+    const h = harness();
+    withAgreed(h);
+    const view = h.views.get(PLAN)!;
+    h.views.set(PLAN, { ...view, questions: [], blueprint: { planId: PLAN, revision: 3, createdAt: '2026-12-21T09:00:00.000Z', format: 2, document: { ...agreed, shape: 'drafting' } } });
+    // GC's view of the draft: an answer given since holds it, and GC owes
+    // Margo that answer (`answersOnlyMargoDraws`); her turns ended without
+    // writing the Blueprint again, and no wake is armed.
+    const since = 'Version 3 of Pantry Pal was drawn before your answer to “How do you two sign in?”: agree the next version Margo writes from it.';
+    const fresh = buildRead({}, PLAN, false);
+    const held: PlanBuildJson = {
+      ...fresh,
+      shape: 'drafting',
+      approvals: [],
+      heists: fresh.heists.map((heist) => ({ ...heist, handover: 'new' as const, entry: null })),
+      status: {
+        ...fresh.status!,
+        heists: fresh.status!.heists.map((heist) => ({ ...heist, state: 'planned' as const, jobId: null })),
+        summary: { ...fresh.status!.summary, started: false, approvable: false, agreeable: false },
+      },
+      agree: { ready: false, words: since },
+    };
+    h.client.build.mockResolvedValue(held);
+    h.client.messages.mockResolvedValue({ messages: [], turn: { state: 'idle', partial: '' }, owed: 0, owedAnswers: 1 });
+    await h.view.start();
+    const owes = `${PLANNER_NAME} has not drawn your last answer into the plan yet.`;
+    expect([h.$('#plan-retry').hidden, h.text('.plan-talk__retry-text'), h.$('#plan-retry button').hidden]).toEqual([false, owes, false]);
+    // The Agree box: why, in GC's words, then why no next version comes,
+    // and the way to Ask her again.
+    h.$<HTMLButtonElement>('#plan-tab-build').click();
+    expect(h.text('#plan-build #plan-waves-wait')).toBe(`${since} ${owes}`);
+    expect(h.$('#plan-build .plan-waves__agree-go').getAttribute('aria-disabled')).toBe('true');
+    h.$<HTMLButtonElement>('#plan-build .plan-waves__to-margo').click();
+    expect((document.activeElement as HTMLElement).textContent).toBe('Ask her again');
+    // The end card: not "Nothing waits on you", but the retry row's fact.
+    h.$<HTMLButtonElement>('#plan-tab-build').click();
+    h.$<HTMLButtonElement>('#plan-chapter-next').click();
+    expect([h.text('#plan-end-waiting'), h.$('#plan-end-waiting').dataset['tone']]).toEqual([`${owes}Go to ${PLANNER_NAME}`, 'wait']);
+    h.$<HTMLButtonElement>('#plan-end-waiting [data-focus="end:ask-again"]').click();
+    expect((document.activeElement as HTMLElement).textContent).toBe('Ask her again');
+    // She is asked again and works: the box waits on her turn, and the end
+    // card no longer says the row's words.
+    h.client.messages.mockResolvedValue({ messages: [], turn: { state: 'thinking', partial: '' }, owed: 0, owedAnswers: 1 });
+    h.stream().onEvent({ type: 'turn', state: 'thinking', partial: '' });
+    await h.settle();
+    expect([h.$('#plan-retry').hidden, h.$('#plan-build .plan-waves__to-margo')]).toEqual([true, null]);
+    expect(h.text('#plan-build #plan-waves-wait')).toBe('Margo is working on the plan. Agree once she has finished, so what you agree is what you read.');
+    h.$<HTMLButtonElement>('#plan-tab-build').click();
+    h.$<HTMLButtonElement>('#plan-chapter-next').click();
+    expect(h.text('#plan-end-waiting')).toBe(`Nothing waits on you. ${PLANNER_NAME} carries on with the plan as it is.`);
+  });
+
   it('names on the end card what the build waits on before any heist is handed over; once one is, the standing band says it and the last stop has no Finish; with no repository it says why it cannot be approved', async () => {
     const h = harness();
     withAgreed(h);

@@ -337,8 +337,15 @@ describe('why Approve waits', () => {
   });
 
   it('says why Agree the Blueprint waits: Margo at work, the newest version still being read, then GC\'s own words; nothing once it can be pressed (#808)', () => {
-    const ready = { turn: 'idle', answersWake: false, sameVersion: true, agree: { ready: true, words: null } } as const;
+    const ready = { turn: 'idle', answersWake: false, sameVersion: true, agree: { ready: true, words: null }, askAgain: null } as const;
     expect(agreeWait(ready)).toBeNull();
+    // Margo owes an answer she is not drawing (#808 A6): GC's words, then
+    // the retry row's, so the owner learns why no next version comes. A
+    // version that can be agreed says nothing of it.
+    const since = 'Version 3 of Pantry Pal was drawn before your answer to “How do you two sign in?”: agree the next version Margo writes from it.';
+    expect(agreeWait({ ...ready, agree: { ready: false, words: since }, askAgain: 'Margo has not drawn your last answer into the plan yet.' }))
+      .toBe(`${since} Margo has not drawn your last answer into the plan yet.`);
+    expect(agreeWait({ ...ready, askAgain: 'Margo has not drawn your last answer into the plan yet.' })).toBeNull();
     expect(agreeWait({ ...ready, turn: 'thinking', sameVersion: false })).toBe('Margo is working on the plan. Agree once she has finished, so what you agree is what you read.');
     expect(agreeWait({ ...ready, turn: 'queued' })).toBe('Margo is about to work on the plan. Agree once she has finished, so what you agree is what you read.');
     // An answer wake armed is Margo about to work (A1): GC's view says

@@ -436,7 +436,7 @@ class WavesView implements BlueprintPartHandle {
   /** Why Agree waits now, or null. */
   private agreeWords(agree: PlanBuildAgreeJson): string | null {
     const view = this.view!;
-    return agreeWait({ turn: view.turn ?? 'idle', answersWake: view.answersWake === true, sameVersion: view.build?.revision === view.blueprint.revision, agree });
+    return agreeWait({ turn: view.turn ?? 'idle', answersWake: view.answersWake === true, sameVersion: view.build?.revision === view.blueprint.revision, agree, askAgain: view.askAgain ?? null });
   }
 
   /** What a refused Agree stands on: the version shown, GC's view of it
@@ -1014,6 +1014,14 @@ class WavesView implements BlueprintPartHandle {
       const to = button('plan-flow__btn plan-flow__btn--2 plan-flow__btn--sm plan-waves__to-notes', notes.length === 1 ? 'Go to your note' : 'Go to your notes', 'to-notes');
       const first = notes[0]!.id;
       to.addEventListener('click', () => view.showNote?.(first));
+      more.push(to);
+    }
+    // Margo owes answers and is not drawing them (#808 A6): the way to Ask
+    // her again, under her conversation.
+    const askAgain = view.actions.goAskAgain;
+    if (wait !== null && !agree.ready && (view.askAgain ?? null) !== null && askAgain !== undefined) {
+      const to = button('plan-flow__btn plan-flow__btn--2 plan-flow__btn--sm plan-waves__to-margo', `Go to ${PLANNER_NAME}`, 'to-margo');
+      to.addEventListener('click', () => askAgain());
       more.push(to);
     }
     return { go, more, describedBy };
