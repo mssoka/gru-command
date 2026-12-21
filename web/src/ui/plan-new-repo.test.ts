@@ -70,6 +70,10 @@ const GC = {
   hidden: "GC can't see your organisations on GitHub: gh's sign-in may not read them. To create the repository in one of them, run `gh auth refresh -h github.com -s read:org`, then check again.",
   /** `organisationsOf`: the host didn't list them just now. */
   unlisted: "GitHub didn't list your organisations just now, so GC offers only mona's own account: check again to see them.",
+  /** `listNotes`: GitHub left out organisations that require single sign-on. */
+  sso: "GitHub left out organisations that require single sign-on, since gh's sign-in isn't authorised for them: for each, sign in at https://github.com/orgs/<organisation>/sso, then run `gh auth refresh -h github.com` and check again.",
+  /** `listNotes`: GC read only the first page. */
+  cut: 'GC read only the first 100 of your organisations on GitHub, so one you belong to may be missing from the list.',
   /** `organisationProblem`: an invitation not accepted yet. */
   invited: "mona is invited to octo-org on GitHub but hasn't joined yet, so GC can't create repositories there: accept the invitation (https://github.com/orgs/octo-org/invitation), then check again.",
   /** `organisationProblem`: members may not create private repositories. */
@@ -369,6 +373,26 @@ describe('who the repository belongs to (#805)', () => {
     pick.value = 'octo-org';
     pick.dispatchEvent(new Event('change'));
     await r.settle();
+    expect(recheck.hidden).toBe(true);
+  });
+
+  it('GitHub left out the organisations that require single sign-on: the list stands with GC\'s note under it, and Check again once the owner signed in', async () => {
+    let note: string | null = GC.sso;
+    const r = rig(async (name, _host, owner) => owned(name, owner, OWNERS, note));
+    r.draw();
+    await r.settle();
+    const box = r.$('#plan-new-repo-owners-note');
+    expect(box.querySelector('.plan-new-repo__owners-note-words')?.textContent).toBe("GitHub left out organisations that require single sign-on, since gh's sign-in isn't authorised for them: for each, sign in at https://github.com/orgs/<organisation>/sso, then run the line below and check again.");
+    expect(box.querySelector('.plan-new-repo__terminal-line')?.textContent).toBe('gh auth refresh -h github.com');
+    expect(r.$('.plan-new-repo__owner-field').hidden).toBe(false);
+    expect(r.$('.plan-waves__why-wait').textContent).toBe('');
+    const recheck = r.$<HTMLButtonElement>('.plan-new-repo__recheck');
+    expect(recheck.hidden).toBe(false);
+    // The first 100 only: a note that asks for no check, so no Check again.
+    note = GC.cut;
+    recheck.click();
+    await r.settle();
+    expect(box.textContent).toBe(GC.cut);
     expect(recheck.hidden).toBe(true);
   });
 

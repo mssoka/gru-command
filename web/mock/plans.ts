@@ -3015,13 +3015,19 @@ function repositoryOf(entry: MockPlan): NonNullable<MockPlan['repository']> {
 }
 
 /** GC's notes when it could not read the organisations whole, word for
- * word (src/plans/new-repo.ts, `organisationsOf`): the sign-in can't read
- * them (a command to run), or GitHub didn't list them just now (none). */
-type MockOwnersNote = 'hidden' | 'unlisted';
+ * word (src/plans/new-repo.ts, `listNotes`): the sign-in can't read them
+ * (a command to run) or GitHub didn't list them just now (none), and GC
+ * offers the account alone; or the list stands but may be short: GitHub
+ * left out organisations that require single sign-on, or GC read only the
+ * first 100. */
+type MockOwnersNote = 'hidden' | 'unlisted' | 'sso' | 'cut';
 const MOCK_OWNERS_NOTES: Readonly<Record<MockOwnersNote, string>> = {
   hidden: "GC can't see your organisations on GitHub: gh's sign-in may not read them. To create the repository in one of them, run `gh auth refresh -h github.com -s read:org`, then check again.",
   unlisted: `GitHub didn't list your organisations just now, so GC offers only ${MOCK_ACCOUNT}'s own account: check again to see them.`,
+  sso: "GitHub left out organisations that require single sign-on, since gh's sign-in isn't authorised for them: for each, sign in at https://github.com/orgs/<organisation>/sso, then run `gh auth refresh -h github.com` and check again.",
+  cut: 'GC read only the first 100 of your organisations on GitHub, so one you belong to may be missing from the list.',
 };
+const isMockOwnersNote = (note: string): note is MockOwnersNote => Object.hasOwn(MOCK_OWNERS_NOTES, note);
 
 /** By name, case aside, as GC sorts them (`byOwnerName`). */
 function byOwnerName(a: string, b: string): number {
@@ -3037,7 +3043,7 @@ function byOwnerName(a: string, b: string): number {
  * offered even when the list no longer holds it. */
 function mockOwners(keep: string | null): { readonly owners: readonly PlanRepoOwnerJson[]; readonly note: string | null } {
   const note = newRepo?.ownersNote ?? null;
-  const orgs = note === null ? [...(newRepo?.orgs ?? [])] : [];
+  const orgs = note === 'hidden' || note === 'unlisted' ? [] : [...(newRepo?.orgs ?? [])];
   if (keep !== null && keep !== MOCK_ACCOUNT && !orgs.includes(keep)) orgs.push(keep);
   return {
     owners: [{ owner: MOCK_ACCOUNT, kind: 'account' }, ...orgs.sort(byOwnerName).map((owner) => ({ owner, kind: 'organisation' as const }))],
@@ -3786,7 +3792,7 @@ export function planControl(path: string, query: URLSearchParams = new URLSearch
   // them (then GC offers the account alone).
   if (path === '/__plan-new-repo-owners' && newRepo !== null) {
     const note = query.get('note');
-    if (note !== null && note !== 'hidden' && note !== 'unlisted') throw new MockBuildStateError(`/__plan-new-repo-owners: note is hidden or unlisted, not ${JSON.stringify(note)}`);
+    if (note !== null && !isMockOwnersNote(note)) throw new MockBuildStateError(`/__plan-new-repo-owners: note is hidden, unlisted, sso or cut, not ${JSON.stringify(note)}`);
     newRepo.orgs = (query.get('orgs') ?? '').split(',').filter((org) => org !== '');
     newRepo.ownersNote = note;
     return true;

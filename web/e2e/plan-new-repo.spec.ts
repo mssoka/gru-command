@@ -139,8 +139,11 @@ function contrast(target: Locator): Promise<number> {
 const NOTE_HIDDEN = "GC can't see your organisations on GitHub: gh's sign-in may not read them. To create the repository in one of them, run the line below, then check again.";
 const NOTE_UNLISTED = "GitHub didn't list your organisations just now, so GC offers only mona's own account: check again to see them.";
 
-/** GitHub's 403 at the press for an organisation, in GC's words (`organisationRefusal`). */
-const ORG_REFUSED = "GitHub refused to create pantry-pal in octo-org: gh's sign-in may not create repositories there. An owner of octo-org can allow members to create private repositories, in octo-org's Settings under Member privileges; if octo-org restricts apps or requires single sign-on, grant gh access to it, in your GitHub Settings under Applications → Authorized OAuth Apps → GitHub CLI. Then try again.";
+/** GitHub's 403 at the press for an organisation, in GC's words
+ * (`organisationRefusal`, with `ghAccessWays`), and as the page shows it:
+ * its command on a line below. */
+const ORG_REFUSED = "GitHub refused to create pantry-pal in octo-org: gh's sign-in may not create repositories there. An owner of octo-org can allow members to create private repositories, in octo-org's Settings under Member privileges. If octo-org restricts apps, open your GitHub Settings, under Applications → Authorized OAuth Apps → GitHub CLI, and grant it access to octo-org (or request it, for an owner of octo-org to approve). If octo-org requires single sign-on, sign in at https://github.com/orgs/octo-org/sso, then run `gh auth refresh -h github.com`. Then try again.";
+const ORG_REFUSED_SHOWN = ORG_REFUSED.replace('`gh auth refresh -h github.com`', 'the line below');
 
 /** The owner each check of the repository asked for: null when it named none. */
 function checkedOwners(page: Page): (string | null)[] {
@@ -497,7 +500,8 @@ test('a press GitHub refused in an organisation, then a reload: GC remembers the
   // GitHub answers 403: nothing made, GC's words, Approve says Try again.
   await control(page, `/__plan-new-repo-fail?step=remote&words=${encodeURIComponent(ORG_REFUSED)}`);
   await approve.locator('.plan-waves__go').click();
-  await expect(block.locator('.plan-new-repo__failure-words')).toHaveText(ORG_REFUSED);
+  await expect(block.locator('.plan-new-repo__failure-words')).toHaveText(ORG_REFUSED_SHOWN);
+  await expect(block.locator('.plan-new-repo__failure .plan-new-repo__terminal-line')).toHaveText('gh auth refresh -h github.com');
   await expect(approve.locator('.plan-waves__go')).toHaveText('Try again');
   // The owner fixes octo-org's settings and comes back to a fresh page.
   const asked = checkedOwners(page);
