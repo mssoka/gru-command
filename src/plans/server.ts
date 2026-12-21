@@ -62,8 +62,8 @@ type Log = (level: LogLevel, msg: string, fields?: Record<string, unknown>) => v
  *   GET  /api/plans/:id/pictures/:key/:version   one version, GC's SVG for a drawing (?theme=light|dark)
  *   GET  /api/plans/:id/stream                   live events while a page is open (text/event-stream)
  *   GET  /api/plans/:id/build                    the build plan: version, sha256, holds, limits, each heist's hand-over, dropped heists, the copy's path, approvals, and each heist's status
- *   GET  /api/plans/:id/build/repository?name=&host=   only reads: whether GC can create a plan's repository under that name
- *   POST /api/plans/:id/build/approve            the owner approves heists of the build on the Plan page {surface, revision, sha256, selected, blueprintFile, repository?}
+ *   GET  /api/plans/:id/build/repository?name=&host=&owner=   only reads: whether GC can create a plan's repository under that name, and where (owner: the account or one of its organisations)
+ *   POST /api/plans/:id/build/approve            the owner approves heists of the build on the Plan page {surface, revision, sha256, selected, blueprintFile, repository?: {name, host, owner?}}
  *   GET  /api/plans/:id/boards/:key/history      one board's published snapshots and decisions, newest 20 (#745)
  *   POST /api/jobs/:id/plan-conflict             a heist's plan can't be built as written {part, says, instead, proof, proposal?} (#693 phase 6)
  *   POST /api/jobs/:id/plan-pictures/:key        a heist's board picture or clip, in the plan's Pictures store (#745)
@@ -554,7 +554,9 @@ export function createPlanServer(options: PlanServerOptions): PlanServer {
       const query = new URL(req.url ?? '/', 'http://localhost').searchParams;
       const name = query.get('name');
       if (name === null || name.length > 200) throw new PlanError('plan_invalid', 'name is the repository name to check');
-      json(res, 200, { check: await hostedBuild().repository(planId, name, query.get('host')) });
+      const owner = query.get('owner');
+      if (owner !== null && (owner === '' || owner.length > 200)) throw new PlanError('plan_invalid', 'owner is where the repository goes: your account, or one of the organisations the check offers');
+      json(res, 200, { check: await hostedBuild().repository(planId, name, query.get('host'), owner) });
       return;
     }
     if (segments.length === 3 && segments[1] === 'blueprint' && method === 'GET') {

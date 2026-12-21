@@ -5,7 +5,10 @@ import { PlanError } from '../src/ledger/plans.js';
 import { minimalPng } from './helpers/images.js';
 import { createBuildStatusReader } from '../src/plans/build-status-reader.js';
 import { createConflictResumer } from '../src/plans/conflict-resume.js';
-import { setUpCiWords } from '../src/plans/new-repo.js';
+import { createNewRepoService, setUpCiWords } from '../src/plans/new-repo.js';
+import { mkdirSync, mkdtempSync, realpathSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { assertNoRealHost, defaultSite, fakeCodeHost, fakeOrg } from './helpers/fake-code-host.js';
 import { managedRepoPathByName } from '../src/repos/managed-names.js';
 import { ALL, entriesByHeist, handoffFixture, REPO, writeVersion } from './helpers/plans-handoff-fixture.js';
 import { writePictureFile } from '../src/plans/picture-store.js';
@@ -610,6 +613,38 @@ describe('the mock decision board against GC (#745)', () => {
     expect(realEntries.map((entry) => entry['kind'])).toEqual(['published', 'answered', 'approved']);
     for (let at = 0; at < mockHistory.entries.length; at += 1) {
       expect(pathsOf(mockHistory.entries[at]), `entry ${at}`).toEqual(pathsOf(realEntries[at]));
+    }
+  });
+});
+
+describe('the mock new-repository check against GC\'s (parity)', () => {
+  it('answers as GC does, word for word: no organisations, an organisation chosen, an owner GC doesn\'t offer (#805)', async () => {
+    const root = realpathSync(mkdtempSync(join(tmpdir(), 'gc-mock-parity-repo-')));
+    try {
+      const workspace = join(root, 'workspace');
+      mkdirSync(workspace);
+      const real = (orgs: readonly string[]) => {
+        const host = fakeCodeHost(join(root, String(orgs.length)), { 'github.com': { ...defaultSite('gh', 'mona'), orgs: orgs.map((org, index) => fakeOrg(org, index + 1)) } });
+        const service = createNewRepoService({
+          workspaceRoot: workspace, managedRepos: () => [], gh: host.gh, glab: host.glab, git: host.git,
+          configProblem: () => null, addToConfig: () => ({ status: 'listed' }), manage: () => {},
+        });
+        return { host, check: (owner?: string) => service.check({ planId: 'plan-0123456789ab', planName: 'Pantry Pal', name: 'pantry-pal', ...(owner === undefined ? {} : { owner }) }) };
+      };
+      const { plan } = await call<{ plan: { id: string } }>('POST', '/api/plans', { name: 'Pantry Pal' });
+      await call('POST', '/__plan-new-repo');
+      const mock = async (owner?: string): Promise<unknown> => (await call<{ check: unknown }>('GET', `/api/plans/${plan.id}/build/repository?name=pantry-pal${owner === undefined ? '' : `&owner=${owner}`}`)).check;
+      for (const dir of ['0', '1']) mkdirSync(join(root, dir));
+      const none = real([]);
+      expect(await mock(), 'no organisations').toEqual(await none.check());
+      await call('POST', '/__plan-new-repo-owners?orgs=octo-org');
+      const some = real(['octo-org']);
+      expect(await mock('octo-org'), 'an organisation chosen').toEqual(await some.check('octo-org'));
+      expect(await mock('evil-org'), 'an owner GC doesn\'t offer').toEqual(await some.check('evil-org'));
+      assertNoRealHost(none.host);
+      assertNoRealHost(some.host);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
     }
   });
 });

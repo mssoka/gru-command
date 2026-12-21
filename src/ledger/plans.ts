@@ -332,8 +332,12 @@ export interface PlanRepoCreated {
   readonly name: string;
   /** The code host, as a hostname: `github.com`, `gitlab.com`, … */
   readonly host: string;
-  /** The account it was created under. */
+  /** The account GC was signed in as when it created it. */
   readonly account: string;
+  /** Where it lives: the account, or an organisation (GitLab: a group's
+   * full path) (#805). An event written before #805 names none and reads as
+   * its account. */
+  readonly owner: string;
   /** Its remote, as origin names it. */
   readonly url: string;
   /** The first commit, GC's README. */
@@ -387,8 +391,10 @@ export function planRepoCreatedOf(payload: unknown, ts: string): PlanRepoCreated
     if (typeof value !== 'string' || value === '') throw new Error(`a ${kind} event's ${key} is malformed`);
     return value;
   };
+  const account = text('account');
+  const owner = raw['owner'] === undefined ? account : text('owner');
   return {
-    planId: text('planId'), approvalId: text('approvalId'), name: text('name'), host: text('host'), account: text('account'),
+    planId: text('planId'), approvalId: text('approvalId'), name: text('name'), host: text('host'), account, owner,
     url: text('url'), commit: text('commit'), backup: nullable('backup'), ci: nullable('ci'), createdAt: ts,
   };
 }

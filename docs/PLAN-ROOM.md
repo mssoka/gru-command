@@ -2919,7 +2919,8 @@ repository?}`: the Blueprint version they read, the sha256 of its build plan as 
 /api/plans/:id/build` gives it, the keys of the heists they ticked (none is
 allowed when only the copy in the repository needs refreshing), whether
 GC puts a copy of the plan in the repository, and for a plan without one
-the repository GC creates (`{name, host}`, "A plan without a
+the repository GC creates (`{name, host, owner?}`, `owner` absent for the
+owner GC remembers, else the signed-in account; "A plan without a
 repository"). One approval covers every
 wave: a heist that waits on others is queued at once and starts only when
 they are merged. Ticking fewer heists holds the rest back for a later
@@ -3211,8 +3212,10 @@ intake id rather than reading a removed preview.
 
 A plan may start with no repository (`repo` is null): Margo plans the
 project, and GC creates the repository when the owner approves its build
-(`src/plans/new-repo.ts`). Only that approval creates one, through the
-same route and `surface` as any approval; Margo, Gru and the minions can't.
+(`src/plans/new-repo.ts`), under the signed-in account or one of its
+organisations (on GitLab, a group), as the owner chooses. Only that
+approval creates one, through the same route and `surface` as any
+approval; Margo, Gru and the minions can't.
 
 **The build plan starts with its set-up.** A plan without a repository
 (or whose repository GC created, until a set-up heist is merged) must start
@@ -3251,12 +3254,108 @@ manages now, one it created while it runs included.
 **Before the press.** Approve shows the name GC suggests from the plan's
 (lowercase letters, digits and dashes, at most 64), which the owner can
 change, and GC's sentence under it, read from `GET
-/api/plans/:id/build/repository?name=&host=` a moment after the owner
+/api/plans/:id/build/repository?name=&host=&owner=` a moment after the owner
 stops typing: "GC will create a private repository, pantry-pal, on GitHub
 as mona, when you approve." The check only reads. It picks the host the
 managed repositories use (their origins); with none, the hosts whose CLI
 is signed in, github.com and gitlab.com. When GC could use several, the
-owner picks one; each is named with its account. Approve waits, and says
+owner picks one; each is named with its account.
+
+**Where it lives.** On the chosen host the check also lists where the
+repository can live (`owners`): the signed-in account first, then the
+organisations it belongs to, by name. On GitHub that is `GET user/orgs`; on
+GitLab, the groups the account holds at least the Developer role in (`GET
+groups?min_access_level=30`), by their full path, subgroups included,
+since Developer is the lowest role a group can let create projects. One
+page of 100 is read, and a full page says so (below). With the account alone there is nothing to choose and
+the page reads as it always has. With more, the owner picks one and the
+page checks again with `owner=`; under an organisation the sentence names
+both: "GC will create a private repository, pantry-pal, on GitHub under
+octo-org, as mona, when you approve." Two values, never mixed: the
+account stays in every sentence about who is signed in ("as mona", git
+signed in as another account than mona), and the owner is used wherever
+the repository is named: `octo-org/pantry-pal`, the read for a taken name,
+the origin, its URL, the marker, the CI read. An owner the check does not
+offer is refused before it reaches any request to the host, since it goes
+into the host's paths and only an exact match with the list passes: "GC
+doesn't create repositories under evil-org on GitHub: choose one of the
+owners it offers."
+
+A check or a press that names no owner gets the one GC remembers for this
+plan and name on that host: its marker's (below, "The press"), whether or
+not the host was asked yet, the half-made folder included; else the
+signed-in account. One exception: a marker that remembers an account's
+own name (mona) is the default for another signed-in account (lisa) only
+once the host was asked, and then the pin's words say to sign gh in as
+mona again; before that, lisa's own account is the default. The check
+and the press resolve it the same way. The page's first check after a
+load or a host change names no owner, so GC answers with the owner it
+remembers; every later check (another name, Check again) names the owner
+the picker shows: the owner's own pick, else the owner GC's last answer
+named, and none when that answer named none and nothing was picked. The
+press names the owner of the last ready check. So a page reloaded after
+a refused press in octo-org checks, and tries again, in octo-org, never
+quietly under the account, and a name typed after the reload stays
+there. An older page sends no owner and gets the same. The check's `owner` is always null or one of `owners`: one GC
+doesn't offer comes back as null, with GC's words.
+
+When the list may be short, GC says why under its sentence
+(`ownersNote`), with the way out where there is one; when it can't read
+the list at all it offers the account alone. The note never holds
+Approve, and under a pin (below), while the account that asked is signed
+in, there is none, since there is nothing to choose:
+
+- a classic GitHub token without `read:org` (or `user`) may not list
+  them: its scopes say so before GC asks, or GitHub answers 403. "GC
+  can't see your organisations on GitHub: gh's sign-in may not read them.
+  To create the repository in one of them, run `gh auth refresh -h
+  github.com -s read:org`, then check again."
+- any other failure of that read: "GitHub didn't list your organisations
+  just now, so GC offers only mona's own account: check again to see
+  them." (On GitLab, "groups".)
+- GitHub left out organisations whose single sign-on gh's sign-in isn't
+  authorised for, and said so (its `X-GitHub-SSO: partial-results`
+  header): "GitHub left out organisations that require single sign-on,
+  since gh's sign-in isn't authorised for them: for each, sign in at
+  https://github.com/orgs/<organisation>/sso, then run `gh auth refresh -h
+  github.com` and check again." The header names the organisations by id
+  alone, so the sentence can't name them.
+- the host's reply held a full page of 100: "GC read only the first 100 of
+  your organisations on GitHub, so one you belong to may be missing from
+  the list." (On GitLab, "groups".) GC reads no further page.
+
+Two notes can stand together, each sentence in turn. A token that merely
+names no scopes (a fine-grained one, or glab's) gets no note of its own.
+
+**An organisation missing from the list.** The list holds what gh's
+sign-in can see. When GitHub leaves out organisations for single sign-on
+it says so, and so does GC (above). Otherwise GC can't tell a hidden
+organisation from one the account is not in, and says nothing of it: an
+organisation that restricts OAuth apps hides itself from gh, and a
+fine-grained token lists none (GitHub answers it with an empty list, and
+such a token is bound to one owner). To use one, authorise gh for it, then
+**Check again**:
+
+- an organisation that restricts OAuth apps: on GitHub, open Settings →
+  Applications → Authorized OAuth Apps → GitHub CLI and press **Grant**
+  beside the organisation, or **Request** for one of its owners to
+  approve;
+- one that requires single sign-on: start a session on its sign-on page,
+  `https://github.com/orgs/<org>/sso`, then authorise gh again with `gh
+  auth refresh -h github.com`. GitHub lets an app into such an
+  organisation only when it is authorised during an active session, so
+  Grant alone doesn't help, and an app authorised before the first
+  sign-on must be authorised again ("About authentication with single
+  sign-on");
+- a token given to gh by hand needs single sign-on authorised for the
+  organisation on its own page (Settings → Developer settings → Personal
+  access tokens, **Configure SSO**); a fine-grained one is better swapped
+  for a classic token with `repo`, `workflow` and `read:org`.
+
+On GitLab a group is listed only where the account holds at least the
+Developer role.
+
+Approve waits, and says
 where to look ("Waiting for a name GC can use: see under the name."),
 while the name can't be used, with GC's reason under the name:
 
@@ -3268,13 +3367,47 @@ while the name can't be used, with GC's reason under the name:
   under `workspace_root`: "pantry-pal is taken in your workspace: a folder
   by that name is there already. Choose another name.";
 - one of GC's repositories already;
-- taken on the host under the account ("taken on GitHub
-  (mona/pantry-pal)"), unless it is the repository GC itself created for
-  this plan; GC's own, shown as public, says what the press would ("GC
-  made pantry-pal on GitHub, but GitHub shows it as public, … then check
-  again.");
-- asked of another host or under another account, for this plan (below,
-  "One host and one account");
+- taken on the host under the chosen owner ("taken on GitHub
+  (mona/pantry-pal)", or "(octo-org/pantry-pal)"), unless it is the
+  repository GC itself created for this plan; GC's own, shown as public,
+  says what the press would ("GC made pantry-pal on GitHub, but GitHub
+  shows it as public, … then check again.");
+- asked of another host, under another account or for another owner, for
+  this plan (below, "One host, one account and one owner");
+- in an organisation, the account may not create private repositories
+  there. GC reads the chosen organisation alone, never the others, and
+  only for a repository not yet on the host. On GitHub that is `GET
+  user/memberships/orgs/<org>`, then, for a member who is not one of its
+  owners, `GET orgs/<org>`. A certain no waits:
+  - an invitation not accepted yet: "mona is invited to octo-org on
+    GitHub but hasn't joined yet, so GC can't create repositories there:
+    accept the invitation (https://github.com/orgs/octo-org/invitation),
+    then check again.";
+  - the membership's own `permissions.can_create_repository` false, when
+    GitHub shows it: "GitHub says mona may not create repositories in
+    octo-org: ask an owner of octo-org to allow members to create private
+    repositories (octo-org's Settings, under Member privileges), or
+    choose another owner, then check again.";
+  - members may not create private repositories, when GitHub shows the
+    setting (`members_can_create_private_repositories` false, or, when
+    that field is left out, `members_can_create_repositories` false):
+    "octo-org lets only its owners create private repositories on GitHub,
+    and mona is a member: ask an owner of octo-org to allow members to
+    create them (octo-org's Settings, under Member privileges), or choose
+    another owner, then check again."
+
+  Which of these fields GitHub shows a member who is not an owner is not
+  documented and was not seen (every account read for this is an owner):
+  a field left out is no answer. An owner of the organisation may create
+  whatever members may. A reply GC can't read is no answer, and the press
+  goes on: its refusal is the backstop. On GitLab the groups list already
+  says who may create projects in each group (`project_creation_level`):
+  "no one" waits ("team lets no one create projects in it on GitLab: ask
+  an owner of team to choose who may, in its Settings under General →
+  Permissions and group features, "Minimum role required to create
+  projects", or choose another owner, then check again."); any other
+  level is left to the press, since the account's own role there would
+  be a second read;
 - GC can't add the name to `managed_repos`: the list can't be edited
   safely, or GC may not write config.toml or its folder (the words say
   how the owner adds it themselves; CONFIG.md, "Settings GC writes");
@@ -3306,7 +3439,7 @@ second; a page opened meanwhile shows the step too, and Approve waits):
 2. *Making its folder*: `.gc-new-<name>-<the plan id's last 12 characters>`
    under `workspace_root`, `git init -b main` with no template (the
    owner's could name an origin or bring hooks), and a marker in its
-   `.git` naming the plan, the name, the host and the account
+   `.git` naming the plan, the name, the host, the account and the owner
    (`gru-command-new-repo.json`).
 3. *Writing its first page*: one commit, `README.md` = "# Pantry Pal" and
    "Planned in Gru Command.", added with `-f` (an ignore rule of the
@@ -3316,9 +3449,33 @@ second; a page opened meanwhile shows the step too, and Approve waits):
    repository on this host: read before the host is asked.
 4. *Putting it on GitHub* (or GitLab, or the self-hosted host's name): read first; when absent, the marker
    records that the host was asked, then it is created through
-   `gh api` (`user/repos`, `private=true`) or `glab api` (`projects`,
-   `visibility=private`), its description "Pantry Pal (Gru Command plan
-   <id>)", nothing else of the plan.
+   `gh api` (`user/repos`, or `orgs/<org>/repos` in an organisation,
+   `private=true`) or `glab api` (`projects`, `visibility=private`, with
+   the group's id as `namespace_id` in a group), its description "Pantry
+   Pal (Gru Command plan <id>)", nothing else of the plan. A refusal made
+   nothing, so the marker's pin is released and another owner or host may
+   still be chosen: GitHub's 403, and in a GitLab group GitLab's 400 whose
+   namespace "is not valid" (its answer when the sign-in may not create
+   projects there). Under the account it says "GitHub refused to create
+   pantry-pal: gh's sign-in may not create repositories for mona. …"; in
+   an organisation it names the ways out: "GitHub refused to create
+   pantry-pal in octo-org: gh's sign-in may not create repositories there.
+   An owner of octo-org can allow members to create private repositories,
+   in octo-org's Settings under Member privileges. If octo-org restricts
+   apps, open your GitHub Settings, under Applications → Authorized OAuth
+   Apps → GitHub CLI, and grant it access to octo-org (or request it, for
+   an owner of octo-org to approve). If octo-org requires single sign-on,
+   sign in at https://github.com/orgs/octo-org/sso, then run `gh auth
+   refresh -h github.com`. Then try again." In a GitLab group it points at
+   the group's "Minimum role required to create projects". A GitHub
+   organisation that answers 422 and makes nothing may mean the name or
+   its rule on private repositories, and the answer doesn't say which, so
+   both are named: "GitHub wouldn't create pantry-pal in octo-org: either
+   GitHub doesn't take that name, or octo-org doesn't let gh's sign-in
+   create private repositories there. Choose another name; if it fails
+   the same way, ask an owner of octo-org to allow members to create
+   private repositories (octo-org's Settings, under Member privileges),
+   then try again."
 5. *Checking GitHub keeps it private*: read back. Public: GC pushes
    nothing and says so: "GC created pantry-pal on GitHub, but GitHub shows
    it as public, so GC put nothing in it. Make it private in its Settings,
@@ -3330,8 +3487,16 @@ second; a page opened meanwhile shows the step too, and Approve waits):
    previous file kept beside it (CONFIG.md, "Settings GC writes").
 8. *Handing the heists over*: the running registry takes the name (no
    restart), `plans.repo` is set and `plan.repo-created` recorded with the
-   approval's id, then intake reads the plan and the pipeline queues the
-   heists in the new repository as with any approval.
+   approval's id, the account and the owner, then intake reads the plan
+   and the pipeline queues the heists in the new repository as with any
+   approval. A record written before #805 names no owner and reads as its
+   account.
+
+The press's `repository` carries the owner the last check returned
+(`{name, host, owner?}`); absent means the owner GC remembers, else the
+signed-in account, as in the check. An owner GC does not offer is refused
+at the first step, *Checking the name is still
+free*, with nothing made.
 
 Each step can run again: a crash between any two, or a closed page, is
 finished by the next press, once, from where it stopped (a closed page
@@ -3346,18 +3511,32 @@ than GC's one (a second file, a second commit, other words in
 plan's, one with branches other than GC's `main`, or an `origin`
 pointing elsewhere is refused with "choose another name".
 
-**One host and one account.** Once GC asked a host for the repository,
-it is that host's, under that account: the check offers only that host,
-and another host or account is refused by name before anything is made
-there: "GC already asked GitHub for pantry-pal as mona: check it on
-GitHub, or use another name.", or, signed in as someone else, "GC
-already asked GitHub for pantry-pal as mona: sign gh in as mona again
-(`gh auth switch --hostname github.com --user mona`), then try again, or
-use another name." The pinned host is offered even when the managed
-repositories are on another host or its CLI is signed out, so the way
-back is always in the picker. Before the host was
-asked, or when it said no (no right to create, signed out, a name it
-won't take), another host or account is free.
+**One host, one account and one owner.** Once GC asked a host for the
+repository, it is that host's, under that account and that owner: the
+check offers only that host and that owner, and another host, account or
+owner is refused by name before anything is made there: "GC already asked
+GitHub for pantry-pal as mona: check it on GitHub, or use another name.",
+or, signed in as someone else, "GC already asked GitHub for pantry-pal as
+mona: sign gh in as mona again (`gh auth switch --hostname github.com
+--user mona`), then try again, or use another name.", or, for another
+owner, "GC already asked GitHub for pantry-pal under octo-org, as mona:
+put it under octo-org again, or use another name." These words come
+before "GC doesn't create repositories under …", so a sign-in switched to
+another account hears how to switch back even when the page still names
+the old account as the owner. Under the pin, while the account that
+asked is signed in, the check offers the pinned owner alone, with no
+`ownersNote`; signed in as another account, it offers that account's own
+list, with its note, beside the pin's words. The pinned host is
+offered even when the managed repositories are on another host or its CLI
+is signed out, and the pinned owner even when the host no longer lists it,
+so the way back is always in the picker. A marker written before #805
+names no owner: its owner is its account, so a half-made folder from
+before an update finishes where it started. Before the host was asked, or
+when it said no (no right to create, signed out, a name it won't take),
+another host, account or owner is free; the owner the marker names stays
+the default until a press under another owner rewrites the marker.
+Picking another owner on the page changes nothing GC keeps: reloaded
+before a press, the page gets the marker's owner again.
 
 After the last step GC reads, without stopping for it, whether the host
 lets CI run there: GitHub's Actions switch and allowed actions, GitLab's
@@ -3365,7 +3544,9 @@ CI/CD switch and runners. When the host says it can't, the words are kept
 with `plan.repo-created` and the set-up card says them, in coral, until
 the set-up is merged: "GitHub Actions is off for mona/pantry-pal, so its
 CI can't run and the set-up heist can't pass: turn Actions on in
-mona/pantry-pal's Settings, under Actions → General." A reply GC can't
+mona/pantry-pal's Settings, under Actions → General." (These words, and
+the set-up card's below, name the repository by its owner:
+octo-org/pantry-pal in an organisation.) A reply GC can't
 read claims nothing; the set-up's own review is what proves CI runs.
 
 When the set-up heist's pull request has CI that never started, the card
@@ -3649,9 +3830,9 @@ but for a picture's or a message with an owner attachment (14 MiB).
 | `POST /api/plans/:id/films/:film/stop` | page | | `{film}`; stops the film run still going; `film_not_found`, `film_ended`, `planner_working` |
 | `GET /api/plans/:id/stream` | page | | live events, see below |
 | `GET /api/plans/:id/build` | page | | `{build: {planId, revision, shape, sha256, repo, holds, approvals, limits, heists, dropped, blueprintFile, status, newRepository}}`: the newest version, its build plan's sha256 (null without one), what holds heists now, the approvals so far, what is too large to hand over (follow-ups and take-outs measured with their bases, and a new repository's set-up rule), each heist's hand-over, its current entry, base, changes, `amend` when a held conflict job is amended in place, and what moves with it, dropped heists (their moves, same-work heists and whether a take-out is under way), the copy's path and whether it is current, how each heist stands (`status`: `heists`, `requirements`, `steps`, `summary`, `lines`; null without a build plan), and for a plan without a repository or one GC created `{suggested, creating, failure, created}` ("A plan without a repository") |
-| `GET /api/plans/:id/build/repository?name=&host=` | page | | `{check: {name, host, kind, account, hosts, ready, words}}`: whether GC can create the repository by that name, on that host or the one it picks, in GC's words; only reads |
+| `GET /api/plans/:id/build/repository?name=&host=&owner=` | page | | `{check: {name, host, kind, account, hosts, owner, owners, ownersNote, ready, words}}`: whether GC can create the repository by that name, on that host or the one it picks, under that owner or, with none, the one GC remembers for this plan and name (its marker's, asked or not; an account's own name is remembered for another signed-in account only once the host was asked), else the account, in GC's words; `owners` is the account first, then its organisations (GitLab: groups) by name, empty when the host has no sign-in, and under a pin, while the account that asked is signed in, the pinned owner alone; `ownersNote` says why that list may be short, never holding Approve, null under a pin while that account is signed in; `owner` is null or one of `owners`: one GC doesn't offer (not listed, or not the pinned one) is `ready: false` with `owner: null`; an empty `owner` or one over 200 characters is `400 plan_invalid`; only reads |
 | `POST /api/jobs/:id/plan-conflict` | a heist's minion, or Gru for it | `{part, says, instead, proof, proposal?}` | `201 {planId, key, reportId, state, reportsLeft, again, detail}` (`200` for the same report again); `detail` says what to do next. Refusals and limits: "When the work and the plan disagree" |
-| `POST /api/plans/:id/build/approve` | owner, on the Plan page | `{surface: "plan-room", revision, sha256, selected, blueprintFile, repository?}` (`selected` names ticked heists and any ticked take-outs, `plan.take-out.<key>`) | `{approval, handedOver, cancelled, again, words}`: each heist handed over with its pipeline entry and state, the entries it cancelled, whether it was this approval again, and the words of its FEED row; refused while any planner turn runs ("From the plan to the build") |
+| `POST /api/plans/:id/build/approve` | owner, on the Plan page | `{surface: "plan-room", revision, sha256, selected, blueprintFile, repository?: {name, host, owner?}}` (`selected` names ticked heists and any ticked take-outs, `plan.take-out.<key>`; `owner` absent is the owner GC remembers, else the signed-in account) | `{approval, handedOver, cancelled, again, words}`: each heist handed over with its pipeline entry and state, the entries it cancelled, whether it was this approval again, and the words of its FEED row; refused while any planner turn runs ("From the plan to the build") |
 
 "Who" says which side each route is for. Both hold the same instance
 token. The planner's writes (`blueprint`, `questions`, `withdraw`,

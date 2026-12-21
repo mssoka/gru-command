@@ -12,7 +12,10 @@ import { resolveManagedRepoPathSync } from '../repos/managed-names.js';
  * (#693 phase 3, docs/PLAN-ROOM.md, "A plan without a repository"). The
  * only outward act GC makes for a plan, and only inside the owner's
  * approval (src/plans/build-handoff.ts): a private repository on the code
- * host GC already uses, under the account its CLI is signed in as.
+ * host GC already uses, under the account its CLI is signed in as or one of
+ * that account's organisations (GitLab: groups), as the owner chooses
+ * (#805). Two values, never mixed: the account is who is signed in, the
+ * owner is where the repository lives.
  *
  * Before the press, `check` only reads: is the name free in the workspace
  * and on the host, may the signed-in CLI create it and push its CI file,
@@ -22,14 +25,15 @@ import { resolveManagedRepoPathSync } from '../repos/managed-names.js';
  * repository that is not provably GC's:
  *
  *   folder  workspace_root/.gc-new-<name>-<plan>, `git init -b main` with
- *           no template, and a marker in its .git naming the plan, the host
- *           and the account; then renamed to <name>
+ *           no template, and a marker in its .git naming the plan, the host,
+ *           the account and the owner; then renamed to <name>
  *   commit  README.md, committed as GC (`Gru Command <gru-command@localhost>`);
  *           GC goes on only where every file and commit is its own
  *   remote  created private through `gh api` or `glab api`, its description
  *           naming the plan; one found is GC's only when private, so
  *           described, and empty or holding only GC's commit. From here
- *           the marker holds the host and the account: another is refused
+ *           the marker holds the host, the account and the owner: another
+ *           is refused
  *   private read back from the host before anything is pushed
  *   push    `git push origin main`
  *   config  `managed_repos` in config.toml (src/config-managed-repos.ts)
@@ -80,6 +84,13 @@ export interface RepoHostChoice {
   readonly problem: string | null;
 }
 
+/** Where a repository can live on a host: the signed-in account itself,
+ * or an organisation it belongs to (GitLab: a group, by its full path). */
+export interface RepoOwnerChoice {
+  readonly owner: string;
+  readonly kind: 'account' | 'organisation';
+}
+
 /** What the page shows before the press. */
 export interface NewRepoCheck {
   readonly name: string;
@@ -89,6 +100,16 @@ export interface NewRepoCheck {
   readonly account: string | null;
   /** Every host GC could use; more than one when the owner picks. */
   readonly hosts: readonly RepoHostChoice[];
+  /** Where the repository goes; null when the host has no sign-in, or the
+   * owner asked for is not one GC offers. */
+  readonly owner: string | null;
+  /** The choices on the chosen host: the signed-in account first, then its
+   * organisations (GitLab: groups), sorted by name. One entry when there is
+   * nothing to choose; empty when the host has no sign-in. */
+  readonly owners: readonly RepoOwnerChoice[];
+  /** Why the list may be short, with the way out; null when GC read it
+   * whole. It never makes the check unready. */
+  readonly ownersNote: string | null;
   /** True when the press can create it. */
   readonly ready: boolean;
   /** One line: what the press does, or why it can't. */
@@ -101,6 +122,9 @@ export interface NewRepoInput {
   readonly approvalId: string;
   readonly name: string;
   readonly host: string;
+  /** Where it goes: one of the owners the check offers. Absent: the
+   * signed-in account. */
+  readonly owner?: string | null;
 }
 
 export interface NewRepoCreated {
@@ -108,7 +132,10 @@ export interface NewRepoCreated {
   readonly path: string;
   readonly host: string;
   readonly kind: RepoHostKind;
+  /** Who GC was signed in as. */
   readonly account: string;
+  /** Where the repository lives: the account, or an organisation. */
+  readonly owner: string;
   readonly url: string;
   readonly commit: string;
   /** The previous config.toml's name; null when the name was listed. */
@@ -146,9 +173,18 @@ export interface NewRepoOptions {
   readonly originOf?: (path: string) => { readonly host: string; readonly url: string } | null;
 }
 
+export interface NewRepoCheckInput {
+  readonly planId: string;
+  readonly planName: string;
+  readonly name: string;
+  readonly host?: string | null;
+  /** Absent: the owner the marker pins, else the signed-in account. */
+  readonly owner?: string | null;
+}
+
 export interface NewRepoService {
   suggest(planName: string): string;
-  check(input: { readonly planId: string; readonly planName: string; readonly name: string; readonly host?: string | null }): Promise<NewRepoCheck>;
+  check(input: NewRepoCheckInput): Promise<NewRepoCheck>;
   create(input: NewRepoInput, onStep: (step: NewRepoStep) => void): Promise<NewRepoCreated>;
 }
 
@@ -251,15 +287,23 @@ export function suggestRepoName(planName: string): string {
 /** The marker in a new folder's .git: what proves it GC's, for this plan. */
 export const NEW_REPO_MARKER = 'gru-command-new-repo.json';
 
-/** What the marker holds: the plan and name, and the host and account the
- * repository goes to; `remote` once GC asked that host to make it, from
- * which point it is that host's and that account's. */
+/** What the marker holds: the plan and name, the host and account the
+ * repository goes to, and its owner there; `remote` once GC asked that host
+ * to make it, from which point it is that host's, that account's and that
+ * owner's. A marker written before #805 names no owner: its owner is the
+ * account, so a half-made folder from before an update still finishes. */
 interface Marker {
   readonly planId: string;
   readonly name: string;
   readonly host: string | null;
   readonly account: string | null;
+  readonly owner: string | null;
   readonly remote: boolean;
+}
+
+/** The owner a marker pins: its own, or its account's when it names none. */
+function markerOwner(marker: Marker): string | null {
+  return marker.owner ?? marker.account;
 }
 
 /** A real folder, not a link to one. */
@@ -277,7 +321,7 @@ function readMarker(path: string): Marker | null {
     const planId = text('planId');
     const name = text('name');
     if (planId === null || name === null) return null;
-    return { planId, name, host: text('host'), account: text('account'), remote: raw['remote'] === true };
+    return { planId, name, host: text('host'), account: text('account'), owner: text('owner'), remote: raw['remote'] === true };
   } catch {
     return null;
   }
@@ -474,6 +518,100 @@ interface HostRepo {
   readonly httpsUrl: string | null;
 }
 
+/** The signed-in account on a host, what its sign-in may not do, and a
+ * classic GitHub token's scopes (null when the token names none). */
+interface SignedIn {
+  readonly account: string;
+  readonly problem: string | null;
+  readonly scopes: ReadonlySet<string> | null;
+}
+
+/** An owner choice with what the create call needs: a GitLab group's id
+ * (`namespace_id`); null for the account, and for a GitHub organisation. */
+interface OwnerEntry extends RepoOwnerChoice {
+  readonly namespaceId: number | null;
+  /** A GitLab group's `project_creation_level` as the list gave it; null
+   * when it said none, and for GitHub. */
+  readonly creation: string | null;
+}
+
+/** An owner as each host spells one: a GitHub login, or a GitLab path with
+ * its subgroups. It goes into API paths, so nothing else ever passes. */
+const OWNER_SHAPE: Readonly<Record<RepoHostKind, RegExp>> = {
+  github: /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$/u,
+  gitlab: /^[A-Za-z0-9_][A-Za-z0-9_.-]{0,254}(?:\/[A-Za-z0-9_][A-Za-z0-9_.-]{0,254}){0,20}$/u,
+};
+
+/** The scopes of a classic GitHub token that let it list the account's
+ * organisations (`GET user/orgs` answers 403 without one). */
+const ORGANISATION_SCOPES: readonly string[] = ['read:org', 'write:org', 'admin:org', 'user'];
+
+/** How many owners GC reads from a host's list: one page. */
+const LIST_PAGE = 100;
+
+/** The lowest GitLab role that may ever create a project in a group
+ * (Developer; a group may ask for more). */
+const GITLAB_CREATE_LEVEL = 30;
+
+/** By name, case aside, so the list reads the same on every check. */
+function byOwnerName(a: RepoOwnerChoice, b: RepoOwnerChoice): number {
+  const left = a.owner.toLowerCase();
+  const right = b.owner.toLowerCase();
+  if (left !== right) return left < right ? -1 : 1;
+  return a.owner < b.owner ? -1 : a.owner > b.owner ? 1 : 0;
+}
+
+/** "GitHub as mona", or "GitHub under octo-org, as mona": the account alone
+ * reads as it always has. */
+function placeWords(where: string, owner: string, account: string): string {
+  return owner === account ? `${where} as ${account}` : `${where} under ${owner}, as ${account}`;
+}
+
+/** An owner GC does not offer on the host: refused before it reaches any
+ * API path. */
+function ownerRefusal(owner: string, host: string, kind: RepoHostKind): string {
+  return `GC doesn't create repositories under ${owner} on ${hostName(host, kind)}: choose one of the owners it offers.`;
+}
+
+/** The press's 403 for an organisation: nothing was made, and the ways
+ * out. */
+function organisationRefusal(name: string, host: string, kind: RepoHostKind, owner: string): string {
+  const where = hostName(host, kind);
+  return kind === 'github'
+    ? `${where} refused to create ${name} in ${owner}: gh's sign-in may not create repositories there. An owner of ${owner} can allow members to create private repositories, in ${owner}'s Settings under Member privileges. ${ghAccessWays(host, owner)} Then try again.`
+    : `${where} refused to create ${name} in ${owner}: glab's sign-in may not create projects there. An owner of ${owner} can let your role create them, in its Settings under General → Permissions and group features, "Minimum role required to create projects". Then try again.`;
+}
+
+/** GitHub's two ways gh gets into an organisation that keeps it out: an
+ * organisation that restricts OAuth apps approves GitHub CLI (Grant, or
+ * Request for its owners); one that requires single sign-on needs a session
+ * on its sign-on page, then gh authorised again ("About OAuth apps, GitHub
+ * Apps, and SSO"). */
+function ghAccessWays(host: string, org: string): string {
+  const where = hostName(host, 'github');
+  return `If ${org} restricts apps, open your ${where} Settings, under Applications → Authorized OAuth Apps → GitHub CLI, and grant it access to ${org} (or request it, for an owner of ${org} to approve). If ${org} requires single sign-on, sign in at https://${host}/orgs/${org}/sso, then run \`gh auth refresh -h ${host}\`.`;
+}
+
+/** A GitHub organisation create that answered without making it (422): the
+ * name, or the organisation's rule on private repositories, and GitHub's
+ * reply doesn't say which. */
+function organisationUnmade(name: string, host: string, owner: string): string {
+  const where = hostName(host, 'github');
+  return `${where} wouldn't create ${name} in ${owner}: either ${where} doesn't take that name, or ${owner} doesn't let gh's sign-in create private repositories there. Choose another name; if it fails the same way, ask an owner of ${owner} to allow members to create private repositories (${owner}'s Settings, under Member privileges), then try again.`;
+}
+
+/** The notes on a short owners list (`ownersNote`), all GC's. */
+function listNotes(host: string, kind: RepoHostKind, account: string): { readonly hidden: string; readonly unlisted: string; readonly sso: string; readonly cut: string } {
+  const where = hostName(host, kind);
+  const these = kind === 'github' ? 'organisations' : 'groups';
+  return {
+    hidden: `GC can't see your organisations on ${where}: gh's sign-in may not read them. To create the repository in one of them, run \`gh auth refresh -h ${host} -s read:org\`, then check again.`,
+    unlisted: `${where} didn't list your ${these} just now, so GC offers only ${account}'s own account: check again to see them.`,
+    sso: `${where} left out organisations that require single sign-on, since gh's sign-in isn't authorised for them: for each, sign in at https://${host}/orgs/<organisation>/sso, then run \`gh auth refresh -h ${host}\` and check again.`,
+    cut: `GC read only the first ${String(LIST_PAGE)} of your ${these} on ${where}, so one you belong to may be missing from the list.`,
+  };
+}
+
 /** A checkout's origin: its host and URL, or null. */
 function defaultOriginOf(path: string): { readonly host: string; readonly url: string } | null {
   const origin = spawnSync('git', ['-C', path, 'remote', 'get-url', 'origin'], { encoding: 'utf-8', timeout: 10_000, env: repositoryGitEnv(false) });
@@ -557,8 +695,9 @@ export function createNewRepoService(options: NewRepoOptions): NewRepoService {
     throw new NewRepoError('check', failure ?? `${hostName(host, kind)} refused: ${firstLine(`${result.stderr}\n${result.error ?? ''}`) || `${name} exited ${String(result.status)}`}. ${UNKNOWN_WAY}`);
   }
 
-  /** The signed-in account on a host, and what its sign-in may not do. */
-  async function account(host: string, kind: RepoHostKind): Promise<{ readonly account: string; readonly problem: string | null }> {
+  /** The signed-in account on a host, what its sign-in may not do, and a
+   * classic GitHub token's scopes (null when the token names none). */
+  async function account(host: string, kind: RepoHostKind): Promise<SignedIn> {
     const { name } = cli(kind);
     const user = await api(kind, host, 'user');
     if (user.status === 401) throw new NewRepoError('check', `${name} is signed out of ${host}: run \`${name} auth login --hostname ${host}\`, then try again.`);
@@ -569,20 +708,21 @@ export function createNewRepoService(options: NewRepoOptions): NewRepoService {
       // fine-grained token) is tried, and the step that fails says why.
       const scopes = user.headers['x-oauth-scopes'];
       if (scopes !== undefined) {
-        const granted = new Set(scopes.split(',').map((scope) => scope.trim()));
-        if (!granted.has('repo')) return { account: login, problem: `${name}'s sign-in can't create private repositories: run \`gh auth refresh -h ${host} -s repo\`, then check again.` };
+        const granted: ReadonlySet<string> = new Set(scopes.split(',').map((scope) => scope.trim()));
+        if (!granted.has('repo')) return { account: login, problem: `${name}'s sign-in can't create private repositories: run \`gh auth refresh -h ${host} -s repo\`, then check again.`, scopes: granted };
         if (managedOverSsh(host) !== true && await gitProtocol(kind, host) !== 'ssh' && !granted.has('workflow')) {
-          return { account: login, problem: `${name}'s sign-in can't push the CI file a new repository needs: run \`gh auth refresh -h ${host} -s workflow\`, then check again.` };
+          return { account: login, problem: `${name}'s sign-in can't push the CI file a new repository needs: run \`gh auth refresh -h ${host} -s workflow\`, then check again.`, scopes: granted };
         }
+        return { account: login, problem: null, scopes: granted };
       }
-      return { account: login, problem: null };
+      return { account: login, problem: null, scopes: null };
     }
     const token = await api(kind, host, 'personal_access_tokens/self');
     const scopes = field(token.body, 'scopes');
     if (token.status === 200 && Array.isArray(scopes) && !scopes.includes('api')) {
-      return { account: login, problem: `${name}'s sign-in can't create projects: sign it in again with a token that has the api scope, with \`glab auth login --hostname ${host}\`, then check again.` };
+      return { account: login, problem: `${name}'s sign-in can't create projects: sign it in again with a token that has the api scope, with \`glab auth login --hostname ${host}\`, then check again.`, scopes: null };
     }
-    return { account: login, problem: null };
+    return { account: login, problem: null, scopes: null };
   }
 
   async function gitProtocol(kind: RepoHostKind, host: string): Promise<'ssh' | 'https'> {
@@ -591,17 +731,20 @@ export function createNewRepoService(options: NewRepoOptions): NewRepoService {
     return result.status === 0 && result.stdout.trim() === 'ssh' ? 'ssh' : 'https';
   }
 
-  async function hostChoices(keep?: string | null): Promise<readonly RepoHostChoice[]> {
+  /** Every host GC could use; `scopes` gets each signed-in host's token
+   * scopes, for the organisations read. */
+  async function hostChoices(keep: string | null, scopes: Map<string, ReadonlySet<string> | null>): Promise<readonly RepoHostChoice[]> {
     const managed = managedHosts();
     const base = managed.length === 1 ? managed : managed.length > 1 ? managed : ['github.com', 'gitlab.com'];
     // A pinned host stays a choice even when the managed repositories are
     // elsewhere: the page offers only what this list holds.
-    const candidates = keep !== undefined && keep !== null && kindOf(keep) !== null && !base.includes(keep) ? [...base, keep] : base;
+    const candidates = keep !== null && kindOf(keep) !== null && !base.includes(keep) ? [...base, keep] : base;
     const choices: RepoHostChoice[] = [];
     for (const host of candidates) {
       const kind = kindOf(host)!;
       try {
         const signedIn = await account(host, kind);
+        scopes.set(host, signedIn.scopes);
         choices.push({ host, kind, account: signedIn.account, problem: signedIn.problem });
       } catch (error) {
         if (!(error instanceof NewRepoError)) throw error;
@@ -625,6 +768,119 @@ export function createNewRepoService(options: NewRepoOptions): NewRepoService {
       : { private: field(reply.body, 'visibility') === 'private', description: textField(reply.body, 'description'), sshUrl: textField(reply.body, 'ssh_url_to_repo'), httpsUrl: textField(reply.body, 'http_url_to_repo') };
   }
 
+  /** The organisations (GitLab: groups) the account may create in, as the
+   * host lists them, and why the list may be short. One page of 100. A
+   * failure here never stops the account's own check. */
+  async function organisationsOf(kind: RepoHostKind, host: string, account: string, scopes: ReadonlySet<string> | null): Promise<{ readonly entries: readonly OwnerEntry[]; readonly note: string | null }> {
+    const notes = listNotes(host, kind, account);
+    if (kind === 'github' && scopes !== null && !ORGANISATION_SCOPES.some((scope) => scopes.has(scope))) return { entries: [], note: notes.hidden };
+    let reply: CliReply;
+    try {
+      reply = await api(kind, host, kind === 'github' ? `user/orgs?per_page=${String(LIST_PAGE)}` : `groups?min_access_level=${String(GITLAB_CREATE_LEVEL)}&per_page=${String(LIST_PAGE)}`);
+    } catch (error) {
+      if (error instanceof NewRepoError) return { entries: [], note: notes.unlisted };
+      throw error;
+    }
+    if (kind === 'github' && reply.status === 403) return { entries: [], note: notes.hidden };
+    if (reply.status !== 200 || !Array.isArray(reply.body)) return { entries: [], note: notes.unlisted };
+    const items = reply.body as readonly unknown[];
+    const entries: OwnerEntry[] = [];
+    for (const item of items) {
+      const owner = textField(item, kind === 'github' ? 'login' : 'full_path');
+      const id = field(item, 'id');
+      if (owner === null || !OWNER_SHAPE[kind].test(owner) || owner === account || entries.some((entry) => entry.owner === owner)) continue;
+      if (kind === 'gitlab' && (typeof id !== 'number' || !Number.isSafeInteger(id) || id < 1)) continue;
+      entries.push({ owner, kind: 'organisation', namespaceId: kind === 'gitlab' ? id as number : null, creation: kind === 'gitlab' ? textField(item, 'project_creation_level') : null });
+    }
+    // GitHub says when it left out organisations whose single sign-on the
+    // token isn't authorised for (`X-GitHub-SSO: partial-results; …`); a
+    // full page may have more behind it.
+    const said: string[] = [];
+    if (kind === 'github' && /^\s*partial-results\b/iu.test(reply.headers['x-github-sso'] ?? '')) said.push(notes.sso);
+    if (items.length >= LIST_PAGE) said.push(notes.cut);
+    return { entries, note: said.length === 0 ? null : said.join(' ') };
+  }
+
+  /** The owners on a host: the account first, then its organisations by
+   * name. `keep` is an owner the marker pins: offered even when the host no
+   * longer lists it, as a pinned host is. */
+  async function ownersOf(kind: RepoHostKind, host: string, signedIn: Pick<SignedIn, 'account' | 'scopes'>, keep: string | null): Promise<{ readonly owners: readonly OwnerEntry[]; readonly note: string | null }> {
+    const listed = await organisationsOf(kind, host, signedIn.account, signedIn.scopes);
+    const organisations = [...listed.entries];
+    if (keep !== null && keep !== signedIn.account && !organisations.some((entry) => entry.owner === keep) && OWNER_SHAPE[kind].test(keep)) {
+      organisations.push({ owner: keep, kind: 'organisation', namespaceId: null, creation: null });
+    }
+    return { owners: [{ owner: signedIn.account, kind: 'account', namespaceId: null, creation: null }, ...organisations.sort(byOwnerName)], note: listed.note };
+  }
+
+  /** Whether the account may create a private repository in an
+   * organisation, read before the press: words when the host says no for
+   * certain, null when it says yes or GC can't tell (the press's refusal
+   * stays the backstop). On GitHub, the membership (pending, or
+   * `permissions.can_create_repository` false when GitHub shows it), then
+   * for a member who is no owner the organisation's settings, when GitHub
+   * shows them to that member. On GitLab, only what the groups list already
+   * said: a group where no one may create projects. */
+  async function organisationProblem(kind: RepoHostKind, host: string, org: OwnerEntry, account: string): Promise<string | null> {
+    const where = hostName(host, kind);
+    const name = org.owner;
+    if (kind === 'gitlab') {
+      return org.creation === 'noone'
+        ? `${name} lets no one create projects in it on ${where}: ask an owner of ${name} to choose who may, in its Settings under General → Permissions and group features, "Minimum role required to create projects", or choose another owner, then check again.`
+        : null;
+    }
+    const read = async (path: string): Promise<CliReply | null> => {
+      try {
+        const reply = await api('github', host, path);
+        return reply.status === 200 ? reply : null;
+      } catch (error) {
+        if (error instanceof NewRepoError) return null;
+        throw error;
+      }
+    };
+    const membership = await read(`user/memberships/orgs/${name}`);
+    if (membership === null) return null;
+    if (field(membership.body, 'state') === 'pending') {
+      return `${account} is invited to ${name} on ${where} but hasn't joined yet, so GC can't create repositories there: accept the invitation (https://${host}/orgs/${name}/invitation), then check again.`;
+    }
+    if (field(membership.body, 'state') !== 'active') return null;
+    if (field(field(membership.body, 'permissions'), 'can_create_repository') === false) {
+      return `${where} says ${account} may not create repositories in ${name}: ask an owner of ${name} to allow members to create private repositories (${name}'s Settings, under Member privileges), or choose another owner, then check again.`;
+    }
+    if (field(membership.body, 'role') === 'admin') return null;
+    const organisation = await read(`orgs/${name}`);
+    if (organisation === null) return null;
+    const privately = field(organisation.body, 'members_can_create_private_repositories');
+    if (privately === false || (privately === undefined && field(organisation.body, 'members_can_create_repositories') === false)) {
+      return `${name} lets only its owners create private repositories on ${where}, and ${account} is a member: ask an owner of ${name} to allow members to create them (${name}'s Settings, under Member privileges), or choose another owner, then check again.`;
+    }
+    return null;
+  }
+
+  /** GC's marker for this plan and name: in its folder, or in the half-made
+   * one before the rename; null when there is none GC can prove its own. */
+  function markerOf(name: string, planId: string, readme: string): Marker | null {
+    const folder = folderState(name, planId, readme);
+    if (folder.kind === 'ours') return folder.marker;
+    if (folder.kind === 'taken') return null;
+    const staging = join(workspace(), stagingName(name, planId));
+    const marker = readMarker(staging);
+    return marker !== null && marker.planId === planId && marker.name === name && onlyOurs(staging, readme) ? marker : null;
+  }
+
+  /** The owner GC remembers for this plan and name on a host (#805, A2):
+   * its marker's, whether or not the host was asked yet; null when there is
+   * none, for the signed-in account. A marker naming no owner remembers its
+   * account. An account's own name is remembered for another signed-in
+   * account only once the host was asked: the pin then says to sign it in
+   * again. The check and the press both default to it. */
+  function rememberedOwner(marker: Marker | null, host: string, account: string): string | null {
+    if (marker === null || marker.host !== host) return null;
+    const owner = marker.owner ?? marker.account;
+    if (owner === null || (owner === marker.account && marker.account !== account && !marker.remote)) return null;
+    return owner;
+  }
+
   /** The folder now: absent, GC's for this plan, or someone else's. The
    * marker alone proves nothing: every file there is GC's too. */
   function folderState(name: string, planId: string, readme: string): { readonly kind: 'absent' } | { readonly kind: 'ours'; readonly path: string; readonly marker: Marker } | { readonly kind: 'taken' } {
@@ -638,19 +894,25 @@ export function createNewRepoService(options: NewRepoOptions): NewRepoService {
     return { kind: 'ours', path, marker };
   }
 
-  /** Once GC asked a host for the repository, another host or account
-   * would make a second one. The reply may have been lost, or the name may
-   * be someone else's there, so the words say asked, not made. */
-  function pinnedProblem(name: string, marker: Marker | null, host: string, account: string | null): string | null {
+  /** Once GC asked a host for the repository, another host, account or
+   * owner would make a second one. The reply may have been lost, or the
+   * name may be someone else's there, so the words say asked, not made. */
+  function pinnedProblem(name: string, marker: Marker | null, host: string, account: string | null, owner: string | null): string | null {
     if (marker === null || !marker.remote || marker.host === null || marker.account === null) return null;
-    if (marker.host === host && (account === null || marker.account === account)) return null;
+    const pinnedOwner = marker.owner ?? marker.account;
+    if (marker.host === host && (account === null || marker.account === account) && (owner === null || owner === pinnedOwner)) return null;
     const pinnedKind = kindOf(marker.host) ?? 'github';
     const where = hostName(marker.host, pinnedKind);
-    const asked = `GC already asked ${where} for ${name} as ${marker.account}`;
+    const asked = pinnedOwner === marker.account
+      ? `GC already asked ${where} for ${name} as ${marker.account}`
+      : `GC already asked ${where} for ${name} under ${pinnedOwner}, as ${marker.account}`;
     if (marker.host !== host) return `${asked}: check it on ${where}, or use another name.`;
-    return pinnedKind === 'github'
-      ? `${asked}: sign gh in as ${marker.account} again (\`gh auth switch --hostname ${marker.host} --user ${marker.account}\`), then try again, or use another name.`
-      : `${asked}: sign glab in as ${marker.account} again (\`glab auth login --hostname ${marker.host}\`), then try again, or use another name.`;
+    if (account !== null && marker.account !== account) {
+      return pinnedKind === 'github'
+        ? `${asked}: sign gh in as ${marker.account} again (\`gh auth switch --hostname ${marker.host} --user ${marker.account}\`), then try again, or use another name.`
+        : `${asked}: sign glab in as ${marker.account} again (\`glab auth login --hostname ${marker.host}\`), then try again, or use another name.`;
+    }
+    return `${asked}: put it under ${pinnedOwner} again, or use another name.`;
   }
 
   /** What stays on the host when a press fails after GC made it there. */
@@ -667,18 +929,41 @@ export function createNewRepoService(options: NewRepoOptions): NewRepoService {
       : `${name} is one of GC's repositories already. Choose another name.`;
   }
 
-  async function check(input: { readonly planId: string; readonly planName: string; readonly name: string; readonly host?: string | null }): Promise<NewRepoCheck> {
+  async function check(input: NewRepoCheckInput): Promise<NewRepoCheck> {
     const { name } = input;
     const nameOk = newRepoNameProblem(name) === null;
-    const folder = nameOk ? folderState(name, input.planId, readmeOf(input.planName)) : { kind: 'absent' as const };
+    const readme = readmeOf(input.planName);
+    const folder = nameOk ? folderState(name, input.planId, readme) : { kind: 'absent' as const };
+    // GC's marker for this plan and name, its half-made folder's included.
+    const known = nameOk && folder.kind !== 'taken' ? markerOf(name, input.planId, readme) : null;
     // A repository GC already asked a host for is offered on that host only.
-    const pinnedHost = folder.kind === 'ours' && folder.marker.remote ? folder.marker.host : null;
-    const every = await hostChoices(pinnedHost);
+    const marker = folder.kind === 'ours' && folder.marker.remote ? folder.marker : null;
+    const pinnedHost = marker?.host ?? null;
+    const scopes = new Map<string, ReadonlySet<string> | null>();
+    const every = await hostChoices(pinnedHost, scopes);
     const hosts = every.some((choice) => choice.host === pinnedHost) ? every.filter((choice) => choice.host === pinnedHost) : every;
     const chosen = input.host === undefined || input.host === null
       ? hosts.find((choice) => choice.account !== null && choice.problem === null) ?? hosts.find((choice) => choice.account !== null) ?? hosts[0] ?? null
       : every.find((choice) => choice.host === input.host) ?? null;
-    const base = { name, host: chosen?.host ?? null, kind: chosen?.kind ?? null, account: chosen?.account ?? null, hosts };
+    // ...and under that owner only, while the same account is signed in.
+    const pinnedOwner = marker !== null && chosen !== null && marker.host === chosen.host && marker.account === chosen.account ? markerOwner(marker) : null;
+    const listed = chosen === null || chosen.account === null
+      ? { owners: [] as readonly OwnerEntry[], note: null }
+      : await ownersOf(chosen.kind, chosen.host, { account: chosen.account, scopes: scopes.get(chosen.host) ?? null }, pinnedOwner);
+    // Under a pin there is nothing to choose: the pinned owner alone, no note.
+    const offered = pinnedOwner === null ? listed.owners : listed.owners.filter((entry) => entry.owner === pinnedOwner);
+    // No owner asked: the one GC remembers, else the account. Only an exact
+    // match with the list goes on: the owner goes into API paths.
+    const asked = input.owner === undefined || input.owner === null
+      ? (chosen?.account == null ? null : rememberedOwner(known, chosen.host, chosen.account) ?? chosen.account)
+      : input.owner;
+    const owner = listed.owners.find((entry) => entry.owner === asked) ?? null;
+    // A refused owner comes back as null: `owner` is null or one of `owners`.
+    const shown = owner !== null && offered.includes(owner) ? owner.owner : null;
+    const base = {
+      name, host: chosen?.host ?? null, kind: chosen?.kind ?? null, account: chosen?.account ?? null, hosts,
+      owner: shown, owners: offered.map((entry): RepoOwnerChoice => ({ owner: entry.owner, kind: entry.kind })), ownersNote: pinnedOwner === null ? listed.note : null,
+    };
     const no = (words: string): NewRepoCheck => ({ ...base, ready: false, words });
     const nameProblem = newRepoNameProblem(name);
     if (nameProblem !== null) return no(nameProblem);
@@ -687,26 +972,35 @@ export function createNewRepoService(options: NewRepoOptions): NewRepoService {
     if (reserved !== null) return no(reserved);
     if (folder.kind === 'taken') return no(takenWords(name, 'workspace'));
     if (folder.kind === 'absent' && options.managedRepos().includes(name)) return no(takenWords(name, 'managed'));
-    const pinned = pinnedProblem(name, folder.kind === 'ours' ? folder.marker : null, chosen.host, chosen.account);
+    // The pin first: a sign-in switched to another account hears how to
+    // switch back before it hears the owner isn't offered.
+    const pinned = pinnedProblem(name, folder.kind === 'ours' ? folder.marker : null, chosen.host, chosen.account, owner?.owner ?? null);
     if (pinned !== null) return no(pinned);
+    if (chosen.account !== null && owner === null) return no(ownerRefusal(String(asked), chosen.host, chosen.kind));
     const config = options.configProblem(name);
     if (config !== null) return no(`GC ${configWords(name, config, 'check again')}`);
-    if (chosen.account === null || chosen.problem !== null) return no(chosen.problem ?? `${hostName(chosen.host, chosen.kind)} can't be used.`);
-    const where = `${hostName(chosen.host, chosen.kind)} as ${chosen.account}`;
+    if (chosen.account === null || chosen.problem !== null || owner === null) return no(chosen.problem ?? `${hostName(chosen.host, chosen.kind)} can't be used.`);
+    const where = placeWords(hostName(chosen.host, chosen.kind), owner.owner, chosen.account);
     let found: HostRepo | null;
     try {
-      found = await hostRepo(chosen.kind, chosen.host, chosen.account, name);
+      found = await hostRepo(chosen.kind, chosen.host, owner.owner, name);
     } catch (error) {
       if (error instanceof NewRepoError) return no(error.message);
       throw error;
     }
     const ours = found !== null && found.description === descriptionOf(input.planName, input.planId);
     if (found !== null && !ours) {
-      return no(`${name} is taken on ${hostName(chosen.host, chosen.kind)} (${chosen.account}/${name}). Choose another name.`);
+      return no(`${name} is taken on ${hostName(chosen.host, chosen.kind)} (${owner.owner}/${name}). Choose another name.`);
     }
     if (found !== null && !found.private) {
       const at = hostName(chosen.host, chosen.kind);
       return no(`GC made ${name} on ${at}, but ${at} shows it as public, so GC put nothing in it. Make it private in its ${PRIVATE_SETTING[chosen.kind]}, then check again.`);
+    }
+    // Rights before the press, for the chosen organisation alone: a certain
+    // no waits here with the way out; anything else is left to the press.
+    if (found === null && owner.kind === 'organisation') {
+      const rights = await organisationProblem(chosen.kind, chosen.host, owner, chosen.account);
+      if (rights !== null) return no(rights);
     }
     // Started means the host has it: a folder alone is GC's own business.
     const started = found !== null;
@@ -731,7 +1025,26 @@ export function createNewRepoService(options: NewRepoOptions): NewRepoService {
       throw error instanceof NewRepoError ? new NewRepoError('check', error.message) : error;
     });
     if (signedIn.problem !== null) throw new NewRepoError('check', signedIn.problem);
-    const owner = signedIn.account;
+    // No owner asked: the one GC remembers for this plan and name, else the
+    // account, as the check resolves it. Any other owner only when the host
+    // lists it (or the marker pins it), matched exactly before it reaches
+    // an API path.
+    const marker = markerOf(name, planId, readmeOf(planName));
+    const wanted = input.owner ?? rememberedOwner(marker, host, signedIn.account) ?? signedIn.account;
+    let owner: OwnerEntry = { owner: signedIn.account, kind: 'account', namespaceId: null, creation: null };
+    if (wanted !== signedIn.account) {
+      const pinned = marker !== null && marker.remote && marker.host === host && marker.account === signedIn.account ? markerOwner(marker) : null;
+      const listed = await ownersOf(kind, host, signedIn, pinned);
+      const offered = listed.owners.find((entry) => entry.owner === wanted);
+      if (offered === undefined) {
+        // The pin first, as in the check: a sign-in switched to another
+        // account hears how to switch back. Else a short list says why: the
+        // organisation may only be hidden.
+        const pinnedWords = pinnedProblem(name, marker, host, signedIn.account, null);
+        throw new NewRepoError('check', pinnedWords ?? (listed.note === null ? ownerRefusal(wanted, host, kind) : `${ownerRefusal(wanted, host, kind)} ${listed.note}`));
+      }
+      owner = offered;
+    }
     const where = hostName(host, kind);
     // Nothing is made on the host for a name config.toml can't take.
     const config = options.configProblem(name);
@@ -739,7 +1052,7 @@ export function createNewRepoService(options: NewRepoOptions): NewRepoService {
     // From the moment the host has it: what stays there if a later step fails.
     let made: { private: boolean; pushed: boolean } | null = null;
     try {
-      return await createIn({ name, planId, planName, host, kind, owner, where }, onStep, (state) => { made = state; });
+      return await createIn({ name, planId, planName, host, kind, account: signedIn.account, owner, where }, onStep, (state) => { made = state; });
     } catch (error) {
       const state = made as { private: boolean; pushed: boolean } | null;
       if (error instanceof NewRepoError && state !== null && error.stays === null) {
@@ -750,11 +1063,12 @@ export function createNewRepoService(options: NewRepoOptions): NewRepoService {
   }
 
   async function createIn(
-    at: { readonly name: string; readonly planId: string; readonly planName: string; readonly host: string; readonly kind: RepoHostKind; readonly owner: string; readonly where: string },
+    at: { readonly name: string; readonly planId: string; readonly planName: string; readonly host: string; readonly kind: RepoHostKind; readonly account: string; readonly owner: OwnerEntry; readonly where: string },
     onStep: (step: NewRepoStep) => void,
     onHost: (state: { private: boolean; pushed: boolean }) => void,
   ): Promise<NewRepoCreated> {
-    const { name, planId, planName, host, kind, owner, where } = at;
+    const { name, planId, planName, host, kind, account, where } = at;
+    const owner = at.owner.owner;
     // The folder, GC's by its name, its marker and every file in it.
     onStep('folder');
     const root = workspace();
@@ -783,11 +1097,12 @@ export function createNewRepoService(options: NewRepoOptions): NewRepoService {
         throw new NewRepoError('folder', `GC's half-made folder for ${name} belongs to another plan: choose another name.`);
       }
     }
-    // One host and one account: once GC asked a host for it, it stays there.
+    // One host, one account and one owner: once GC asked a host for it, it
+    // stays there.
     const marker = readMarker(path);
-    const pinned = pinnedProblem(name, marker, host, owner);
+    const pinned = pinnedProblem(name, marker, host, account, owner);
     if (pinned !== null) throw new NewRepoError('folder', pinned);
-    const pin = (remote: boolean): void => writeMarker(path, { planId, name, host, account: owner, remote });
+    const pin = (remote: boolean): void => writeMarker(path, { planId, name, host, account, owner, remote });
     if (marker?.remote !== true) pin(false);
 
     // The first commit: GC's README, nothing else.
@@ -832,14 +1147,21 @@ export function createNewRepoService(options: NewRepoOptions): NewRepoService {
     const description = descriptionOf(planName, planId);
     let found = await hostRepo(kind, host, owner, name);
     if (found === null) {
+      // A GitLab group is named by its id; one the marker pins but the host
+      // no longer lists is read by its path, which GC wrote there itself.
+      const namespace = kind === 'gitlab' && at.owner.kind === 'organisation' ? at.owner.namespaceId ?? await groupId(host, owner) : null;
       // Asked from here on: a lost answer may still have made it.
       pin(true);
       const created = kind === 'github'
-        ? await api(kind, host, 'user/repos', { method: 'POST', fields: ['-f', `name=${name}`, '-F', 'private=true', '-f', `description=${description}`] })
-        : await api(kind, host, 'projects', { method: 'POST', fields: ['-f', `name=${name}`, '-f', `path=${name}`, '-f', 'visibility=private', '-f', `description=${description}`] });
-      // The host said no: nothing was made, so another host or account may still be chosen.
-      if (created.status === 403) {
+        ? await api(kind, host, at.owner.kind === 'account' ? 'user/repos' : `orgs/${owner}/repos`, { method: 'POST', fields: ['-f', `name=${name}`, '-F', 'private=true', '-f', `description=${description}`] })
+        : await api(kind, host, 'projects', { method: 'POST', fields: ['-f', `name=${name}`, '-f', `path=${name}`, ...(namespace === null ? [] : ['-f', `namespace_id=${String(namespace)}`]), '-f', 'visibility=private', '-f', `description=${description}`] });
+      // The host said no: nothing was made, so another host, account or owner
+      // may still be chosen. GitLab refuses a group it won't let the sign-in
+      // create in with 400, its namespace "is not valid" (Projects::CreateService).
+      const namespaceRefused = kind === 'gitlab' && created.status === 400 && field(field(created.body, 'message'), 'namespace') !== undefined;
+      if (created.status === 403 || (namespaceRefused && at.owner.kind === 'organisation')) {
         pin(false);
+        if (at.owner.kind === 'organisation') throw new NewRepoError('remote', organisationRefusal(name, host, kind, owner));
         throw new NewRepoError('remote', `${where} refused to create ${name}: ${cli(kind).name}'s sign-in may not create repositories for ${owner}. Sign it in again with \`${cli(kind).name} auth login --hostname ${host}\`, or ask whoever manages ${owner} on ${where} to allow it, then try again.`);
       }
       if (created.status === 401) {
@@ -853,6 +1175,9 @@ export function createNewRepoService(options: NewRepoOptions): NewRepoService {
       found = await hostRepo(kind, host, owner, name);
       if (found === null) {
         pin(false);
+        // In a GitHub organisation the same answer may be its rule on
+        // private repositories: both causes are named.
+        if (kind === 'github' && at.owner.kind === 'organisation') throw new NewRepoError('remote', organisationUnmade(name, host, owner));
         throw new NewRepoError('remote', `${where} wouldn't create ${name}, which usually means it doesn't take that name: choose another name.`);
       }
     }
@@ -866,7 +1191,7 @@ export function createNewRepoService(options: NewRepoOptions): NewRepoService {
       throw new NewRepoError('private', `GC created ${name} on ${where}, but ${where} shows it as public, so GC put nothing in it. Make it private in its ${PRIVATE_SETTING[kind]}, then try again.`);
     }
     const ssh = managedOverSsh(host) ?? await gitProtocol(kind, host) === 'ssh';
-    const as = { account: owner, ssh };
+    const as = { account, ssh };
     const url = ssh ? found.sshUrl : found.httpsUrl;
     if (url === null) throw new NewRepoError('remote', `${where} gave no address for ${name}. ${UNKNOWN_WAY}`);
     const listed = await options.git(workspace(), ['ls-remote', url], { timeoutMs: 60_000 });
@@ -904,7 +1229,17 @@ export function createNewRepoService(options: NewRepoOptions): NewRepoService {
     // Read last and never in the way: the set-up heist's review is what
     // proves CI runs there; this only says early when the host says it can't.
     const ci = await ciProblem(kind, host, owner, name).catch(() => null);
-    return { name, path: realpathSync(path), host, kind, account: owner, url, commit, backup, ci };
+    return { name, path: realpathSync(path), host, kind, account, owner, url, commit, backup, ci };
+  }
+
+  /** A GitLab group's id, read by its full path. */
+  async function groupId(host: string, path: string): Promise<number> {
+    const reply = await api('gitlab', host, `groups/${encodeURIComponent(path)}`);
+    const id = field(reply.body, 'id');
+    if (reply.status !== 200 || typeof id !== 'number' || !Number.isSafeInteger(id)) {
+      throw new NewRepoError('remote', `${hostName(host, 'gitlab')} didn't find the group ${path} (HTTP ${String(reply.status)}): check glab's sign-in is still a member there, then try again.`);
+    }
+    return id;
   }
 
   /** Whether the host says CI can't run in the new repository, with what to

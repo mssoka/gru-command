@@ -15761,9 +15761,9 @@ export class LedgerApi {
    * GC created the plan's repository, inside the owner's approval
    * `approvalId` (#693 phase 3): `plans.repo` and the `plan.repo-created`
    * event together. The same name again is the record already made; a plan
-   * tied to another repository is refused.
+   * tied to another repository is refused. `owner` absent: the account.
    */
-  recordPlanRepoCreated(input: Omit<PlanRepoCreated, 'createdAt'>, now = nowIso()): PlanRepoCreated {
+  recordPlanRepoCreated(input: Omit<PlanRepoCreated, 'createdAt' | 'owner'> & { readonly owner?: string }, now = nowIso()): PlanRepoCreated {
     return this.transaction(() => {
       const plan = this.requireOpenPlan(input.planId);
       const before = this.planRepoCreation(input.planId);
@@ -15773,7 +15773,7 @@ export class LedgerApi {
       }
       this.db.prepare('UPDATE plans SET repo = ?, updated_at = ? WHERE id = ?').run(input.name, now, input.planId);
       const payload = {
-        planId: input.planId, approvalId: input.approvalId, name: input.name, host: input.host, account: input.account,
+        planId: input.planId, approvalId: input.approvalId, name: input.name, host: input.host, account: input.account, owner: input.owner ?? input.account,
         url: input.url, commit: input.commit, backup: input.backup, ci: input.ci,
       };
       const event = this.appendEvent({ kind: 'plan.repo-created', payload });

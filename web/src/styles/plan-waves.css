@@ -88,12 +88,17 @@ body.plan-waves-open { overflow: hidden; }
 /* Ready: the owner's butter yellow with dark ink, in both themes. A yellow
    mixed into the dark card reads as muddy brown (owner ruling), so the box
    brings its own ink, muted ink, line and card for what it holds (a hold,
-   a button). */
+   a button), and its own paper, soft fill and light controls for the new
+   repository's fields, its pickers and a line to run (#805): the dark
+   theme's would be dark on dark here. */
 .plan-waves__approve.is-ready {
   --ink: #22304a;
   --muted: #4e5a70;
   --line: #22304a;
   --card: #fffaf0;
+  --paper: #faf6ef;
+  --soft: #fdf8ee;
+  color-scheme: light;
   background: var(--gru-soft);
   color: var(--ink);
   border-color: var(--line);

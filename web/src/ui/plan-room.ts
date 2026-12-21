@@ -2641,7 +2641,7 @@ export class PlanRoomView {
         return approved!;
       },
       ...(this.client.checkRepository === undefined ? {} : {
-        checkRepository: (name: string, host: string | null) => this.client.checkRepository!(planId, name, host),
+        checkRepository: (name: string, host: string | null, owner: string | null) => this.client.checkRepository!(planId, name, host, owner),
       }),
       readBuildAgain: () => {
         if (planId === this.planId) void this.refresh();

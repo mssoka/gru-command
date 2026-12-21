@@ -85,6 +85,7 @@ import type {
   PlanQuestionJson,
   PlanRecordJson,
   PlanRepoCheckJson,
+  PlanRepoOwnerJson,
   PlanRepoStep,
   PlanStreamEventJson,
   PlanSummaryJson,
@@ -373,8 +374,19 @@ let refuseNext: string | null = null;
 /** New-repository mode (POST /__plan-new-repo): a plan without a repository
  * starts with a set-up heist, and its approval creates one, a step each
  * `slowMs`; `fail` makes the next try fail at its step, `taken` names what
- * the host has already. Off, a plan without a repository can't be built. */
-let newRepo: { slowMs: number; fail: { step: PlanRepoStep; words: string } | null; readonly taken: Set<string>; readonly ciOff: boolean; noWorkflow: boolean } | null = null;
+ * the host has already. `orgs` are the account's organisations (#805), none
+ * by default, and `ownersNote` which of GC's notes says the list could not
+ * be read whole (POST /__plan-new-repo-owners). Off, a plan without a
+ * repository can't be built. */
+let newRepo: {
+  slowMs: number; fail: { step: PlanRepoStep; words: string } | null; readonly taken: Set<string>; readonly ciOff: boolean; noWorkflow: boolean;
+  orgs: readonly string[]; ownersNote: MockOwnersNote | null;
+} | null = null;
+/** GC's marker for each name a press began for a plan (#805, A2): the
+ * owner it was for, and whether the host was asked (`remote`: the
+ * repository is on the host, and the owner pinned). Keyed by plan and name. */
+const repoMarkers = new Map<string, { readonly owner: string; remote: boolean }>();
+const markerKey = (planId: string, name: string): string => `${planId}\n${name}`;
 /** Who merges the pull requests in the build's repository, as the test sets it. */
 let buildMergedBy: 'owner' | 'gc' = 'owner';
 /** The host reason a set-up CI job never started, as `/__plan-build-ci` sets it. */
@@ -2143,7 +2155,7 @@ async function handle(req: IncomingMessage, res: ServerResponse, url: URL): Prom
     return;
   }
   if (method === 'GET' && part === 'build' && key === 'repository') {
-    json(res, 200, { check: repoCheck(entry, url.searchParams.get('name') ?? '', url.searchParams.get('host')) });
+    json(res, 200, { check: repoCheck(entry, url.searchParams.get('name') ?? '', url.searchParams.get('host'), url.searchParams.get('owner')) });
     return;
   }
   if (method === 'POST' && part === 'build' && key === 'approve') {
@@ -3002,23 +3014,104 @@ function repositoryOf(entry: MockPlan): NonNullable<MockPlan['repository']> {
   return entry.repository;
 }
 
-function repoCheck(entry: MockPlan, name: string, host: string | null): PlanRepoCheckJson {
-  const base = { name, host: 'github.com', kind: 'github' as const, account: MOCK_ACCOUNT, hosts: [{ host: 'github.com', kind: 'github' as const, account: MOCK_ACCOUNT, problem: null }] };
-  if (host !== null && host !== 'github.com') return { ...base, host: null, kind: null, account: null, ready: false, words: `GC doesn't create repositories on ${host}: choose one of the hosts it offers.` };
-  if (!/^[a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?$/u.test(name)) return { ...base, ready: false, words: 'A repository name is lowercase letters, digits and dashes, at most 64, starting and ending with a letter or digit: change the name to fit.' };
-  if (MANAGED_REPOS.includes(name)) return { ...base, ready: false, words: `${name} is one of GC's repositories already. Choose another name.` };
-  if (newRepo?.noWorkflow === true) return { ...base, ready: false, words: "gh's sign-in can't push the CI file a new repository needs: run `gh auth refresh -h github.com -s workflow`, then check again." };
-  if (newRepo?.taken.has(name) === true) return { ...base, ready: false, words: `${name} is taken on GitHub (${MOCK_ACCOUNT}/${name}). Choose another name.` };
-  return { ...base, ready: true, words: `GC will create a private repository, ${name}, on GitHub as ${MOCK_ACCOUNT}, when you approve.` };
+/** GC's notes when it could not read the organisations whole, word for
+ * word (src/plans/new-repo.ts, `listNotes`): the sign-in can't read them
+ * (a command to run) or GitHub didn't list them just now (none), and GC
+ * offers the account alone; or the list stands but may be short: GitHub
+ * left out organisations that require single sign-on, or GC read only the
+ * first 100. */
+type MockOwnersNote = 'hidden' | 'unlisted' | 'sso' | 'cut';
+const MOCK_OWNERS_NOTES: Readonly<Record<MockOwnersNote, string>> = {
+  hidden: "GC can't see your organisations on GitHub: gh's sign-in may not read them. To create the repository in one of them, run `gh auth refresh -h github.com -s read:org`, then check again.",
+  unlisted: `GitHub didn't list your organisations just now, so GC offers only ${MOCK_ACCOUNT}'s own account: check again to see them.`,
+  sso: "GitHub left out organisations that require single sign-on, since gh's sign-in isn't authorised for them: for each, sign in at https://github.com/orgs/<organisation>/sso, then run `gh auth refresh -h github.com` and check again.",
+  cut: 'GC read only the first 100 of your organisations on GitHub, so one you belong to may be missing from the list.',
+};
+const isMockOwnersNote = (note: string): note is MockOwnersNote => Object.hasOwn(MOCK_OWNERS_NOTES, note);
+
+/** By name, case aside, as GC sorts them (`byOwnerName`). */
+function byOwnerName(a: string, b: string): number {
+  const left = a.toLowerCase();
+  const right = b.toLowerCase();
+  if (left !== right) return left < right ? -1 : 1;
+  return a < b ? -1 : a > b ? 1 : 0;
+}
+
+/** Who a new repository can belong to on GitHub, as GC lists them (#805):
+ * the account first, then its organisations by name, case aside. A note
+ * means GC couldn't read them: the account alone. `keep` is a pinned owner,
+ * offered even when the list no longer holds it. */
+function mockOwners(keep: string | null): { readonly owners: readonly PlanRepoOwnerJson[]; readonly note: string | null } {
+  const note = newRepo?.ownersNote ?? null;
+  const orgs = note === 'hidden' || note === 'unlisted' ? [] : [...(newRepo?.orgs ?? [])];
+  if (keep !== null && keep !== MOCK_ACCOUNT && !orgs.includes(keep)) orgs.push(keep);
+  return {
+    owners: [{ owner: MOCK_ACCOUNT, kind: 'account' }, ...orgs.sort(byOwnerName).map((owner) => ({ owner, kind: 'organisation' as const }))],
+    note: note === null ? null : MOCK_OWNERS_NOTES[note],
+  };
+}
+
+/** GC's words for an owner it does not offer (`ownerRefusal`). */
+function ownerRefusalWords(owner: string): string {
+  return `GC doesn't create repositories under ${owner} on GitHub: choose one of the owners it offers.`;
+}
+
+/** GC's words for another owner than the one a started repository is
+ * pinned to (`pinnedProblem`). */
+function pinnedOwnerWords(name: string, pinned: string): string {
+  const asked = pinned === MOCK_ACCOUNT ? `as ${MOCK_ACCOUNT}` : `under ${pinned}, as ${MOCK_ACCOUNT}`;
+  return `GC already asked GitHub for ${name} ${asked}: put it under ${pinned} again, or use another name.`;
+}
+
+/** As GC answers the check (#805, contract A1, A2): no owner asked means
+ * the owner of GC's marker for this name, else the account; an owner it
+ * does not offer comes back as null; under a pin, the pinned owner alone
+ * and no note. The name's shape first, as GC checks it. */
+function repoCheck(entry: MockPlan, name: string, host: string | null, wanted: string | null): PlanRepoCheckJson {
+  const marker = repoMarkers.get(markerKey(entry.record.id, name)) ?? null;
+  const pinned = marker?.remote === true ? marker.owner : null;
+  const listed = mockOwners(pinned);
+  const owners = pinned === null ? listed.owners : listed.owners.filter((choice) => choice.owner === pinned);
+  const asked = wanted ?? marker?.owner ?? MOCK_ACCOUNT;
+  const owner = owners.some((choice) => choice.owner === asked) ? asked : null;
+  const base = {
+    name, host: 'github.com', kind: 'github' as const, account: MOCK_ACCOUNT, hosts: [{ host: 'github.com', kind: 'github' as const, account: MOCK_ACCOUNT, problem: null }],
+    owner, owners, ownersNote: pinned === null ? listed.note : null,
+  };
+  const no = (words: string): PlanRepoCheckJson => ({ ...base, ready: false, words });
+  if (!/^[a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?$/u.test(name)) return no('A repository name is lowercase letters, digits and dashes, at most 64, starting and ending with a letter or digit: change the name to fit.');
+  if (host !== null && host !== 'github.com') return { ...base, host: null, kind: null, account: null, owner: null, owners: [], ownersNote: null, ready: false, words: `GC doesn't create repositories on ${host}: choose one of the hosts it offers.` };
+  if (owner === null) return no(pinned !== null && listed.owners.some((choice) => choice.owner === asked) ? pinnedOwnerWords(name, pinned) : ownerRefusalWords(asked));
+  if (MANAGED_REPOS.includes(name)) return no(`${name} is one of GC's repositories already. Choose another name.`);
+  if (newRepo?.noWorkflow === true) return no("gh's sign-in can't push the CI file a new repository needs: run `gh auth refresh -h github.com -s workflow`, then check again.");
+  if (pinned === null && newRepo?.taken.has(name) === true) return no(`${name} is taken on GitHub (${owner}/${name}). Choose another name.`);
+  const where = owner === MOCK_ACCOUNT ? `GitHub as ${MOCK_ACCOUNT}` : `GitHub under ${owner}, as ${MOCK_ACCOUNT}`;
+  return {
+    ...base, ready: true,
+    words: pinned !== null ? `GC will finish the private repository ${name} it started on ${where}, when you approve.` : `GC will create a private repository, ${name}, on ${where}, when you approve.`,
+  };
+}
+
+/** Why the press refuses `owner` at its check step, as GC does: one it does
+ * not offer (with the list's note), or another than the pinned one. */
+function mockPressRefusal(name: string, owner: string, marker: { readonly owner: string; readonly remote: boolean } | null): string | null {
+  const pinned = marker?.remote === true ? marker.owner : null;
+  const listed = mockOwners(pinned);
+  if (!listed.owners.some((choice) => choice.owner === owner)) return listed.note === null ? ownerRefusalWords(owner) : `${ownerRefusalWords(owner)} ${listed.note}`;
+  return pinned !== null && owner !== pinned ? pinnedOwnerWords(name, pinned) : null;
 }
 
 /** Each step in turn, a pause apart; a failure the test asked for at its
  * step, recorded for the page and FOR YOU, nothing handed over. */
 async function createRepo(entry: MockPlan, sent: unknown): Promise<void> {
   if (newRepo === null || repoOf(entry) !== null) throw new Refusal(400, 'plan_invalid', 'this plan takes no repository');
-  const wanted = sent as { name?: unknown; host?: unknown };
-  if (typeof wanted?.name !== 'string' || typeof wanted.host !== 'string') throw new Refusal(400, 'plan_invalid', 'repository is { name, host }');
+  const wanted = sent as { name?: unknown; host?: unknown; owner?: unknown };
+  if (typeof wanted?.name !== 'string' || typeof wanted.host !== 'string' || (wanted.owner !== undefined && typeof wanted.owner !== 'string')) throw new Refusal(400, 'plan_invalid', 'repository is { name, host, owner? }');
   const { name, host } = wanted as { name: string; host: string };
+  // No owner: the owner of GC's marker for this name, else the account (#805, A2).
+  const key = markerKey(entry.record.id, name);
+  const marker = repoMarkers.get(key) ?? null;
+  const owner = typeof wanted.owner === 'string' ? wanted.owner : marker?.owner ?? MOCK_ACCOUNT;
   const repository = repositoryOf(entry);
   const startedAt = now();
   const mode = newRepo;
@@ -3028,28 +3121,34 @@ async function createRepo(entry: MockPlan, sent: unknown): Promise<void> {
       await wait(mode.slowMs);
       const failing = mode.fail;
       const takenNow = step === 'remote' && mode.taken.has(name);
-      if (failing?.step === step || takenNow) {
-        mode.fail = null;
-        const words = takenNow ? `${name} is taken on GitHub (${MOCK_ACCOUNT}/${name}). Choose another name.` : failing!.words;
+      // An owner GC does not offer: refused at the check, nothing made.
+      const refused = step === 'check' ? mockPressRefusal(name, owner, marker) : null;
+      if (failing?.step === step || takenNow || refused !== null) {
+        if (refused === null) mode.fail = null;
+        const words = refused ?? (takenNow ? `${name} is taken on GitHub (${owner}/${name}). Choose another name.` : failing!.words);
         // Past the remote step the repository is on GitHub: it stays.
         const past = ['private', 'push', 'config', 'manage'].indexOf(step);
         const finish = step === 'private' ? 'make it private there, then Try again finishes it.' : 'Try again finishes it.';
-        const stays = takenNow || past < 0
+        const stays = takenNow || refused !== null || past < 0
           ? null
           : `${name} is on GitHub now, ${step === 'private' ? 'public' : 'private'} and ${past >= 2 ? 'with only its first page' : 'empty'}: ${finish} With another name it stays there as it is, since GC never deletes a repository; you can delete it on GitHub, in its Settings, under Danger Zone.`;
         repository.failure = { approvalId: 'v-mock', name, host, step, words, stays, failedAt: now() };
         touch(entry);
         throw new BuildRefusal(409, 'build_repository', words, { step, name, host });
       }
+      // GC's marker: written with its folder, pinned once the host has it.
+      if (step === 'folder') repoMarkers.set(key, { owner, remote: repoMarkers.get(key)?.remote ?? false });
+      if (step === 'remote') repoMarkers.set(key, { owner, remote: true });
     }
   } finally {
     repository.creating = null;
   }
   repository.failure = null;
+  repoMarkers.delete(key);
   const ci = mode.ciOff
-    ? `GitHub Actions is off for ${MOCK_ACCOUNT}/${name}, so its CI can't run and the set-up heist can't pass: turn Actions on in ${MOCK_ACCOUNT}/${name}'s Settings, under Actions → General.`
+    ? `GitHub Actions is off for ${owner}/${name}, so its CI can't run and the set-up heist can't pass: turn Actions on in ${owner}/${name}'s Settings, under Actions → General.`
     : null;
-  repository.created = { approvalId: 'v-mock', name, host, account: MOCK_ACCOUNT, url: `https://github.com/${MOCK_ACCOUNT}/${name}.git`, createdAt: now(), ci };
+  repository.created = { approvalId: 'v-mock', name, host, account: MOCK_ACCOUNT, owner, url: `https://github.com/${owner}/${name}.git`, createdAt: now(), ci };
   entry.record = { ...entry.record, repo: name };
   touch(entry);
 }
@@ -3685,7 +3784,17 @@ export function planControl(path: string, query: URLSearchParams = new URLSearch
   // `/__plan-new-repo-fail?step=&words=` fails the next try at that step;
   // `/__plan-new-repo-taken?name=` says the host has that name already.
   if (path === '/__plan-new-repo') {
-    newRepo = { slowMs: Number(query.get('slow') ?? '0') || 0, fail: null, taken: new Set(), ciOff: query.get('ci') === 'off', noWorkflow: false };
+    newRepo = { slowMs: Number(query.get('slow') ?? '0') || 0, fail: null, taken: new Set(), ciOff: query.get('ci') === 'off', noWorkflow: false, orgs: [], ownersNote: null };
+    return true;
+  }
+  // `/__plan-new-repo-owners?orgs=a,b&note=hidden|unlisted` (#805): the
+  // account's organisations, and which of GC's notes says it could not read
+  // them (then GC offers the account alone).
+  if (path === '/__plan-new-repo-owners' && newRepo !== null) {
+    const note = query.get('note');
+    if (note !== null && !isMockOwnersNote(note)) throw new MockBuildStateError(`/__plan-new-repo-owners: note is hidden, unlisted, sso or cut, not ${JSON.stringify(note)}`);
+    newRepo.orgs = (query.get('orgs') ?? '').split(',').filter((org) => org !== '');
+    newRepo.ownersNote = note;
     return true;
   }
   if (path === '/__plan-new-repo-scope' && newRepo !== null) {
@@ -4276,6 +4385,7 @@ export function resetPlans(): void {
   buildUnreadable = null;
   buildLimits.length = 0;
   newRepo = null;
+  repoMarkers.clear();
   buildMergedBy = 'owner';
   buildCiReason = null;
   draftNext = false;

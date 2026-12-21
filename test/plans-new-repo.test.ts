@@ -14,13 +14,13 @@ import { ManagedRepoRegistry } from '../src/repos/registry.js';
 import { EventBus } from '../src/events/bus.js';
 import { LedgerApi } from '../src/ledger/api.js';
 import { LedgerDb } from '../src/ledger/db.js';
-import { PlanError } from '../src/ledger/plans.js';
+import { PlanError, planRepoCreatedOf } from '../src/ledger/plans.js';
 import { BuildHandoffError, createBuildHandoff, type BuildHandoff } from '../src/plans/build-handoff.js';
 import { addManagedRepo, managedRepoAddProblem, ManagedRepoWriteError } from '../src/config-managed-repos.js';
 import { createBuildStatusReader } from '../src/plans/build-status-reader.js';
 import { createNewRepoService, defaultGitRunner, gitFailure, NEW_REPO_MARKER, NEW_REPO_STEPS, NewRepoError, reservedNameProblem, SET_UP_CI_SILENT_MS, setUpCiNotRunWords, setUpCiReason, setUpCiWords, suggestRepoName, type NewRepoService, type NewRepoStep } from '../src/plans/new-repo.js';
 import { GITLAB_MR_OBSERVED_EVENT, GITLAB_MR_READ_FAILED_EVENT } from '../src/review-inputs/ci-evidence.js';
-import { assertNoRealHost, defaultSite, fakeCodeHost, type FakeCodeHost, type FakeSite } from './helpers/fake-code-host.js';
+import { assertNoRealHost, defaultSite, fakeCodeHost, fakeOrg, type FakeCodeHost, type FakeOrg, type FakeSite } from './helpers/fake-code-host.js';
 import { BLUEPRINT_SECTION_MAX_CHARS, BUILD_HEIST_GOAL_MAX_CHARS, BUILD_HEIST_VERIFY_MAX_CHARS, type BlueprintDocument } from '../src/plans/blueprint-doc.js';
 import {
   BLUEPRINT_FILE_HEIST,
@@ -324,13 +324,13 @@ describe('GC creates a plan\'s repository on the owner\'s approval', () => {
     expect(steps).toEqual(NEW_REPO_STEPS.map((entry) => entry.step));
     const path = join(box.workspace, 'pantry-pal');
     expect(made).toEqual({
-      name: 'pantry-pal', path, host: 'github.com', kind: 'github', account: 'mona', url: 'https://github.com/mona/pantry-pal.git',
+      name: 'pantry-pal', path, host: 'github.com', kind: 'github', account: 'mona', owner: 'mona', url: 'https://github.com/mona/pantry-pal.git',
       commit: git(path, 'rev-parse', 'HEAD'), backup: 'config.toml.before-repo-pantry-pal-20261216T120000000Z', ci: null,
     });
     expect(readFileSync(join(path, 'README.md'), 'utf8')).toBe('# Pantry Pal\n\nPlanned in Gru Command.\n');
     expect(git(path, 'log', '--format=%an <%ae>|%cn <%ce>|%s')).toBe('Gru Command <gru-command@localhost>|Gru Command <gru-command@localhost>|Start Pantry Pal');
     expect(git(path, 'rev-parse', '--abbrev-ref', 'HEAD')).toBe('main');
-    expect(JSON.parse(readFileSync(join(path, '.git', NEW_REPO_MARKER), 'utf8'))).toEqual({ planId: PLAN.planId, name: 'pantry-pal', host: 'github.com', account: 'mona', remote: true });
+    expect(JSON.parse(readFileSync(join(path, '.git', NEW_REPO_MARKER), 'utf8'))).toEqual({ planId: PLAN.planId, name: 'pantry-pal', host: 'github.com', account: 'mona', owner: 'mona', remote: true });
     expect(box.host.state().repos['github.com/mona/pantry-pal']).toEqual({ private: true, description: DESCRIPTION });
     expect(git(box.host.remote('github.com', 'mona', 'pantry-pal'), 'rev-parse', 'refs/heads/main')).toBe(made.commit);
     expect(readFileSync(box.configPath, 'utf8')).toContain('managed_repos = ["pantry-pal"]');
@@ -527,10 +527,10 @@ const AS = ['-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid
 const crashAt = (box: Sandbox, stop: NewRepoStep, host = 'github.com', name = 'pantry-pal'): Promise<string> =>
   box.service.create({ ...PLAN, name, host }, (step) => { if (step === stop) throw new Error(`stopped at ${stop}`); }).then(() => 'made', (error: Error) => error.message);
 /** The sandbox's service with some CLI or git calls answered otherwise. */
-function withRunners(box: Sandbox, wrap: { readonly gh?: (args: readonly string[]) => ReturnType<FakeCodeHost['gh']> | null; readonly git?: (cwd: string, args: readonly string[]) => ReturnType<FakeCodeHost['git']> | null; readonly addToConfig?: () => { readonly status: 'listed' } | { readonly status: 'added'; readonly backup: string } }, managed: () => readonly string[] = () => box.managed): NewRepoService {
+function withRunners(box: Sandbox, wrap: { readonly gh?: (args: readonly string[]) => ReturnType<FakeCodeHost['gh']> | null; readonly glab?: (args: readonly string[]) => ReturnType<FakeCodeHost['glab']> | null; readonly git?: (cwd: string, args: readonly string[]) => ReturnType<FakeCodeHost['git']> | null; readonly addToConfig?: () => { readonly status: 'listed' } | { readonly status: 'added'; readonly backup: string } }, managed: () => readonly string[] = () => box.managed): NewRepoService {
   return createNewRepoService({
     workspaceRoot: box.workspace, managedRepos: managed,
-    gh: (args) => wrap.gh?.(args) ?? box.host.gh(args), glab: box.host.glab,
+    gh: (args) => wrap.gh?.(args) ?? box.host.gh(args), glab: (args) => wrap.glab?.(args) ?? box.host.glab(args),
     git: (cwd, args, options) => wrap.git?.(cwd, args) ?? box.host.git(cwd, args, options),
     configProblem: () => null, addToConfig: () => wrap.addToConfig?.() ?? { status: 'listed' }, manage: () => {},
   });
@@ -544,7 +544,7 @@ describe('what GC makes on the host and on disk is its own', () => {
     const both = { 'github.com': defaultSite('gh', 'mona'), 'gitlab.com': defaultSite('glab', 'mona') };
     const box = sandbox(both);
     expect(await crashAt(box, 'push')).toBe('stopped at push');
-    expect(JSON.parse(readFileSync(join(box.workspace, 'pantry-pal', '.git', NEW_REPO_MARKER), 'utf8'))).toEqual({ planId: PLAN.planId, name: 'pantry-pal', host: 'github.com', account: 'mona', remote: true });
+    expect(JSON.parse(readFileSync(join(box.workspace, 'pantry-pal', '.git', NEW_REPO_MARKER), 'utf8'))).toEqual({ planId: PLAN.planId, name: 'pantry-pal', host: 'github.com', account: 'mona', owner: 'mona', remote: true });
     // Offered where it is, and only there.
     const offered = await box.service.check({ ...PLAN, name: 'pantry-pal' });
     expect([offered.hosts.map((choice) => choice.host), offered.ready, offered.words]).toEqual([['github.com'], true, 'GC will finish the private repository pantry-pal it started on GitHub as mona, when you approve.']);
@@ -556,6 +556,9 @@ describe('what GC makes on the host and on disk is its own', () => {
     const other = 'GC already asked GitHub for pantry-pal as mona: sign gh in as mona again (`gh auth switch --hostname github.com --user mona`), then try again, or use another name.';
     expect((await box.service.check({ ...PLAN, name: 'pantry-pal' })).words).toBe(other);
     expect((await refusal(create(box))).message).toBe(other);
+    // The page names the owner it last saw (#805): the sign-in words still come first.
+    expect(await box.service.check({ ...PLAN, name: 'pantry-pal', owner: 'mona' })).toMatchObject({ owner: null, ready: false, words: other });
+    expect((await refusal(box.service.create({ ...PLAN, name: 'pantry-pal', host: 'github.com', owner: 'mona' }, () => {}))).message).toBe(other);
     expect([posts(box), Object.keys(box.host.state().repos)]).toEqual([1, ['github.com/mona/pantry-pal']]);
     box.host.update((state) => { state.hosts['github.com']!.login = 'mona'; });
     expect((await create(box)).url).toBe('https://github.com/mona/pantry-pal.git');
@@ -1215,5 +1218,369 @@ describe('the owner\'s approval creates the repository, then hands the heists ov
     await vi.waitFor(() => { expect(f.build.view(f.planId).repo).toBe('pantry-pal'); });
     await vi.waitFor(() => { expect(f.ledger.listPlanBuildApprovals(f.planId)).toHaveLength(1); });
     expect(f.build.view(f.planId).newRepository?.creating).toBeNull();
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Under an organisation (#805): the account, or one it belongs to.
+// ---------------------------------------------------------------------------
+
+/** The paths the CLIs were asked for, in order. */
+const apiPaths = (box: Sandbox): string[] => box.host.state().calls.filter((call) => call[1] === 'api').map((call) => call.at(-1) ?? '');
+const createUnder = (box: Sandbox, owner: string | undefined, name = 'pantry-pal', host = 'github.com', onStep: (step: NewRepoStep) => void = () => {}) =>
+  box.service.create({ ...PLAN, name, host, ...(owner === undefined ? {} : { owner }) }, onStep);
+const checkUnder = (box: Sandbox, owner?: string, name = 'pantry-pal', host?: string) =>
+  box.service.check({ ...PLAN, name, ...(host === undefined ? {} : { host }), ...(owner === undefined ? {} : { owner }) });
+const withOrgs = (orgs: FakeOrg[], change: Partial<FakeSite> = {}, cli: 'gh' | 'glab' = 'gh'): Record<string, FakeSite> =>
+  ({ [cli === 'gh' ? 'github.com' : 'gitlab.com']: { ...defaultSite(cli, 'mona'), orgs, ...change } });
+
+describe('#805: the owner chooses where the new repository lives', () => {
+  it('with no organisations, the check reads as it always has and offers the account alone', async () => {
+    const box = sandbox();
+    expect(await checkUnder(box)).toMatchObject({
+      account: 'mona', owner: 'mona', owners: [{ owner: 'mona', kind: 'account' }], ownersNote: null, ready: true,
+      words: 'GC will create a private repository, pantry-pal, on GitHub as mona, when you approve.',
+    });
+    const lab = sandbox({ 'gitlab.com': defaultSite('glab', 'mona') });
+    expect(await checkUnder(lab)).toMatchObject({
+      owner: 'mona', owners: [{ owner: 'mona', kind: 'account' }], ownersNote: null,
+      words: 'GC will create a private repository, pantry-pal, on GitLab as mona, when you approve.',
+    });
+    // The account's own check reads no organisation's rights.
+    expect(apiPaths(box).filter((path) => path.startsWith('orgs/') || path.startsWith('user/memberships'))).toEqual([]);
+    // The press, with no owner, creates under the account through user/repos, as ever.
+    expect((await createUnder(box, undefined)).owner).toBe('mona');
+    expect(apiPaths(box)).toContain('user/repos');
+    expect(apiPaths(box).some((path) => path.startsWith('orgs/'))).toBe(false);
+    assertNoRealHost(box.host);
+  });
+
+  it('lists the account first, then its organisations by name; with one chosen the words name both, and the taken read is under it', async () => {
+    const box = sandbox(withOrgs([fakeOrg('zeta-labs', 3), fakeOrg('Acme', 1), fakeOrg('octo-org', 2)]));
+    const offered = await checkUnder(box);
+    expect([offered.owner, offered.owners, offered.ownersNote]).toEqual(['mona', [
+      { owner: 'mona', kind: 'account' }, { owner: 'Acme', kind: 'organisation' }, { owner: 'octo-org', kind: 'organisation' }, { owner: 'zeta-labs', kind: 'organisation' },
+    ], null]);
+    expect(offered.words).toBe('GC will create a private repository, pantry-pal, on GitHub as mona, when you approve.');
+    const chosen = await checkUnder(box, 'octo-org');
+    expect([chosen.owner, chosen.account, chosen.ready, chosen.words]).toEqual(['octo-org', 'mona', true, 'GC will create a private repository, pantry-pal, on GitHub under octo-org, as mona, when you approve.']);
+    // Taken under the organisation, not under the account, and the other way round.
+    box.host.update((state) => {
+      state.repos['github.com/octo-org/tins'] = { private: true, description: 'Theirs' };
+      state.repos['github.com/mona/jars'] = { private: true, description: 'Mine' };
+    });
+    expect((await checkUnder(box, 'octo-org', 'tins')).words).toBe('tins is taken on GitHub (octo-org/tins). Choose another name.');
+    expect((await checkUnder(box, undefined, 'tins')).ready).toBe(true);
+    expect((await checkUnder(box, 'octo-org', 'jars')).ready).toBe(true);
+    expect(apiPaths(box)).toContain('repos/octo-org/tins');
+    expect(posts(box)).toBe(0);
+  });
+
+  it('creates it under the organisation: orgs/<org>/repos and never user/repos, and the origin, URL, marker, CI read and result name it', async () => {
+    const box = sandbox(withOrgs([fakeOrg('octo-org', 2)], { ci: 'off' }));
+    const made = await createUnder(box, 'octo-org');
+    const path = join(box.workspace, 'pantry-pal');
+    expect(made).toMatchObject({ account: 'mona', owner: 'octo-org', url: 'https://github.com/octo-org/pantry-pal.git' });
+    expect(made.ci).toBe('GitHub Actions is off for octo-org/pantry-pal, so its CI can\'t run and the set-up heist can\'t pass: turn Actions on in octo-org/pantry-pal\'s Settings, under Actions → General.');
+    expect(apiPaths(box)).toContain('orgs/octo-org/repos');
+    expect(apiPaths(box)).not.toContain('user/repos');
+    expect(box.host.state().repos).toEqual({ 'github.com/octo-org/pantry-pal': { private: true, description: DESCRIPTION } });
+    expect(git(path, 'config', '--get', 'remote.origin.url')).toBe('https://github.com/octo-org/pantry-pal.git');
+    expect(git(box.host.remote('github.com', 'octo-org', 'pantry-pal'), 'rev-parse', 'refs/heads/main')).toBe(made.commit);
+    expect(JSON.parse(readFileSync(join(path, '.git', NEW_REPO_MARKER), 'utf8'))).toEqual({ planId: PLAN.planId, name: 'pantry-pal', host: 'github.com', account: 'mona', owner: 'octo-org', remote: true });
+    // Pressed again: finished, nothing made twice.
+    expect((await createUnder(box, 'octo-org')).owner).toBe('octo-org');
+    expect(posts(box)).toBe(1);
+    // git's sign-in words stay about the account.
+    const failing = withRunners(sandbox(withOrgs([fakeOrg('octo-org', 2)])), { git: (_cwd, args) => (args.includes('push') ? Promise.resolve({ status: 128, stdout: '', stderr: 'remote: Repository not found.\n' }) : null) });
+    expect((await refusal(failing.create({ ...PLAN, name: 'pantry-pal', host: 'github.com', owner: 'octo-org' }, () => {}))).message)
+      .toBe('git signs in to github.com as another account than mona, so it can\'t see the new repository: run `gh auth setup-git --hostname github.com` so git signs in as gh does, then try again.');
+    assertNoRealHost(box.host);
+  });
+
+  it('when the host won\'t list the organisations, offers the account alone and says why, and the check stays ready', async () => {
+    // A classic token without read:org: not even asked.
+    const scoped = sandbox(withOrgs([fakeOrg('octo-org', 2)], { scopes: 'repo, workflow' }));
+    const hidden = 'GC can\'t see your organisations on GitHub: gh\'s sign-in may not read them. To create the repository in one of them, run `gh auth refresh -h github.com -s read:org`, then check again.';
+    expect(await checkUnder(scoped)).toMatchObject({ owner: 'mona', owners: [{ owner: 'mona', kind: 'account' }], ownersNote: hidden, ready: true });
+    expect(apiPaths(scoped).some((path) => path.startsWith('user/orgs'))).toBe(false);
+    // A token that names no scopes, refused by the host.
+    const refused = sandbox(withOrgs([fakeOrg('octo-org', 2)], { scopes: null, orgsStatus: 403 }));
+    expect(await checkUnder(refused)).toMatchObject({ owners: [{ owner: 'mona', kind: 'account' }], ownersNote: hidden, ready: true, words: 'GC will create a private repository, pantry-pal, on GitHub as mona, when you approve.' });
+    // Any other failure of the read.
+    const failed = sandbox(withOrgs([fakeOrg('octo-org', 2)], { orgsStatus: 500 }));
+    expect(await checkUnder(failed)).toMatchObject({ owners: [{ owner: 'mona', kind: 'account' }], ownersNote: 'GitHub didn\'t list your organisations just now, so GC offers only mona\'s own account: check again to see them.', ready: true });
+    // At the press, an organisation the short list lacks is refused with why.
+    expect((await refusal(createUnder(failed, 'octo-org'))).message).toBe('GC doesn\'t create repositories under octo-org on GitHub: choose one of the owners it offers. GitHub didn\'t list your organisations just now, so GC offers only mona\'s own account: check again to see them.');
+    const lab = sandbox(withOrgs([fakeOrg('team', 7)], { orgsStatus: 500 }, 'glab'));
+    expect(await checkUnder(lab)).toMatchObject({ owners: [{ owner: 'mona', kind: 'account' }], ownersNote: 'GitLab didn\'t list your groups just now, so GC offers only mona\'s own account: check again to see them.', ready: true });
+    // An organisation hidden from the token (single sign-on, restricted apps) is no choice.
+    const hiddenOrg = sandbox(withOrgs([fakeOrg('octo-org', 2), fakeOrg('sso-org', 4, { listed: false })]));
+    expect((await checkUnder(hiddenOrg)).owners.map((entry) => entry.owner)).toEqual(['mona', 'octo-org']);
+    for (const box of [scoped, refused, failed, lab, hiddenOrg]) expect(posts(box)).toBe(0);
+  });
+
+  it('reads the chosen organisation\'s rights before the press, and only its: a certain no waits with the reason, anything else goes on', async () => {
+    const said = async (org: Partial<FakeOrg>): Promise<{ readonly ready: boolean; readonly words: string; readonly paths: string[] }> => {
+      const box = sandbox(withOrgs([fakeOrg('octo-org', 2, org), fakeOrg('other-org', 5, { state: 'pending' })]));
+      const checked = await checkUnder(box, 'octo-org');
+      return { ready: checked.ready, words: checked.words, paths: apiPaths(box) };
+    };
+    const pending = await said({ state: 'pending' });
+    expect([pending.ready, pending.words]).toEqual([false, 'mona is invited to octo-org on GitHub but hasn\'t joined yet, so GC can\'t create repositories there: accept the invitation (https://github.com/orgs/octo-org/invitation), then check again.']);
+    const ownersOnly = 'octo-org lets only its owners create private repositories on GitHub, and mona is a member: ask an owner of octo-org to allow members to create them (octo-org\'s Settings, under Member privileges), or choose another owner, then check again.';
+    expect(await said({ membersCanCreatePrivate: false })).toMatchObject({ ready: false, words: ownersOnly });
+    // A member without admin:org sees no private setting: none may be created at all still says no.
+    expect(await said({ membersCanCreatePrivate: null, membersCanCreate: false })).toMatchObject({ ready: false, words: ownersOnly });
+    // The membership's own right, when GitHub shows it, is a certain no, for an owner of the organisation too.
+    const mayNot = 'GitHub says mona may not create repositories in octo-org: ask an owner of octo-org to allow members to create private repositories (octo-org\'s Settings, under Member privileges), or choose another owner, then check again.';
+    expect(await said({ canCreateRepository: false })).toMatchObject({ ready: false, words: mayNot });
+    expect(await said({ role: 'admin', canCreateRepository: false })).toMatchObject({ ready: false, words: mayNot });
+    expect(await said({ canCreateRepository: true })).toMatchObject({ ready: true });
+    // An owner of the organisation may, whatever members may; a setting GC can't see is left to the press.
+    const admin = await said({ role: 'admin', membersCanCreatePrivate: false });
+    expect([admin.ready, admin.paths.includes('orgs/octo-org')]).toEqual([true, false]);
+    expect(await said({ membersCanCreatePrivate: null })).toMatchObject({ ready: true, words: 'GC will create a private repository, pantry-pal, on GitHub under octo-org, as mona, when you approve.' });
+    expect(await said({ membersCanCreatePrivate: true, membersCanCreate: false })).toMatchObject({ ready: true });
+    // Only the chosen organisation is read; the account's check reads none.
+    const read = await said({});
+    expect(read.paths.filter((path) => path.includes('octo-org') || path.includes('other-org'))).toEqual(['repos/octo-org/pantry-pal', 'user/memberships/orgs/octo-org', 'orgs/octo-org']);
+    const mine = sandbox(withOrgs([fakeOrg('octo-org', 2, { state: 'pending' })]));
+    expect((await checkUnder(mine)).ready).toBe(true);
+    expect(apiPaths(mine).filter((path) => path.includes('octo-org'))).toEqual([]);
+    // A membership GC can't read means go on.
+    const unread = withRunners(sandbox(withOrgs([fakeOrg('octo-org', 2, { state: 'pending' })])), { gh: (args) => (args.at(-1)?.startsWith('user/memberships') === true ? Promise.resolve({ status: 1, stdout: '', stderr: 'gh: lost\n' }) : null) });
+    expect((await unread.check({ ...PLAN, name: 'pantry-pal', owner: 'octo-org' })).ready).toBe(true);
+  });
+
+  it('refuses an owner it does not offer, in the check and at the press, before any API path carries it', async () => {
+    const box = sandbox(withOrgs([fakeOrg('octo-org', 2), fakeOrg('sso-org', 4, { listed: false })]));
+    for (const owner of ['evil-org', '../../user', 'Octo-Org', 'sso-org', 'octo-org/x']) {
+      const checked = await checkUnder(box, owner);
+      expect([checked.ready, checked.owner, checked.words], owner).toEqual([false, null, `GC doesn't create repositories under ${owner} on GitHub: choose one of the owners it offers.`]);
+      expect(checked.owners.map((entry) => entry.owner), owner).toEqual(['mona', 'octo-org']);
+      const pressed = await refusal(createUnder(box, owner));
+      expect([pressed.step, pressed.message], owner).toEqual(['check', `GC doesn't create repositories under ${owner} on GitHub: choose one of the owners it offers.`]);
+      expect(box.host.state().calls.flat().some((arg) => arg.includes(owner)), owner).toBe(false);
+    }
+    expect([posts(box), readdirSync(box.workspace)]).toEqual([0, []]);
+  });
+
+  it('a half-made folder from before #805 (a marker naming no owner) finishes under the account, and only there', async () => {
+    const box = sandbox(withOrgs([fakeOrg('octo-org', 2)]));
+    expect(await crashAt(box, 'push')).toBe('stopped at push');
+    const marker = join(box.workspace, 'pantry-pal', '.git', NEW_REPO_MARKER);
+    writeFileSync(marker, JSON.stringify({ planId: PLAN.planId, name: 'pantry-pal', host: 'github.com', account: 'mona', remote: true }));
+    expect(await checkUnder(box)).toMatchObject({
+      owner: 'mona', owners: [{ owner: 'mona', kind: 'account' }], ready: true,
+      words: 'GC will finish the private repository pantry-pal it started on GitHub as mona, when you approve.',
+    });
+    expect((await checkUnder(box, 'octo-org')).words).toBe('GC already asked GitHub for pantry-pal as mona: put it under mona again, or use another name.');
+    expect((await refusal(createUnder(box, 'octo-org'))).message).toBe('GC already asked GitHub for pantry-pal as mona: put it under mona again, or use another name.');
+    const made = await createUnder(box, undefined);
+    expect([made.owner, made.url, posts(box)]).toEqual(['mona', 'https://github.com/mona/pantry-pal.git', 1]);
+    assertNoRealHost(box.host);
+  });
+
+  it('pins the owner once GC asked the host under it: another is refused naming it, and it stays offered when the host lists it no more', async () => {
+    const box = sandbox({ ...withOrgs([fakeOrg('octo-org', 2), fakeOrg('Acme', 1)]), 'gitlab.com': defaultSite('glab', 'mona') });
+    expect(await createUnder(box, 'octo-org', 'pantry-pal', 'github.com', (step) => { if (step === 'push') throw new Error('stopped at push'); }).then(() => 'made', (error: Error) => error.message)).toBe('stopped at push');
+    expect(await checkUnder(box)).toMatchObject({
+      host: 'github.com', owner: 'octo-org', owners: [{ owner: 'octo-org', kind: 'organisation' }], ready: true,
+      words: 'GC will finish the private repository pantry-pal it started on GitHub under octo-org, as mona, when you approve.',
+    });
+    const asked = 'GC already asked GitHub for pantry-pal under octo-org, as mona: put it under octo-org again, or use another name.';
+    // A refused owner comes back as null: owner is null or one of owners (A1).
+    expect(await checkUnder(box, 'mona')).toMatchObject({ owner: null, owners: [{ owner: 'octo-org', kind: 'organisation' }], ready: false, words: asked });
+    expect(await checkUnder(box, 'Acme')).toMatchObject({ owner: null, words: asked });
+    expect((await refusal(createUnder(box, 'mona'))).message).toBe(asked);
+    expect((await refusal(createUnder(box, 'Acme'))).message).toBe(asked);
+    expect((await checkUnder(box, undefined, 'pantry-pal', 'gitlab.com')).words).toBe('GC already asked GitHub for pantry-pal under octo-org, as mona: check it on GitHub, or use another name.');
+    // Gone from the host's list: still offered, and the press finishes it.
+    box.host.update((state) => { state.hosts['github.com']!.orgs = [fakeOrg('Acme', 1)]; });
+    expect(await checkUnder(box)).toMatchObject({ owner: 'octo-org', owners: [{ owner: 'octo-org', kind: 'organisation' }], ready: true });
+    // Under a pin there is nothing to choose: no note on the list either (A1).
+    box.host.update((state) => { state.hosts['github.com']!.orgsStatus = 500; });
+    expect(await checkUnder(box)).toMatchObject({ owner: 'octo-org', owners: [{ owner: 'octo-org', kind: 'organisation' }], ownersNote: null, ready: true });
+    // A press naming no owner finishes it where GC asked (A2).
+    const made = await createUnder(box, undefined);
+    expect([made.owner, made.url, posts(box)]).toEqual(['octo-org', 'https://github.com/octo-org/pantry-pal.git', 1]);
+    assertNoRealHost(box.host);
+  });
+
+  it('on GitLab, a group by its full path, its subgroups too, created with namespace_id', async () => {
+    const box = sandbox(withOrgs([fakeOrg('team/kitchen', 42), fakeOrg('team', 7)], {}, 'glab'));
+    const checked = await checkUnder(box, 'team/kitchen');
+    expect([checked.owners, checked.ready, checked.words]).toEqual([
+      [{ owner: 'mona', kind: 'account' }, { owner: 'team', kind: 'organisation' }, { owner: 'team/kitchen', kind: 'organisation' }], true,
+      'GC will create a private repository, pantry-pal, on GitLab under team/kitchen, as mona, when you approve.',
+    ]);
+    const made = await createUnder(box, 'team/kitchen', 'pantry-pal', 'gitlab.com');
+    expect([made.owner, made.url]).toEqual(['team/kitchen', 'https://gitlab.com/team/kitchen/pantry-pal.git']);
+    const created = box.host.state().calls.find((call) => call.includes('POST'))!;
+    expect([created.at(-1), created.includes('namespace_id=42')]).toEqual(['projects', true]);
+    expect(box.host.state().repos['gitlab.com/team/kitchen/pantry-pal']).toEqual({ private: true, description: DESCRIPTION });
+    expect(git(join(box.workspace, 'pantry-pal'), 'config', '--get', 'remote.origin.url')).toBe('https://gitlab.com/team/kitchen/pantry-pal.git');
+    expect(apiPaths(box)).toContain(`projects/${encodeURIComponent('team/kitchen/pantry-pal')}`);
+    // GitLab's rights are left to the press: no membership read.
+    expect(apiPaths(box).some((path) => path.startsWith('user/memberships') || path.startsWith('orgs/'))).toBe(false);
+    // The groups list asks for the role that may create projects.
+    expect(apiPaths(box)).toContain('groups?min_access_level=30&per_page=100');
+    assertNoRealHost(box.host);
+  });
+
+  it('the press\'s refusal in an organisation (GitHub\'s 403, GitLab\'s 400) says the sign-in may not create there, with the ways out, and releases the pin', async () => {
+    const box = sandbox(withOrgs([fakeOrg('octo-org', 2, { forbidCreate: true })]));
+    const refused = await refusal(createUnder(box, 'octo-org'));
+    expect([refused.step, refused.message, refused.stays]).toEqual(['remote', 'GitHub refused to create pantry-pal in octo-org: gh\'s sign-in may not create repositories there. An owner of octo-org can allow members to create private repositories, in octo-org\'s Settings under Member privileges. If octo-org restricts apps, open your GitHub Settings, under Applications → Authorized OAuth Apps → GitHub CLI, and grant it access to octo-org (or request it, for an owner of octo-org to approve). If octo-org requires single sign-on, sign in at https://github.com/orgs/octo-org/sso, then run `gh auth refresh -h github.com`. Then try again.', null]);
+    expect(JSON.parse(readFileSync(join(box.workspace, 'pantry-pal', '.git', NEW_REPO_MARKER), 'utf8'))).toMatchObject({ owner: 'octo-org', remote: false });
+    expect(box.host.state().repos).toEqual({});
+    // Nothing was made: the account may still be chosen.
+    expect((await checkUnder(box, 'mona')).words).toBe('GC will create a private repository, pantry-pal, on GitHub as mona, when you approve.');
+    expect((await createUnder(box, 'mona')).url).toBe('https://github.com/mona/pantry-pal.git');
+    // GitLab says no with 400, the group "is not valid" as a namespace: the same words, not "choose another name".
+    const lab = sandbox(withOrgs([fakeOrg('team', 7, { forbidCreate: true })], {}, 'glab'));
+    expect((await refusal(createUnder(lab, 'team', 'pantry-pal', 'gitlab.com'))).message).toBe('GitLab refused to create pantry-pal in team: glab\'s sign-in may not create projects there. An owner of team can let your role create them, in its Settings under General → Permissions and group features, "Minimum role required to create projects". Then try again.');
+    expect(JSON.parse(readFileSync(join(lab.workspace, 'pantry-pal', '.git', NEW_REPO_MARKER), 'utf8'))).toMatchObject({ host: 'gitlab.com', owner: 'team', remote: false });
+    expect((await createUnder(lab, 'mona', 'pantry-pal', 'gitlab.com')).url).toBe('https://gitlab.com/mona/pantry-pal.git');
+    assertNoRealHost(box.host);
+    assertNoRealHost(lab.host);
+  });
+
+  it('remembers the owner a press chose though the host refused it: a check or a press naming none goes back to it, the half-made folder too', async () => {
+    const box = sandbox(withOrgs([fakeOrg('octo-org', 2, { forbidCreate: true })]));
+    expect((await refusal(createUnder(box, 'octo-org'))).step).toBe('remote');
+    // The page reloads and checks with no owner: GC names the organisation, not the account.
+    const under = 'GC will create a private repository, pantry-pal, on GitHub under octo-org, as mona, when you approve.';
+    expect(await checkUnder(box)).toMatchObject({ owner: 'octo-org', ready: true, words: under });
+    // Try again names no owner: the organisation is asked again, never user/repos.
+    expect((await refusal(createUnder(box, undefined))).message).toMatch(/^GitHub refused to create pantry-pal in octo-org: /u);
+    expect([apiPaths(box).includes('user/repos'), posts(box)]).toEqual([false, 2]);
+    // The owner picks the account: GC goes there, and remembers that.
+    expect((await createUnder(box, 'mona')).url).toBe('https://github.com/mona/pantry-pal.git');
+    expect((await checkUnder(box)).owner).toBe('mona');
+    // Stopped in the half-made folder, before the host was asked.
+    const half = sandbox(withOrgs([fakeOrg('octo-org', 2)]));
+    expect(await createUnder(half, 'octo-org', 'pantry-pal', 'github.com', (step) => { if (step === 'commit') throw new Error('stopped at commit'); }).then(() => 'made', (error: Error) => error.message)).toBe('stopped at commit');
+    expect(readdirSync(half.workspace).some((entry) => entry.startsWith('.gc-new-pantry-pal-'))).toBe(true);
+    expect(await checkUnder(half)).toMatchObject({ owner: 'octo-org', ready: true, words: under });
+    const made = await createUnder(half, undefined);
+    expect([made.owner, made.url, apiPaths(half).includes('user/repos')]).toEqual(['octo-org', 'https://github.com/octo-org/pantry-pal.git', false]);
+    assertNoRealHost(box.host);
+    assertNoRealHost(half.host);
+  });
+
+  it('the host\'s other no\'s in an organisation: GitLab\'s "no one" before the press, and GitHub\'s 422 that makes nothing names both causes', async () => {
+    const lab = sandbox(withOrgs([fakeOrg('team', 7, { projectCreationLevel: 'noone' }), fakeOrg('crew', 8, { projectCreationLevel: 'maintainer' })], {}, 'glab'));
+    expect(await checkUnder(lab, 'team', 'pantry-pal', 'gitlab.com')).toMatchObject({
+      owner: 'team', ready: false,
+      words: 'team lets no one create projects in it on GitLab: ask an owner of team to choose who may, in its Settings under General → Permissions and group features, "Minimum role required to create projects", or choose another owner, then check again.',
+    });
+    // A level above Developer is left to the press: the list doesn't say the account's role there.
+    expect((await checkUnder(lab, 'crew', 'pantry-pal', 'gitlab.com')).ready).toBe(true);
+    expect(posts(lab)).toBe(0);
+    const hub = sandbox(withOrgs([fakeOrg('octo-org', 2, { createStatus: 422 })]));
+    const refused = await refusal(createUnder(hub, 'octo-org'));
+    expect([refused.step, refused.message]).toEqual(['remote', 'GitHub wouldn\'t create pantry-pal in octo-org: either GitHub doesn\'t take that name, or octo-org doesn\'t let gh\'s sign-in create private repositories there. Choose another name; if it fails the same way, ask an owner of octo-org to allow members to create private repositories (octo-org\'s Settings, under Member privileges), then try again.']);
+    expect(JSON.parse(readFileSync(join(hub.workspace, 'pantry-pal', '.git', NEW_REPO_MARKER), 'utf8'))).toMatchObject({ owner: 'octo-org', remote: false });
+    // Under the account the same answer still means the name.
+    const mine = sandbox({ 'github.com': { ...defaultSite('gh', 'mona'), createStatus: 422 } });
+    expect((await refusal(createUnder(mine, undefined))).message).toBe('GitHub wouldn\'t create pantry-pal, which usually means it doesn\'t take that name: choose another name.');
+    assertNoRealHost(lab.host);
+    assertNoRealHost(hub.host);
+  });
+
+  it('says when the list is short though the host answered: GitHub left out organisations for single sign-on, or GC read only the first 100', async () => {
+    const sso = sandbox(withOrgs([fakeOrg('octo-org', 2), fakeOrg('sso-org', 4, { listed: false })], { orgsSso: true }));
+    const ssoNote = 'GitHub left out organisations that require single sign-on, since gh\'s sign-in isn\'t authorised for them: for each, sign in at https://github.com/orgs/<organisation>/sso, then run `gh auth refresh -h github.com` and check again.';
+    expect(await checkUnder(sso)).toMatchObject({ owners: [{ owner: 'mona', kind: 'account' }, { owner: 'octo-org', kind: 'organisation' }], ownersNote: ssoNote, ready: true });
+    // A token that names no scopes, and no header: no note.
+    expect((await checkUnder(sandbox(withOrgs([fakeOrg('octo-org', 2)], { scopes: null })))).ownersNote).toBeNull();
+    // A full page of 100 may have more behind it; 99 is the whole list.
+    const many = Array.from({ length: 100 }, (_, index) => fakeOrg(`org-${String(index).padStart(3, '0')}`, 100 + index));
+    const full = await checkUnder(sandbox(withOrgs(many)));
+    expect([full.owners.length, full.ownersNote]).toEqual([101, 'GC read only the first 100 of your organisations on GitHub, so one you belong to may be missing from the list.']);
+    expect((await checkUnder(sandbox(withOrgs(many, {}, 'glab')), undefined, 'pantry-pal', 'gitlab.com')).ownersNote).toBe('GC read only the first 100 of your groups on GitLab, so one you belong to may be missing from the list.');
+    expect((await checkUnder(sandbox(withOrgs(many.slice(1))))).ownersNote).toBeNull();
+    // Both at once: each sentence, in turn.
+    const both = await checkUnder(sandbox(withOrgs(many, { orgsSso: true })));
+    expect(both.ownersNote).toBe(`${ssoNote} GC read only the first 100 of your organisations on GitHub, so one you belong to may be missing from the list.`);
+  });
+
+  it('the host\'s list: sorted by name whatever the case, an entry GC can\'t use dropped, and a read that fails only shortens it', async () => {
+    // A plain sort puts every capital first.
+    expect((await checkUnder(sandbox(withOrgs([fakeOrg('Zeta', 3), fakeOrg('acme', 1), fakeOrg('Beta', 2)])))).owners.map((entry) => entry.owner)).toEqual(['mona', 'acme', 'Beta', 'Zeta']);
+    const answering = (route: string, status: number, body: unknown) => (args: readonly string[]) => (args.at(-1) === route
+      ? Promise.resolve({ status: status < 400 ? 0 : 1, stdout: `HTTP/2.0 ${String(status)} OK\r\nContent-Type: application/json\r\n\r\n${JSON.stringify(body)}`, stderr: '' })
+      : null);
+    const hub = withRunners(sandbox(), { gh: answering('user/orgs?per_page=100', 200, [
+      { login: 'octo-org', id: 2 }, { login: 'octo-org', id: 2 }, { login: 'mona', id: 9 }, { login: '../evil', id: 5 }, { login: 'a/b', id: 6 }, { login: 7 }, { id: 3 }, null, 'text', { login: 'Acme', id: 1 },
+    ]) });
+    expect((await hub.check({ ...PLAN, name: 'pantry-pal' })).owners.map((entry) => entry.owner)).toEqual(['mona', 'Acme', 'octo-org']);
+    const lab = withRunners(sandbox({ 'gitlab.com': defaultSite('glab', 'mona') }), { glab: answering('groups?min_access_level=30&per_page=100', 200, [
+      { full_path: 'team', id: 7 }, { full_path: 'crew' }, { full_path: 'zero', id: 0 }, { full_path: 'half', id: 1.5 }, { full_path: 'odd', id: '8' }, { full_path: 'a//b', id: 4 }, { full_path: 'team', id: 7 }, { full_path: 'mona', id: 10 },
+    ]) });
+    expect((await lab.check({ ...PLAN, name: 'pantry-pal' })).owners.map((entry) => entry.owner)).toEqual(['mona', 'team']);
+    // A reply that is no list, or a read that fails in the CLI: the account alone, with the note, still ready.
+    const unlisted = 'GitHub didn\'t list your organisations just now, so GC offers only mona\'s own account: check again to see them.';
+    const odd = withRunners(sandbox(withOrgs([fakeOrg('octo-org', 2)])), { gh: answering('user/orgs?per_page=100', 200, { message: 'odd' }) });
+    expect(await odd.check({ ...PLAN, name: 'pantry-pal' })).toMatchObject({ owners: [{ owner: 'mona', kind: 'account' }], ownersNote: unlisted, ready: true });
+    const lost = withRunners(sandbox(withOrgs([fakeOrg('octo-org', 2)])), { gh: (args) => (args.at(-1) === 'user/orgs?per_page=100' ? Promise.resolve({ status: 1, stdout: '', stderr: 'error connecting to api.github.com\n' }) : null) });
+    expect(await lost.check({ ...PLAN, name: 'pantry-pal' })).toMatchObject({ owners: [{ owner: 'mona', kind: 'account' }], ownersNote: unlisted, ready: true });
+  });
+
+  it('on GitLab, a pinned group the host lists no more is pressed by its id, read by its path', async () => {
+    const box = sandbox(withOrgs([fakeOrg('team/kitchen', 42)], { createStatus: 500 }, 'glab'));
+    // Asked, and the answer lost: the marker pins the group.
+    expect((await refusal(createUnder(box, 'team/kitchen', 'pantry-pal', 'gitlab.com'))).message).toMatch(/^GitLab refused to create pantry-pal \(HTTP 500\)/u);
+    expect(JSON.parse(readFileSync(join(box.workspace, 'pantry-pal', '.git', NEW_REPO_MARKER), 'utf8'))).toMatchObject({ owner: 'team/kitchen', remote: true });
+    box.host.update((state) => {
+      const site = state.hosts['gitlab.com']!;
+      site.createStatus = null;
+      site.orgs = [fakeOrg('team/kitchen', 42, { listed: false })];
+    });
+    expect(await checkUnder(box, undefined, 'pantry-pal', 'gitlab.com')).toMatchObject({ owner: 'team/kitchen', owners: [{ owner: 'team/kitchen', kind: 'organisation' }], ready: true });
+    const made = await createUnder(box, undefined, 'pantry-pal', 'gitlab.com');
+    expect([made.owner, made.url]).toEqual(['team/kitchen', 'https://gitlab.com/team/kitchen/pantry-pal.git']);
+    expect(apiPaths(box)).toContain(`groups/${encodeURIComponent('team/kitchen')}`);
+    expect(box.host.state().calls.filter((call) => call.includes('POST')).map((call) => call.includes('namespace_id=42'))).toEqual([true, true]);
+    assertNoRealHost(box.host);
+  });
+
+  it('the route and the press take the owner; the created record names it beside the account, and an older record reads as its account', async () => {
+    const f = await approvalFixture(pantryPalNewRepoDocument(), withOrgs([fakeOrg('octo-org', 2)]));
+    const checked = await f.call('GET', `/api/plans/${f.planId}/build/repository?name=pantry-pal&owner=octo-org`);
+    expect(checked).toEqual({ status: 200, body: { check: expect.objectContaining({
+      ready: true, account: 'mona', owner: 'octo-org', ownersNote: null,
+      owners: [{ owner: 'mona', kind: 'account' }, { owner: 'octo-org', kind: 'organisation' }],
+      words: 'GC will create a private repository, pantry-pal, on GitHub under octo-org, as mona, when you approve.',
+    }) } });
+    expect((await f.call('GET', `/api/plans/${f.planId}/build/repository?name=pantry-pal`)).body['check']).toMatchObject({ owner: 'mona' });
+    expect((await f.call('GET', `/api/plans/${f.planId}/build/repository?name=pantry-pal&owner=`)).status).toBe(400);
+    expect((await f.call('GET', `/api/plans/${f.planId}/build/repository?name=pantry-pal&owner=${'o'.repeat(201)}`)).status).toBe(400);
+    // A body whose owner is no name is refused before the plan is read.
+    const shaped = await f.call('POST', `/api/plans/${f.planId}/build/approve`, f.bodyOf(['set-up'], { name: 'pantry-pal', host: 'github.com', owner: 5 }));
+    expect([shaped.status, shaped.body['error']]).toEqual([400, 'plan_invalid']);
+    // An owner not offered: refused at the press, nothing made, recorded as a failure.
+    const stray = await handoffRefusal(f.approve(['set-up'], { name: 'pantry-pal', host: 'github.com', owner: 'evil-org' }));
+    expect([stray.code, stray.message]).toEqual(['build_repository', 'GC doesn\'t create repositories under evil-org on GitHub: choose one of the owners it offers.']);
+    expect(posts(f.box)).toBe(0);
+
+    const approved = await f.approve(['set-up'], { name: 'pantry-pal', host: 'github.com', owner: 'octo-org' });
+    expect(f.build.view(f.planId).newRepository?.created).toMatchObject({ approvalId: approved.approval.approvalId, account: 'mona', owner: 'octo-org', url: 'https://github.com/octo-org/pantry-pal.git' });
+    expect(f.ledger.listEventsAfter(0, { kinds: ['plan.repo-created'], limit: 10 }).map((event) => event.payload)).toEqual([expect.objectContaining({ account: 'mona', owner: 'octo-org' })]);
+    // The set-up card's CI words name the repository by its owner.
+    const entry = f.ledger.listPipelineEntries().find((row) => row.title === 'Set up the repository')!;
+    f.db.handle.prepare('INSERT INTO jobs (id, repo, title, status, pr_url, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)')
+      .run('job-set-up', 'pantry-pal', 'Set up the repository', 'in-review', 'https://github.com/octo-org/pantry-pal/pull/1', '2026-12-16T12:00:00.000Z', '2026-12-16T12:00:00.000Z');
+    f.db.handle.prepare('UPDATE pipeline_entries SET state = ?, job_id = ? WHERE id = ?').run('admitted', 'job-set-up', entry.id);
+    const reader = createBuildStatusReader({ ledger: f.ledger, repoPath: (name) => managedRepoPathByName(f.box.workspace, f.registry.names(), name), now: () => Date.parse('2026-12-16T12:00:00.000Z') + SET_UP_CI_SILENT_MS });
+    expect(reader.status(f.ledger.getPlanView(f.planId).plan)!.heists.find((heist) => heist.key === 'set-up')?.ciNote).toBe(setUpCiNotRunWords('github', 'github.com', 'octo-org/pantry-pal'));
+    // A record written before #805 names no owner: it reads as its account.
+    const before = { planId: 'plan-1', approvalId: 'v1-1', name: 'jars', host: 'github.com', account: 'mona', url: 'u', commit: 'c', backup: null, ci: null };
+    expect(planRepoCreatedOf(before, 't')).toMatchObject({ account: 'mona', owner: 'mona' });
+    expect(planRepoCreatedOf({ ...before, owner: 'octo-org' }, 't')).toMatchObject({ account: 'mona', owner: 'octo-org' });
+    expect(() => planRepoCreatedOf({ ...before, owner: '' }, 't')).toThrow('a plan.repo-created event has no owner');
+    assertNoRealHost(f.box.host);
   });
 });
