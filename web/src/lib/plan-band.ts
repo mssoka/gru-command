@@ -37,7 +37,7 @@ export interface PlanBandOptions {
 
 /**
  * Something of the plan waits on the owner: a FOR YOU row of it (cards, a
- * decision board, a conflict, the build plan to approve, a repository GC
+ * decision board, a conflict, a draft to agree, the build plan to approve, a repository GC
  * could not create, a pull request ready to merge), or a heist of its build
  * ready to merge, stopped or held (the band's green and coral notes). The
  * readings are FOR YOU's and the band's own; none is made again here.

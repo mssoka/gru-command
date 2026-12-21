@@ -1,18 +1,14 @@
 import { describe, expect, it } from 'vitest';
 import type { OwnerPrView, PlanBoardView } from './board-protocol.js';
-import { PLAN_BUILD_ROW_CONSEQUENCE, PLAN_CONFLICT_ROW_CONSEQUENCE, PLAN_ROW_CONSEQUENCE, ownerPlanRows, type OwnerPrRow, type OwnerRow } from './owner-band.js';
+import { PLAN_AGREE_ROW_CONSEQUENCE, PLAN_BUILD_ROW_CONSEQUENCE, PLAN_CONFLICT_ROW_CONSEQUENCE, PLAN_ROW_CONSEQUENCE, ownerAttention, ownerPlanRows, type OwnerPrRow, type OwnerRow } from './owner-band.js';
+import { planBuildHref } from './plan-stage.js';
 import {
-  AGREE_ROW_CONSEQUENCE,
   PR_READY_WORDS,
-  agreeBandLine,
-  agreeWaits,
   answerStays,
   approvalAnswerWords,
   bandAge,
   bandLine,
-  bandLines,
   buildMoreWords,
-  countsWithAgree,
   countAnnouncement,
   deckAnswerWords,
   forYouHeadline,
@@ -20,7 +16,6 @@ import {
   pickerCountWords,
   planOwnerRows,
   roomCounts,
-  type AgreeWaitsFacts,
   type BandAnswer,
 } from './plan-for-you.js';
 
@@ -86,52 +81,49 @@ describe('FOR YOU on PLAN: which of BUILD\'s rows are a plan\'s', () => {
   });
 });
 
-describe('FOR YOU on PLAN: a draft to agree (#808)', () => {
-  const facts = (agree: { ready: boolean; words: string | null } | null | undefined, more: Partial<AgreeWaitsFacts> = {}): AgreeWaitsFacts => ({
-    planId: PANTRY,
-    planning: true,
-    blueprint: { revision: 3, createdAt: '2026-12-19T09:52:00.000Z', shape: 'drafting' },
-    build: { planId: PANTRY, revision: 3, ...(agree === undefined ? {} : { agree }) },
-    ...more,
-  });
+describe('FOR YOU: a draft to agree is one of BUILD\'s rows (#808 A3)', () => {
+  const summary = (more: Partial<NonNullable<PlanBoardView['build']>> = {}): NonNullable<PlanBoardView['build']> => ({ total: 3, merged: 0, ready: 0, failed: 0, held: 0, started: false, unreadable: false, ...more });
+  const draft = (build: PlanBoardView['build'], extra: Partial<PlanBoardView> = {}): PlanBoardView =>
+    plan(PANTRY, 'Pantry Pal', { shape: 'drafting', updatedAt: '2026-12-19T09:52:00.000Z', build, ...extra });
 
-  it('waits only while the latest version is a draft and GC\'s view of that same version says it can be agreed', () => {
-    expect(agreeWaits(facts({ ready: true, words: null }))).toEqual({ actionId: `plan-agree:${PANTRY}:3`, revision: 3, since: '2026-12-19T09:52:00.000Z', named: 'The Blueprint waits for you to agree it.' });
+  it('comes from GC\'s agreeable for every plan, never from the page: absent, false, unreadable or no build plan makes none', () => {
+    expect(ownerPlanRows([draft(summary({ agreeable: true }))])).toEqual([{
+      kind: 'plan', actionId: `owner-plan-agree:${PANTRY}`, reason: 'agree', ts: '2026-12-19T09:52:00.000Z', plan: draft(summary({ agreeable: true })),
+      headline: 'The Blueprint for Pantry Pal waits for you to agree it', href: planBuildHref(PANTRY),
+    }]);
     expect([
-      agreeWaits(facts({ ready: false, words: 'A card waits.' })),
-      agreeWaits(facts(null)),
-      // A GC from before the press sends no agree: nothing waits, as before.
-      agreeWaits(facts(undefined)),
-      agreeWaits(facts({ ready: true, words: null }, { planning: false })),
-      agreeWaits(facts({ ready: true, words: null }, { blueprint: { revision: 3, createdAt: 't', shape: 'agreed' } })),
-      agreeWaits(facts({ ready: true, words: null }, { blueprint: null })),
-      agreeWaits(facts({ ready: true, words: null }, { build: null })),
-      // GC's view of another version, or another plan, says nothing of this one.
-      agreeWaits(facts({ ready: true, words: null }, { build: { planId: PANTRY, revision: 2, agree: { ready: true, words: null } } })),
-      agreeWaits(facts({ ready: true, words: null }, { build: { planId: INVOICE, revision: 3, agree: { ready: true, words: null } } })),
-    ]).toEqual([null, null, null, null, null, null, null, null, null]);
+      draft(summary()),
+      draft(summary({ agreeable: false })),
+      draft({ total: 0, merged: 0, ready: 0, failed: 0, held: 0, started: false, unreadable: true, agreeable: true }),
+      draft(null),
+      draft(undefined),
+    ].map((one) => ownerPlanRows([one]).length)).toEqual([0, 0, 0, 0, 0]);
+    // Any plan, not only the one a page shows.
+    expect(ownerPlanRows([draft(summary({ agreeable: true }), { id: GARDEN, name: 'Garden' })]).map((row) => row.actionId)).toEqual([`owner-plan-agree:${GARDEN}`]);
   });
 
-  it('is a green line among BUILD\'s rows, newest first, opening the build plan, and counts where the build plan to approve counts', () => {
-    const agree = agreeWaits(facts({ ready: true, words: null }))!;
-    const line = agreeBandLine(agree, 'Pantry Pal');
+  it('stands beside a board and a conflict card (neither keeps a draft back), and is good news, not a question', () => {
+    const board = { key: 'layout', question: 'How should the pantry look?', optionCount: 3, recommendedLabel: 'A list', askedAt: '2026-12-19T09:50:00.000Z', releaseCount: 2 };
+    const conflict = { key: 'conflict-r3', part: 'requirement-R3', label: 'R3', askedAt: '2026-12-19T09:40:00.000Z' };
+    expect(ownerPlanRows([draft(summary({ agreeable: true }), { openQuestions: 1, oldestWaitingAt: board.askedAt, boards: [board], conflicts: [conflict] })]).map((row) => row.reason))
+      .toEqual(['board', 'conflict', 'agree']);
+    const agreeOnly = ownerPlanRows([draft(summary({ agreeable: true }))]);
+    expect(ownerAttention(agreeOnly)).toBe('ready');
+  });
+
+  it('is a green line on PLAN\'s band opening the build plan, and counts on both tabs and the picker as BUILD lists it', () => {
+    const [row] = ownerPlanRows([draft(summary({ agreeable: true }))]);
+    const line = bandLine(row!);
     expect([line.kind, line.tone, line.chip, line.title, line.sub, line.action, line.hide, line.short, line.cardKey, line.href, bandAge(line, Date.parse('2026-12-19T10:02:00.000Z'))]).toEqual([
-      'agree', 'ready', 'Blueprint', 'The Blueprint for Pantry Pal waits for you to agree it', AGREE_ROW_CONSEQUENCE, 'Open the build plan', 'Hide the build plan', 'Open', null, null, 'ready 10m',
+      'agree', 'ready', 'Blueprint', 'The Blueprint for Pantry Pal waits for you to agree it', PLAN_AGREE_ROW_CONSEQUENCE, 'Open the build plan', 'Hide the build plan', 'Open', null, null, 'ready 10m',
     ]);
-    // BUILD's rows newest first: 09:58, 09:50, 09:45.
-    const own = planOwnerRows(rows(), PANTRY);
-    const sorted = [own[2]!, own[0]!, own[1]!];
-    expect(bandLines(sorted, agree, 'Pantry Pal').map((entry) => entry.kind)).toEqual(['pr', 'agree', 'board', 'questions']);
-    expect(bandLines(sorted, { ...agree, since: '2026-12-19T10:30:00.000Z' }, 'Pantry Pal').map((entry) => entry.kind)).toEqual(['agree', 'pr', 'board', 'questions']);
-    expect(bandLines(sorted, { ...agree, since: '2026-12-19T08:00:00.000Z' }, 'Pantry Pal').map((entry) => entry.kind)).toEqual(['pr', 'board', 'questions', 'agree']);
-    expect(bandLines(sorted, null, 'Pantry Pal').map((entry) => entry.kind)).toEqual(['pr', 'board', 'questions']);
-    // The PLAN tab and the picker count it; BUILD's band does not list it.
-    const counts = roomCounts(rows());
-    const withIt = countsWithAgree(counts, GARDEN, { ...agree, actionId: `plan-agree:${GARDEN}:3` });
-    expect([withIt.plan, withIt.build, [...withIt.byPlan]]).toEqual([6, 7, [[PANTRY, 3], [INVOICE, 1], [GARDEN, 2]]]);
-    const fresh = countsWithAgree(roomCounts([]), PANTRY, agree);
-    expect([fresh.plan, fresh.build, [...fresh.byPlan]]).toEqual([1, 0, [[PANTRY, 1]]]);
-    expect([countsWithAgree(counts, PANTRY, null), countsWithAgree(counts, null, agree)]).toEqual([counts, counts]);
+    const all = [...rows().filter((one) => ownerRowPlanId(one) !== PANTRY), row!];
+    const counts = roomCounts(all);
+    expect([counts.plan, counts.build, counts.byPlan.get(PANTRY)]).toEqual([3, 5, 1]);
+    expect(planOwnerRows(all, PANTRY).map((one) => one.actionId)).toEqual([`owner-plan-agree:${PANTRY}`]);
+    // Agreed here, it stops counting at once, as an approval does.
+    const after = roomCounts(all, new Set([row!.actionId]));
+    expect([after.plan, after.build, after.byPlan.has(PANTRY)]).toEqual([2, 4, false]);
   });
 });
 

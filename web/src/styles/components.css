@@ -3025,7 +3025,8 @@ body {
  * owner, as a pull request ready to merge is (owner ruling: green for one
  * step from the owner, coral for a question, yellow for "Gru is on it").
  * Its ink is the same dark state ink. */
-.board-owner__row--plan-build .board-owner__plan-strip {
+.board-owner__row--plan-build .board-owner__plan-strip,
+.board-owner__row--plan-agree .board-owner__plan-strip {
   background: var(--done);
 }
 

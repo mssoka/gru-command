@@ -26,12 +26,11 @@ import { planNameInText } from '../lib/plan-stage.js';
 import {
   answerStays,
   bandAge,
-  bandLines,
+  bandLine,
   buildMoreWords,
   deckAnswerWords,
   countAnnouncement,
   forYouHeadline,
-  type AgreeWaits,
   type AnswerFacts,
   type BandAnswer,
   type BandKind,
@@ -68,9 +67,6 @@ export interface PlanForYouInput {
   readonly known: boolean;
   /** BUILD's rows of this plan, in BUILD's order. */
   readonly rows: readonly (OwnerPlanRow | OwnerPrRow)[];
-  /** The plan's draft, when it waits for the owner to agree it (#808): a
-   * row of its own, from the row model the end card uses. */
-  readonly agree?: AgreeWaits | null;
   /** BUILD's rows that are not this plan's, for "2 more wait on you in
    * BUILD". */
   readonly buildOthers: number;
@@ -329,7 +325,7 @@ export class PlanForYouBand {
   // ── Drawing ──
 
   private lines(): readonly BandLine[] {
-    return bandLines(this.input?.rows ?? [], this.input?.agree ?? null, this.input?.planName ?? '');
+    return (this.input?.rows ?? []).map(bandLine);
   }
 
   /** Yellow rows go once GC has taken their answer on; an answer to a row

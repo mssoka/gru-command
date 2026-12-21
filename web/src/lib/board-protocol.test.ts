@@ -646,6 +646,21 @@ describe('board server-frame validator', () => {
     }
   });
 
+  it('a draft the owner can agree (#808 A3): agreeable is a yes or a no beside approvable, absent from an older server', () => {
+    const plan = {
+      id: 'plan-0123456789ab', name: 'Pantry Pal', blueprintRevision: 3, shape: 'drafting', openQuestions: 0, oldestWaitingAt: null,
+      updatedAt: '2026-12-16T10:00:00.000Z',
+    };
+    const build = { total: 8, merged: 0, ready: 0, failed: 0, held: 0, started: false, unreadable: false, approvable: false };
+    for (const agreeable of [undefined, true, false]) {
+      const accepted = { ...plan, build: { ...build, ...(agreeable === undefined ? {} : { agreeable }) } };
+      expect(isValidSnapshot({ ...snapshot(), plans: [accepted] } as unknown), JSON.stringify(accepted)).toBe(true);
+    }
+    for (const agreeable of ['yes', 1, null]) {
+      expect(isValidSnapshot({ ...snapshot(), plans: [{ ...plan, build: { ...build, agreeable } }] } as unknown), String(agreeable)).toBe(false);
+    }
+  });
+
   it('the plan a job builds a heist of (#693 phase 3): absent from an older server, null for none, otherwise its id and name', () => {
     const withPlan = (plan: unknown): unknown => {
       const base = snapshot();
