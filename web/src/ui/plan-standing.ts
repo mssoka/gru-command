@@ -173,9 +173,11 @@ export class PlanStandingBand {
     this.approveWords.textContent = words.approve ?? '';
     this.changingLine.hidden = words.changing === null;
     this.changingWords.textContent = words.changing ?? '';
-    // On the line only while the draft waits for the owner.
-    if (words.toAgree) this.changingLine.append(this.agreeButton);
-    else this.agreeButton.remove();
+    // On the line only while the draft waits for the owner. Put there once:
+    // appending it again would move it, and the browser drops its focus.
+    if (words.toAgree) {
+      if (this.agreeButton.parentElement !== this.changingLine) this.changingLine.append(this.agreeButton);
+    } else this.agreeButton.remove();
     // A way on this read took away (Go to Agree once the draft no longer
     // waits, Go to Approve once nothing does) while it had the focus: the
     // focus stays in the band, on its heading, never dropped to the page.
