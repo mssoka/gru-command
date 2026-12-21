@@ -94,7 +94,7 @@ export function countAnnouncement(count: number, planName: string): string {
   return count === 0 ? `Nothing waits on you in ${planNameInText(planName)}.` : `${forYouHeadline(count, planName, false)}.`;
 }
 
-export type BandKind = 'board' | 'questions' | 'conflict' | 'build' | 'repository' | 'pr';
+export type BandKind = 'board' | 'questions' | 'conflict' | 'build' | 'repository' | 'pr' | 'agree';
 
 /** One row of the band, folded to one line: its kind, the sentence in
  * words, its age and its one button. */
@@ -198,6 +198,88 @@ export function bandLine(row: OwnerPlanRow | OwnerPrRow): BandLine {
         cardKey: null,
       };
   }
+}
+
+// ---------------------------------------------------------------------
+// A draft to agree (#808)
+// ---------------------------------------------------------------------
+
+/** A draft Blueprint the owner can agree now, on the page (#808): one row
+ * model for the end card and FOR YOU on PLAN, as the build plan to approve
+ * is one, so the two never disagree. */
+export interface AgreeWaits {
+  readonly actionId: string;
+  readonly revision: number;
+  /** When the version was written: the row's age, and its place in the
+   * band's newest-first order. */
+  readonly since: string;
+  /** The end card's sentence. */
+  readonly named: string;
+}
+
+/** What a draft to agree means for the owner, under the band's row. */
+export const AGREE_ROW_CONSEQUENCE = 'Nothing is built until you agree it and then approve its build plan. Read it, then press Agree the Blueprint.';
+
+/** What the page knows of the plan shown: its version, and GC's build view
+ * of it. */
+export interface AgreeWaitsFacts {
+  readonly planId: string;
+  /** The plan is being planned: an archived one takes no agreement. */
+  readonly planning: boolean;
+  /** The latest version, null before the first. */
+  readonly blueprint: { readonly revision: number; readonly createdAt: string; readonly shape: string | null } | null;
+  /** GC's build view, null before it is read. */
+  readonly build: { readonly planId: string; readonly revision: number; readonly agree?: { readonly ready: boolean; readonly words: string | null } | null } | null;
+}
+
+/** The draft waits for the owner to agree it: the latest version is a
+ * draft and GC's view of that same version says it can be agreed. A GC
+ * from before the press sends no `agree`: nothing waits, as before. */
+export function agreeWaits(facts: AgreeWaitsFacts): AgreeWaits | null {
+  const { blueprint, build } = facts;
+  if (!facts.planning || blueprint === null || blueprint.shape !== 'drafting' || build === null) return null;
+  if (build.planId !== facts.planId || build.revision !== blueprint.revision || build.agree?.ready !== true) return null;
+  return { actionId: `plan-agree:${facts.planId}:${blueprint.revision}`, revision: blueprint.revision, since: blueprint.createdAt, named: 'The Blueprint waits for you to agree it.' };
+}
+
+/** The band's line for a draft to agree: green, one step from the owner, as
+ * the build plan to approve is; its button opens the build plan, Agree in
+ * view. */
+export function agreeBandLine(agree: AgreeWaits, planName: string): BandLine {
+  return {
+    actionId: agree.actionId,
+    kind: 'agree',
+    tone: 'ready',
+    chip: 'Blueprint',
+    title: `The Blueprint for ${planNameInText(planName)} waits for you to agree it`,
+    sub: AGREE_ROW_CONSEQUENCE,
+    age: { prefix: 'ready ', since: agree.since, suffix: '' },
+    action: 'Open the build plan',
+    hide: 'Hide the build plan',
+    short: 'Open',
+    cardKey: null,
+    href: null,
+  };
+}
+
+/** The band's lines: BUILD's rows of the plan, and the draft to agree
+ * placed among them newest first, as BUILD orders its rows. */
+export function bandLines(rows: readonly (OwnerPlanRow | OwnerPrRow)[], agree: AgreeWaits | null, planName: string): readonly BandLine[] {
+  const lines = rows.map(bandLine);
+  if (agree === null) return lines;
+  const line = agreeBandLine(agree, planName);
+  const at = lines.findIndex((other) => Date.parse(other.age.since) < Date.parse(agree.since));
+  return at === -1 ? [...lines, line] : [...lines.slice(0, at), line, ...lines.slice(at)];
+}
+
+/** The counts with a draft to agree in the plan shown: the PLAN tab and
+ * the plan picker count it as they count the build plan to approve. BUILD's
+ * band does not list it, so BUILD's count stays. */
+export function countsWithAgree(counts: RoomCounts, planId: string | null, agree: AgreeWaits | null): RoomCounts {
+  if (planId === null || agree === null) return counts;
+  const byPlan = new Map(counts.byPlan);
+  byPlan.set(planId, (byPlan.get(planId) ?? 0) + 1);
+  return { plan: counts.plan + 1, build: counts.build, byPlan };
 }
 
 /** A line's age as the band says it. */

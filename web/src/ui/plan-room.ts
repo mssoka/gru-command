@@ -47,7 +47,7 @@ import { PlanChapters, chapterOfPlace, openingChapter, type ChapterDot, type Cha
 import { PlanForYouBand } from './plan-for-you.js';
 import { PlanStandingBand } from './plan-standing.js';
 import { allMergedOffer, buildingWords, foldsByItself, heistsToApprove, planStanding, standingFoldKey, standingWords, type PlanStandingView } from '../lib/plan-standing.js';
-import { approvalAnswerWords, approvalLeavesSome, pickerCountWords, planOwnerRows, roomCounts, type RoomCounts } from '../lib/plan-for-you.js';
+import { agreeWaits, approvalAnswerWords, approvalLeavesSome, countsWithAgree, pickerCountWords, planOwnerRows, roomCounts, type AgreeWaits, type RoomCounts } from '../lib/plan-for-you.js';
 import { PLAN_GROUP_LABELS, PLAN_GROUP_ORDER, planGroup, type PlanGroup } from '../lib/plan-band.js';
 import { liveOwnerRows, type OwnerRow } from '../lib/owner-band.js';
 import { confirmModal } from './modal.js';
@@ -66,7 +66,7 @@ export type PlanRoomClient = Pick<
   | 'challenge' | 'stopChallenge' | 'sortFinding'
   | 'research' | 'stopResearch' | 'sortResearch' | 'film' | 'stopFilm'
   | 'retry' | 'repositories' | 'stream' | 'build' | 'approveBuild' | 'archive'
-> & Partial<Pick<PlanClient, 'checkRepository' | 'picture' | 'sayWithMedia' | 'mediaMessage' | 'boardHistory'>>;
+> & Partial<Pick<PlanClient, 'checkRepository' | 'picture' | 'sayWithMedia' | 'mediaMessage' | 'boardHistory' | 'agreeBlueprint'>>;
 
 /** How often the build view is read while GC creates a plan's repository,
  * so the page shows the step it is on. */
@@ -2643,6 +2643,18 @@ export class PlanRoomView {
       ...(this.client.checkRepository === undefined ? {} : {
         checkRepository: (name: string, host: string | null, owner: string | null) => this.client.checkRepository!(planId, name, host, owner),
       }),
+      // The owner agrees the draft they read (#808): GC writes the agreed
+      // version and starts no turn of Margo's. The plan is read again before
+      // it answers, so Approve is live in the same box when it does.
+      ...(this.client.agreeBlueprint === undefined ? {} : {
+        agreeBlueprint: async (input: { readonly revision: number; readonly sha256: string }) => {
+          let agreed: Awaited<ReturnType<PlanClient['agreeBlueprint']>> | null = null;
+          await this.cardWrite(planId, async () => {
+            agreed = await this.client.agreeBlueprint!(planId, input);
+          });
+          return agreed!;
+        },
+      }),
       readBuildAgain: () => {
         if (planId === this.planId) void this.refresh();
       },
@@ -2730,11 +2742,13 @@ export class PlanRoomView {
     const rows = this.ownerRowsNow === null ? null : liveOwnerRows(this.ownerRowsNow, Date.now());
     const planId = this.view !== null && this.view.plan.id === this.planId ? this.planId : null;
     const own = rows === null || planId === null ? [] : planOwnerRows(rows, planId);
+    const agree = planId === null || this.view === null ? null : this.agreeNow(this.view);
     this.forYou.update({
       planId,
       planName: this.view?.plan.name ?? '',
       known: rows !== null,
       rows: own,
+      agree,
       buildOthers: roomCounts(rows ?? []).build - roomCounts(own).build,
       margoBusy: this.turn.state !== 'idle' || this.turn.answersWakeAt !== undefined,
       notStarted: (keys) => this.notStarted(keys),
@@ -2751,7 +2765,8 @@ export class PlanRoomView {
       this.forYou.revealCard(this.revealFor.key);
       this.revealFor = null;
     }
-    const counts = roomCounts(rows, this.forYou.answeredIds());
+    // The draft to agree counts where the build plan to approve does (#808).
+    const counts = countsWithAgree(roomCounts(rows, this.forYou.answeredIds()), planId, agree);
     const said = JSON.stringify([counts.plan, counts.build, [...counts.byPlan]]);
     if (said === this.countsSaid) return;
     this.countsSaid = said;
@@ -3143,7 +3158,19 @@ export class PlanRoomView {
     return { build, doc: doc as BlueprintDocument & { readonly build: BuildPlan }, summary };
   }
 
-  /** What the build waits on the owner for: Approve, each pull request
+  /** The plan's draft, when it waits for the owner to agree it (#808): the
+   * one row model the end card and FOR YOU share. */
+  private agreeNow(view: PlanViewJson): AgreeWaits | null {
+    const blueprint = view.blueprint;
+    return agreeWaits({
+      planId: view.plan.id,
+      planning: view.plan.status === 'planning',
+      blueprint: blueprint === null ? null : { revision: blueprint.revision, createdAt: blueprint.createdAt, shape: blueprint.format === 2 ? blueprint.document.shape : null },
+      build: this.build?.planId === view.plan.id ? this.build : null,
+    });
+  }
+
+  /** What the build waits on the owner for: Agree the Blueprint, Approve, each pull request
    * ready to merge, each heist that stopped or is held. `named` says it on
    * the end card, and `way` makes the control that goes there (a button's
    * class, a link's class). */
@@ -3160,6 +3187,14 @@ export class PlanRoomView {
       control.addEventListener('click', go);
       return control;
     };
+    // A draft to agree (#808): the same row model as FOR YOU's.
+    const agree = this.agreeNow(this.view!);
+    if (agree !== null) {
+      waits.push({
+        key: 'agree', tone: 'ready', words: `Version ${agree.revision} of the Blueprint is a draft that waits for you to agree it.`, named: agree.named,
+        way: button('Go to Agree', 'agree', () => this.blueprint.showApprove()),
+      });
+    }
     if (standing.summary?.approvable === true) {
       waits.push({
         key: 'approve', tone: 'ready', words: `The build plan of version ${build.revision} is ready for you to approve.`, named: 'Approve the build plan.',

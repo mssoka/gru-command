@@ -26,11 +26,12 @@ import { planNameInText } from '../lib/plan-stage.js';
 import {
   answerStays,
   bandAge,
-  bandLine,
+  bandLines,
   buildMoreWords,
   deckAnswerWords,
   countAnnouncement,
   forYouHeadline,
+  type AgreeWaits,
   type AnswerFacts,
   type BandAnswer,
   type BandKind,
@@ -67,6 +68,9 @@ export interface PlanForYouInput {
   readonly known: boolean;
   /** BUILD's rows of this plan, in BUILD's order. */
   readonly rows: readonly (OwnerPlanRow | OwnerPrRow)[];
+  /** The plan's draft, when it waits for the owner to agree it (#808): a
+   * row of its own, from the row model the end card uses. */
+  readonly agree?: AgreeWaits | null;
   /** BUILD's rows that are not this plan's, for "2 more wait on you in
    * BUILD". */
   readonly buildOthers: number;
@@ -325,7 +329,7 @@ export class PlanForYouBand {
   // ── Drawing ──
 
   private lines(): readonly BandLine[] {
-    return (this.input?.rows ?? []).map(bandLine);
+    return bandLines(this.input?.rows ?? [], this.input?.agree ?? null, this.input?.planName ?? '');
   }
 
   /** Yellow rows go once GC has taken their answer on; an answer to a row
@@ -507,7 +511,8 @@ export class PlanForYouBand {
     act.title = line.kind === 'board' ? `Shows the board here, at the page's width`
       : line.kind === 'questions' ? `Opens the questions on ${planNameInText(name)}, one at a time`
         : line.kind === 'conflict' ? 'Opens the conflict card'
-          : 'Shows the build plan here, with Approve';
+          : line.kind === 'agree' ? 'Shows the build plan here, with Agree the Blueprint'
+            : 'Shows the build plan here, with Approve';
     act.addEventListener('click', () => this.press(line.actionId));
     return act;
   }
@@ -538,7 +543,7 @@ export class PlanForYouBand {
       this.hooks.openDeck(line.cardKey);
       return;
     }
-    if ((line.kind === 'build' || line.kind === 'repository') && phone) {
+    if ((line.kind === 'build' || line.kind === 'repository' || line.kind === 'agree') && phone) {
       this.fold(false);
       this.hooks.showBuildPlan(true);
       return;
@@ -612,7 +617,7 @@ export class PlanForYouBand {
     const open = this.open;
     if (open === null) return;
     this.open = null;
-    if (open.kind === 'build' || open.kind === 'repository') this.hooks.lendBuild(null);
+    if (open.kind === 'build' || open.kind === 'repository' || open.kind === 'agree') this.hooks.lendBuild(null);
     open.panel.remove();
     const parts = this.parts.get(open.actionId);
     const act = parts?.slot.querySelector<HTMLButtonElement>('button.plan-fy__act') ?? null;
