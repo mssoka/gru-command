@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -13,8 +13,9 @@ import {
 import {
   GAME_DEV_RUNTIME_MISSING_KIND, JOB_TASK_PROFILE_EVENT, gameRepoLookup, TaskProfileError, heistProfileChoices, isGameRepo, persistedTaskProfile, reportGameDevRuntimes,
   nameableTaskProfiles, profileFromBriefing, repoModeOf, resolveTaskProfile, restartTaskProfileSpawnOptions, taskProfileEventPayload, taskProfileSpawnOptions,
-  TaskProfileMissingError,
+  REVIEWER_PROFILE, TaskProfileMissingError,
 } from '../src/game-dev.js';
+import { DEFAULT_BUILD_HEIST_PROFILE } from '../src/plans/profile-names.js';
 import { parseBlueprintDocument, type BlueprintDocument } from '../src/plans/blueprint-doc.js';
 import { pantryPalAgreedDocument } from '../web/mock/plan-examples.js';
 import { buildPlannerPrompt, createPlanner, type PlannerPromptInput } from '../src/plans/planner.js';
@@ -560,7 +561,11 @@ repos = ["pantry"]
       expect(fixture.ledger.getPipelineEntry(entry.id)?.state, entry.title).toBe('admitted');
       expect(persistedTaskProfile(fixture.ledger, entry.id)?.profile, entry.title).toBe(entry.profile ?? profileFromBriefing(entry.briefing));
     }
-    expect(seen.map((options) => options.taskProfile).sort()).toEqual(all.map((entry) => entry.profile ?? profileFromBriefing(entry.briefing)).sort());
+    // Each spawn runs on its job's record: runtime, model and thinking too.
+    const order = (items: readonly Record<string, unknown>[]) => items.map((item) => JSON.stringify(item)).sort();
+    expect(order(seen.map((options) => ({ profile: options.taskProfile, runtime: options.runtimeId, model: options.model, thinkingLevel: options.thinkingLevel }))))
+      .toEqual(order(all.map((entry) => ({ ...persistedTaskProfile(fixture.ledger, entry.id)! }))));
+    expect(seen.every((options) => options.runtimeId !== undefined && options.model !== undefined)).toBe(true);
 
     // A software plan's Blueprint copy names none: its frozen record is as before.
     const software = await handoffFixture();
@@ -701,6 +706,64 @@ describe('a repository turned game-dev with a plan in flight', () => {
     expect(none).toMatchObject({ status: 409, body: { error: 'build_refused' } });
     expect(String(none.body['detail'])).toContain('Quick add has none');
     expect(String(none.body['detail'])).not.toContain('Shared list');
+  });
+
+  it('hands a heist handed over before its repository turned game-dev over again on engineer, named on its entry, and its job records it (#799)', async () => {
+    const gameRepos: string[] = [];
+    const config = configWith('');
+    const h = await handoffFixture({ gameDev: { repos: gameRepos, profileChoices: heistProfileChoices(config) } });
+    const planId = h.agreedPlan('pantry', pantryPalAgreedDocument(), [], false);
+    expect((await h.approve(planId, ['shared-list'])).status).toBe(200);
+    const first = h.ledger.getPipelineEntry(entriesByHeist(h).get('shared-list')!.id)!;
+    expect(first.profile).toBeNull();
+    // The owner adds the repository to [game_dev] repos; the job fails, and
+    // the owner ticks the heist again.
+    gameRepos.push('pantry');
+    h.db.handle.prepare("UPDATE pipeline_entries SET state = 'failed' WHERE id = ?").run(first.id);
+    const again = await h.approve(planId, ['shared-list']);
+    expect(again.status, JSON.stringify(again.body)).toBe(200);
+    const second = h.ledger.getPipelineEntry(entriesByHeist(h).get('shared-list')!.id)!;
+    expect(second.id).not.toBe(first.id);
+    expect(second.profile).toBe('engineer');
+    expect(profileFromBriefing(second.briefing)).toBeNull();
+    // Admission dispatches it on engineer, and the job records it.
+    const seen: SpawnOptions[] = [];
+    const dispatch = new DispatchService({
+      ledger: h.ledger,
+      worktrees: new InMemoryWorktreePort(join(h.root, 'lanes-again'), h.ledger),
+      resolveTaskProfile: (name) => resolveTaskProfile(config, name, 'minion'),
+      isGameRepo: (repo) => gameRepos.includes(repo),
+      spawner: async (_role, options): Promise<AgentHandle> => { seen.push(options ?? {}); return fakeHandle('agent-again', []); },
+    });
+    h.db.handle.prepare("UPDATE pipeline_entries SET prerequisites = '[]' WHERE id = ?").run(second.id);
+    const admitting = new PipelineService({ ledger: h.ledger, dispatch, capacity: () => ({ capacity: 4, occupied: 0, queued: 0, available: 4 }) });
+    runs.push(() => admitting.dispose());
+    admitting.schedule();
+    await admitting.whenIdle();
+    expect(h.ledger.getPipelineEntry(second.id)?.state).toBe('admitted');
+    const engineer = resolveTaskProfile(config, 'engineer', 'minion');
+    expect(persistedTaskProfile(h.ledger, second.id)).toEqual(engineer);
+    expect(seen.find((options) => options.cwd?.endsWith(`job-${second.id}`) === true)).toMatchObject({ taskProfile: 'engineer', runtimeId: engineer.runtime, model: engineer.model, thinkingLevel: engineer.thinkingLevel });
+  });
+
+  it('refuses by name, never as "interrupted", a hand-over whose task profile the pipeline cannot run (#799)', async () => {
+    const gameRepos: string[] = [];
+    // Config here cannot run engineer.
+    const choices = heistProfileChoices(configWith('')).filter((choice) => choice.profile !== 'engineer');
+    const h = await handoffFixture({ gameDev: { repos: gameRepos, profileChoices: choices } });
+    const planId = h.agreedPlan('pantry', pantryPalAgreedDocument(), [], false);
+    expect((await h.approve(planId, ['shared-list'])).status).toBe(200);
+    gameRepos.push('pantry');
+    const first = entriesByHeist(h).get('shared-list')!;
+    h.db.handle.prepare("UPDATE pipeline_entries SET state = 'failed' WHERE id = ?").run(first.id);
+    const entries = h.ledger.listPipelineEntries().length;
+    const refused = await h.approve(planId, ['shared-list']);
+    expect(refused.status).toBe(409);
+    expect(refused.body).toMatchObject({ error: 'build_refused' });
+    expect(String(refused.body['detail'])).toMatch(/^GC cannot hand the heists of Pantry Pal over: unknown task profile "engineer"/u);
+    // Nothing of it was written; the same approval meets the same refusal.
+    expect(h.ledger.listPipelineEntries()).toHaveLength(entries);
+    expect((await h.approve(planId, ['shared-list'])).status).toBe(409);
   });
 
   it('takes a board approval that releases a heist with no profile only with the profile the board sends', async () => {
@@ -1201,7 +1264,7 @@ thinking_level = "low"
     });
   });
 
-  it('respawns a job whose profile came from its request on the record: fix directive, directive progress and supervisor restart', async () => {
+  it('respawns a job whose profile came from its request on the record: fix directive, directive progress and supervisor restart, even once its repository leaves game mode', async () => {
     const s = profileScene();
     await (await s.dispatcher().dispatch({ jobId: 'job-look', repoPath: s.repoPath, title: 'Look', briefing: 'Render the looks.', profile: 'designer' })).settled;
     const recorded = { runtimeId: 'pi', model: 'astern/astra', thinkingLevel: 'high', taskProfile: 'designer' };
@@ -1225,19 +1288,62 @@ thinking_level = "low"
     // Directive progress (checkpoint recovery) passes the job's contract
     // snapshot, the same prose: the record decides.
     expect(taskProfileSpawnOptions(s.ledger, 'job-look', 'Render the looks.\n\nAmendment 1: warmer.')).toEqual(recorded);
-    // Supervisor restart: the job's repository is a game repository.
-    expect(restartTaskProfileSpawnOptions(s.ledger, (repo) => isGameRepo(s.config, repo), 'job-look')).toEqual(recorded);
+    // Supervisor restart: the same record.
+    expect(restartTaskProfileSpawnOptions(s.ledger, 'job-look')).toEqual(recorded);
+
+    // The repository leaves game mode: every path still respawns the job on
+    // its record, restarts included (the record is the authority).
+    const software = loadConfig({ GRU_COMMAND_HOME: tempDir() }, '/home/tester', `managed_repos = ["game-fixture"]\n`);
+    expect(isGameRepo(software, 'game-fixture')).toBe(false);
+    expect(restartTaskProfileSpawnOptions(s.ledger, 'job-look')).toEqual(recorded);
+    expect(taskProfileSpawnOptions(s.ledger, 'job-look', 'Render the looks.')).toEqual(recorded);
 
     // A game job dispatched before profiles were required has no record and
-    // keeps role config; a software job reads nothing past its row.
+    // keeps role config; so does a software job.
     s.ledger.addJob({ id: 'job-before', repo: 'game-fixture', title: 'Before', briefing: 'Old work.' });
-    expect(restartTaskProfileSpawnOptions(s.ledger, (repo) => isGameRepo(s.config, repo), 'job-before')).toEqual({});
+    expect(restartTaskProfileSpawnOptions(s.ledger, 'job-before')).toEqual({});
     expect(taskProfileSpawnOptions(s.ledger, 'job-before', 'Old work.')).toEqual({});
     s.ledger.addJob({ id: 'job-app', repo: 'ordinary', title: 'App', briefing: 'App work.' });
-    const reads = vi.spyOn(s.ledger, 'latestJobEvent');
-    expect(restartTaskProfileSpawnOptions(s.ledger, (repo) => isGameRepo(s.config, repo), 'job-app')).toEqual({});
-    expect(reads).not.toHaveBeenCalled();
-    reads.mockRestore();
+    expect(restartTaskProfileSpawnOptions(s.ledger, 'job-app')).toEqual({});
+    expect(restartTaskProfileSpawnOptions(s.ledger, 'job-missing')).toEqual({});
+  });
+});
+
+describe('#799 production wiring in main.ts', () => {
+  it('wires the enqueue door, the dispatcher\'s profiles, every internal fallback and the restart record into main.ts', () => {
+    const main = readFileSync(join(process.cwd(), 'src', 'main.ts'), 'utf8');
+    /** The block a construction opens, up to its closing line. */
+    const block = (start: string, end = '\n  });'): string => {
+      const at = main.indexOf(start);
+      expect(at, start).toBeGreaterThanOrEqual(0);
+      expect(main.indexOf(start, at + 1), `${start} is unique`).toBe(-1);
+      return main.slice(at, main.indexOf(end, at));
+    };
+    // The enqueue door: without it every new game entry is admitted on role config.
+    const pipeline = block('  pipeline = new PipelineService({');
+    for (const line of [
+      'taskProfiles: {',
+      'isGameRepo: (repo) => isGame(repo),',
+      "resolve: (profileName) => resolveTaskProfile(config, profileName, 'minion'),",
+      'nameable: () => nameableTaskProfiles(config),',
+    ]) expect(pipeline, line).toContain(line);
+    const dispatcher = block('  const dispatcher = new DispatchService({');
+    for (const line of [
+      "resolveTaskProfile: (profileName) => resolveTaskProfile(config, profileName, 'minion'),",
+      'nameableTaskProfiles: () => nameableTaskProfiles(config),',
+      'isGameRepo: (repoName) => isGame(repoName),',
+    ]) expect(dispatcher, line).toContain(line);
+    // Every internal dispatcher names its fallback.
+    expect(block('  dispatchFixHeist = (input) => dispatcher.dispatch({')).toContain('fallbackProfile: DEFAULT_BUILD_HEIST_PROFILE,');
+    expect(block('  dispatchOnboardingHeist = (input) => dispatcher.dispatch({')).toContain('fallbackProfile: DEFAULT_BUILD_HEIST_PROFILE,');
+    expect(block('    intakeSlicing: new IntakeSlicingService({', '\n    }),')).toContain('dispatch: (input) => dispatcher.dispatch({ ...input, fallbackProfile: DEFAULT_BUILD_HEIST_PROFILE }),');
+    expect(block('  const briefingReview = new BriefingReviewService({')).toContain('dispatch: (input) => dispatcher.dispatch({ ...input, fallbackProfile: REVIEWER_PROFILE }),');
+    // Intake asks the same lookup (an intake heist in a game repository runs on engineer).
+    expect(block('  const intake = new IntakeService({')).toContain('isGameRepo: (repoPath) => isGame(basename(repoPath)),');
+    // A supervisor restart respawns on the job's record.
+    expect(main).toContain('taskProfileSpawnOptionsFor: (jobId) => restartTaskProfileSpawnOptions(ledger, jobId),');
+    expect(DEFAULT_BUILD_HEIST_PROFILE).toBe('engineer');
+    expect(REVIEWER_PROFILE).toBe('reviewer');
   });
 });
 

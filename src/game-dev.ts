@@ -434,19 +434,18 @@ export interface TaskProfileSpawnOptions {
   readonly taskProfile?: string;
 }
 
-/** A supervisor restart's task-profile spawn options for a job (#799): a
- * job in a game repository respawns on its recorded assignment
- * (`taskProfileSpawnOptions`); a software job reads nothing past its row,
- * and a game job dispatched before profiles were required stays on role
- * config. */
+/** A supervisor restart's task-profile spawn options for a job (#799): the
+ * job's recorded assignment, as a fix directive or directive progress
+ * respawns it (`taskProfileSpawnOptions`), whether or not its repository is
+ * still a game repository: the record is the authority. A job with no
+ * record (software, or a game job dispatched before profiles were required)
+ * stays on role config. One indexed event read per restart. */
 export function restartTaskProfileSpawnOptions(
-  ledger: ProfileEventLedger & Pick<LedgerApi, 'getJob' | 'getJobWithBriefing'>,
-  isGameRepo: (repo: string) => boolean,
+  ledger: ProfileEventLedger & Pick<LedgerApi, 'getJobWithBriefing'>,
   jobId: string,
 ): TaskProfileSpawnOptions {
-  const job = ledger.getJob(jobId);
-  if (job === null || !isGameRepo(job.repo)) return {};
-  return taskProfileSpawnOptions(ledger, jobId, ledger.getJobWithBriefing(jobId)?.briefing ?? null);
+  const job = ledger.getJobWithBriefing(jobId);
+  return job === null ? {} : taskProfileSpawnOptions(ledger, jobId, job.briefing);
 }
 
 /** Spawn options carrying the job's recorded task profile. The recorded

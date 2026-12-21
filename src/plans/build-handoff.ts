@@ -4,6 +4,7 @@ import type { IntakeService } from '../intake/service.js';
 import { INTAKE_MAX_AGGREGATE_BYTES } from '../intake/sources.js';
 import { canonical, digest, IntakeError, type FrozenIntakeEntry, type Proposal, type Snapshot } from '../intake/types.js';
 import type { PipelineService } from '../dispatch/pipeline.js';
+import { TaskProfileError } from '../game-dev.js';
 import type { LedgerApi } from '../ledger/api.js';
 import type { PipelineEntryRecord } from '../ledger/pipeline.js';
 import type { LogLevel } from '../logger.js';
@@ -1140,7 +1141,8 @@ export function createBuildHandoff(options: BuildHandoffOptions): BuildHandoff {
       }
       // Only a heist this approval hands over for the first time needs a
       // profile: work handed over before the repository turned game-dev
-      // keeps the role settings it was given.
+      // needs none, and when it is handed over again its entry runs on
+      // engineer (#799, `freezeDecision`).
       const missing = build.heists.filter((heist) => selected.has(heist.key) && handoverOf(state, baselineIdentities, heist.key) === 'new' &&
         (profileOverrides[heist.key] ?? heist.profile) === undefined);
       if (missing.length > 0) {
@@ -1472,6 +1474,12 @@ function interrupted(error: unknown, planName: string): unknown {
   // reworded, withdrawn, answered, or its releases gone): the answer and
   // every hand-over roll back, and the refusal goes back in its own words.
   if (error instanceof PlanError && ['question_changed', 'question_withdrawn', 'question_answered', 'question_not_found', 'plan_invalid', 'plan_board_releases'].includes(error.code)) return error;
+  // The pipeline refused a heist's task profile (#799): approving again
+  // meets the same refusal, so it is a refusal in its own words, never
+  // "interrupted".
+  if (error instanceof TaskProfileError) {
+    return new BuildHandoffError('build_refused', `GC cannot hand the heists of ${planName} over: ${error.message}`, { profile: error.profile }, undefined, error);
+  }
   return new BuildHandoffError('build_interrupted', BUILD_REFUSAL_WORDS.interrupted(), {}, undefined, error);
 }
 

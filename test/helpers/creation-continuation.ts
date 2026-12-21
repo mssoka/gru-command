@@ -15,7 +15,7 @@ import { DispatchService, type DispatchServiceOptions } from '../../src/dispatch
 import { createDispatchServer } from '../../src/dispatch/server.js';
 import type { BriefingReviewService } from '../../src/briefing-review/service.js';
 import type { WaveRunner } from '../../src/dispatch/perkins.js';
-import type { AgentHandle } from '../../src/runtime/types.js';
+import type { AgentHandle, SpawnOptions } from '../../src/runtime/types.js';
 import type { LogLevel } from '../../src/logger.js';
 import { repositoryGitEnv } from '../../src/dispatch/perkins-review/artifacts.js';
 import { WorktreeManager, type WorktreeManagerOptions } from '../../src/worktrees/manager.js';
@@ -310,15 +310,18 @@ export async function httpHarness(h: HarnessSource, options: HarnessOptions = {}
   const config = loadConfig({ GRU_COMMAND_HOME: configDir }, '/home/tester');
   const prompts: string[] = [];
   const spawns: string[] = [];
+  /** What each spawn was asked for (#799: its task profile). */
+  const spawnOptions: SpawnOptions[] = [];
   const disposed: string[] = [];
   const dispatch = new DispatchService({
     ledger: h.ledger,
     worktrees: h.worktrees,
     ...options.service,
-    spawner: async () => {
+    spawner: async (_role, asked) => {
       if (options.spawnFailure !== undefined) throw options.spawnFailure;
       const id = `fixture-minion-${spawns.length + 1}`;
       spawns.push(id);
+      spawnOptions.push(asked ?? {});
       options.afterSpawn?.();
       return fakeHandle(id, prompts, {
         disposed, ...(options.prompt === undefined ? {} : { prompt: options.prompt }), ...(options.health === undefined ? {} : { health: options.health }),
@@ -342,7 +345,7 @@ export async function httpHarness(h: HarnessSource, options: HarnessOptions = {}
     if (index >= 0) servers.splice(index, 1);
     await closeServer(running);
   };
-  return { base: `http://127.0.0.1:${address.port}`, dispatch, ledger: h.ledger, worktrees: h.worktrees, prompts, spawns, disposed, repo: h.repo, jobId: h.job.id, inspection: h.inspection ?? null, stop };
+  return { base: `http://127.0.0.1:${address.port}`, dispatch, ledger: h.ledger, worktrees: h.worktrees, prompts, spawns, spawnOptions, disposed, repo: h.repo, jobId: h.job.id, inspection: h.inspection ?? null, stop };
 }
 
 export type ContinuationHarness = Awaited<ReturnType<typeof httpHarness>>;

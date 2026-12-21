@@ -314,8 +314,15 @@ describe('intake exact explicit acceptance', () => {
     expect(persistedTaskProfile(h.ledger, entry!.id)?.profile).toBe('engineer');
     // The spawn follows the admission's lane set-up.
     await vi.waitFor(() => { expect(spawned.map((options) => options.taskProfile)).toContain('engineer'); });
-    // The entries accepted before run on role config, with no record.
-    for (const old of frozen.entries) expect(h.ledger.latestJobEvent(old.id, JOB_TASK_PROFILE_EVENT)).toBeNull();
+    // The entries accepted before run on role config: admitted, spawned
+    // with no task profile, no record.
+    for (const old of frozen.entries) {
+      expect(h.ledger.getPipelineEntry(old.id)?.state).toBe('admitted');
+      await vi.waitFor(() => { expect(spawned.some((options) => options.cwd?.endsWith(`job-${old.id}`) === true)).toBe(true); });
+      const options = spawned.find((candidate) => candidate.cwd?.endsWith(`job-${old.id}`) === true)!;
+      expect([options.taskProfile, options.runtimeId, options.model]).toEqual([undefined, undefined, undefined]);
+      expect(h.ledger.latestJobEvent(old.id, JOB_TASK_PROFILE_EVENT)).toBeNull();
+    }
   });
   it('in a game repository, a heist that names its profile keeps it in its briefing, and one this service cannot run is refused before recording, saying what to change in the plan (#799)', async () => {
     const h = await fixture();

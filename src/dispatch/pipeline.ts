@@ -276,13 +276,14 @@ export class PipelineService {
    * ACCEPTANCE receipt (the frozen matrix: "the same receipt except
    * `duplicate: true`") — live state is the readback endpoint's job, never
    * a mutated receipt. */
-  enqueue(input: PipelineEnqueueInput, internal: { readonly acceptedWithoutProfile?: true } = {}): PipelineEnqueueReceipt {
-    // A replay or a conflict is the ledger's to answer; only a new entry
-    // passes the door's profile check. `acceptedWithoutProfile` is intake's
-    // replay of an approval recorded before a profile was required of its
-    // entries (the HTTP route never sets it): only the missing-profile
-    // refusal is skipped.
-    if (this.opts.ledger.getPipelineEntry(input.id) === null) this.admitProfile(input, internal.acceptedWithoutProfile === true);
+  enqueue(input: PipelineEnqueueInput, internal: { readonly recordedApproval?: true } = {}): PipelineEnqueueReceipt {
+    // The door judges an entry id not accepted yet; an id already accepted
+    // is not judged again, so its replay or changed body gets the ledger's
+    // answer. `recordedApproval` is intake's replay of an approval it has
+    // recorded (the HTTP route never sets it): that record is frozen, so
+    // the door does not judge its entries at all; admission re-checks each
+    // one and fails it loudly if dispatch refuses it.
+    if (internal.recordedApproval !== true && this.opts.ledger.getPipelineEntry(input.id) === null) this.admitProfile(input);
     const { record, created } = this.opts.ledger.enqueuePipelineEntry(input);
     // With the bus wired, the durable pipeline.enqueued event IS the
     // trigger (it fired inside the transaction above); a second explicit
@@ -308,10 +309,10 @@ export class PipelineService {
    * entry that names none (an entry is top-level: no parent, no fallback).
    * Admission still re-checks, as config may change meanwhile. */
   checkEnqueue(input: PipelineEnqueueInput): void {
-    this.admitProfile(input, false);
+    this.admitProfile(input);
   }
 
-  private admitProfile(input: PipelineEnqueueInput, acceptedWithoutProfile: boolean): void {
+  private admitProfile(input: PipelineEnqueueInput): void {
     const repo = input.repoPath.split('/').filter(Boolean).pop() ?? input.repoPath;
     const named = namedDispatchProfile(input.id, input.profile, input.briefing);
     const port = this.opts.taskProfiles;
@@ -325,7 +326,7 @@ export class PipelineService {
     }
     unnamedGameProfile({
       jobId: input.id, repo, deliverable: undefined, parentJobId: undefined,
-      parentAssignment: () => null, fallbackProfile: undefined, acceptedWithoutProfile, nameable: port.nameable,
+      parentAssignment: () => null, fallbackProfile: undefined, nameable: port.nameable,
     });
   }
 

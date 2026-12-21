@@ -16,6 +16,7 @@ import {
   restartService, retainedFixture, routeHarness, syntheticRetained, TOKEN, waitForState,
 } from './helpers/creation-continuation.js';
 import { makeFixtureRepo } from './helpers/fixture-repo.js';
+import { JOB_TASK_PROFILE_EVENT, taskProfileEventPayload } from '../src/game-dev.js';
 
 afterEach(cleanupContinuationFixtures);
 
@@ -637,6 +638,37 @@ describe('same-job retained initial-creation continuation', () => {
     expect(refused.status).toBe(409);
     expect(refused.body['readback']).toMatchObject({ state: 'refused', reason: expect.stringMatching(/amended contract/u) });
     expect(api.prompts).toHaveLength(1);
+  });
+
+  it('continues a game job on its recorded profile, and one created before profiles were required on role config, never refusing it (#799)', async () => {
+    const h = managerFixture('continuation-game');
+    const designer = { profile: 'designer', runtime: 'pi', model: 'astern/astra', thinkingLevel: 'high' } as const;
+    // Interrupted after addJob, its assignment recorded.
+    const { job } = syntheticRetained(h, 'continuation-game-designer');
+    h.ledger.appendCustomEvent({ kind: JOB_TASK_PROFILE_EVENT, jobId: job.id, payload: taskProfileEventPayload(designer) });
+    // Created before game task profiles were required: no record.
+    const { job: legacy } = syntheticRetained(h, 'continuation-game-legacy');
+    const resolved: string[] = [];
+    const api = await httpHarness({ ...h, job }, {
+      service: {
+        isGameRepo: () => true,
+        resolveTaskProfile: (name) => { resolved.push(name); return { profile: name, runtime: 'claude-code', model: 'opus', thinkingLevel: 'default' }; },
+      },
+    });
+    expect((await request(api.base, 'POST', { job_id: job.id, request_id: 'game-designer' })).status).toBe(202);
+    await waitForState(api.base, job.id, 'game-designer', 'delivered');
+    expect(api.spawnOptions[0]).toMatchObject({ taskProfile: 'designer', runtimeId: 'pi', model: 'astern/astra', thinkingLevel: 'high' });
+    // Reused as recorded, never resolved again.
+    expect(resolved).toEqual([]);
+    expect(h.ledger.listJobEventsByKinds(job.id, [JOB_TASK_PROFILE_EVENT])).toHaveLength(1);
+
+    expect((await request(api.base, 'POST', { job_id: legacy.id, request_id: 'game-legacy' })).status).toBe(202);
+    await waitForState(api.base, legacy.id, 'game-legacy', 'delivered');
+    expect(api.spawnOptions).toHaveLength(2);
+    expect(api.spawnOptions[1]?.taskProfile).toBeUndefined();
+    expect(api.spawnOptions[1]?.runtimeId).toBeUndefined();
+    expect(h.ledger.latestJobEvent(legacy.id, JOB_TASK_PROFILE_EVENT)).toBeNull();
+    expect(resolved).toEqual([]);
   });
 
   it('refuses changed retained fences while preserving the foreign ref and original receipt', async () => {

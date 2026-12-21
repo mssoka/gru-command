@@ -1175,12 +1175,13 @@ async function main(): Promise<number> {
     // #680 M2: a provider policy stop an earlier process left unproven is
     // discharged once OS evidence proves its producer gone (#464 ruling).
     policyProducerExitPass: () => registry.policyProducerExitPass(),
-    // Game-dev jobs keep their recorded task profile across supervision
+    // A job with a recorded task profile keeps it across supervision
     // restarts (#799: the record is the authority, the briefing need not
-    // name it); software jobs read nothing more, and a game job dispatched
-    // before profiles were required stays on role config. A repository GC
-    // created for a game plan counts before config lists it.
-    taskProfileSpawnOptionsFor: (jobId) => restartTaskProfileSpawnOptions(ledger, isGame, jobId),
+    // name it), as fix directives and directive progress respawn it, even
+    // once its repository leaves game mode; a job with no record (software,
+    // or a game job dispatched before profiles were required) stays on role
+    // config.
+    taskProfileSpawnOptionsFor: (jobId) => restartTaskProfileSpawnOptions(ledger, jobId),
     // A stall must name its cause: a watchdog thread captures what the main
     // thread is doing while its heartbeat is silent, and the supervisor adds
     // it to the stall record. Supervision off = no stall detection, so no

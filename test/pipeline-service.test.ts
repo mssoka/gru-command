@@ -8,7 +8,7 @@ import type { BriefingReviewProvenance } from '../src/briefing-review/gate.js';
 import { BRIEFING_REVIEW_CAP_ROUTE, lensJobId, type BriefingReviewLens, type BriefingReviewStage, type BriefingReviewTier } from '../src/briefing-review/types.js';
 import { DispatchService } from '../src/dispatch/service.js';
 import { EventBus } from '../src/events/bus.js';
-import { LedgerApi } from '../src/ledger/api.js';
+import { LedgerApi, PipelineConflictError } from '../src/ledger/api.js';
 import { LedgerDb, MIGRATIONS } from '../src/ledger/db.js';
 import { TaskProfileError, TaskProfileMissingError, type ResolvedTaskProfile } from '../src/game-dev.js';
 import type { PipelineCapacityView } from '../src/ledger/pipeline.js';
@@ -1668,6 +1668,10 @@ describe('pipeline task profiles (#799)', () => {
     h.service.enqueue({ id: 'old-a', repoPath: '/tmp/pp3d', title: 'Old', briefing: 'Old work.' });
     // The repository joins [game_dev] repos; new work there must name one.
     games.add('pp3d');
+    // An id already accepted is not judged again: its replay gets the
+    // acceptance receipt, and a changed body the ledger's conflict.
+    expect(h.service.enqueue({ id: 'old-a', repoPath: '/tmp/pp3d', title: 'Old', briefing: 'Old work.' })).toMatchObject({ entryId: 'old-a', duplicate: true, profile: null });
+    expect(() => h.service.enqueue({ id: 'old-a', repoPath: '/tmp/pp3d', title: 'Old', briefing: 'Changed work.' })).toThrow(PipelineConflictError);
     expect(() => h.service.enqueue({ id: 'new-a', repoPath: '/tmp/pp3d', title: 'New', briefing: 'New work.' })).toThrow(TaskProfileMissingError);
     h.service.enqueue({ id: 'new-b', repoPath: '/tmp/pp3d', title: 'New', briefing: 'New work.', profile: 'engineer' });
     h.capacity = { capacity: 4, occupied: 0, queued: 0, available: 4 };

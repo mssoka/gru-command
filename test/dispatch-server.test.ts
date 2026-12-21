@@ -2855,12 +2855,17 @@ describe('direct dispatch task profiles in a game repository (#799)', () => {
         error: 'task_profile_dispatch_failed', job_id: 'pp3d-spawn', job_status: job!.status, profile: 'designer', retry_authorized: false,
       });
       expect(String((failed.json as Record<string, unknown>).detail)).toMatch(new RegExp(`^job "pp3d-spawn" was created and is ${job!.status}: task profile "designer" could not resolve or spawn`, 'u'));
-      // The same request again: the job already existed, so the refusal is
-      // the dispatcher's own (no second "created").
+      // The assignment was recorded before the spawn failed: a resume of the
+      // blocked job reuses it as recorded.
+      expect(h.ledger.latestJobEvent('pp3d-spawn', 'job.task-profile')?.payload).toMatchObject({ profile: 'designer' });
+      // A profile refused on an id that already had a job is a refusal, never
+      // "was created": this call created nothing.
       const again = await call(h.port, 'POST', '/api/dispatch', {
-        job_id: 'pp3d-spawn', repo_path: repo.path, title: 'Look review', briefing: 'Render three looks.', deliverable: 'artifact', profile: 'designer',
+        job_id: 'pp3d-spawn', repo_path: repo.path, title: 'Look review', briefing: 'Render three looks.', deliverable: 'artifact', profile: 'animator',
       }, TOKEN);
-      expect((again.json as Record<string, unknown>).error).not.toBe('task_profile_dispatch_failed');
+      expect(again.status).toBe(422);
+      expect(again.json).toMatchObject({ error: 'task_profile_refused', profile: 'animator', retry_authorized: false });
+      expect(again.json).not.toHaveProperty('job_id');
     } finally {
       await h.close();
     }
