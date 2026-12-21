@@ -83,10 +83,12 @@ const GC = {
 };
 
 /** GC's check as a GC with #805 answers it (contract A1, A2): under the
- * owner asked, else the one GC remembers (the account unless a test says
- * otherwise); `owner` null when it refuses the owner asked. */
-function owned(name: string, asked: string | null, owners: PlanRepoCheckJson['owners'] = OWNERS, ownersNote: string | null = null, remembered = 'mona'): PlanRepoCheckJson {
-  const under = asked ?? remembered;
+ * owner asked, else the one GC remembers for that name (its marker's owner,
+ * from a test's `remembered`), else the account; `owner` null when it
+ * refuses the owner asked. */
+function owned(name: string, asked: string | null, owners: PlanRepoCheckJson['owners'] = OWNERS, ownersNote: string | null = null, remembered: Readonly<Record<string, string>> = {}): PlanRepoCheckJson {
+  const account = owners!.find((choice) => choice.kind === 'account')!.owner;
+  const under = asked ?? remembered[name] ?? account;
   if (!owners!.some((choice) => choice.owner === under)) return { ...check(name, false, GC.refused(under)), owner: null, owners, ownersNote };
   const words = under === 'mona' ? `GC will create a private repository, ${name}, on GitHub as mona, when you approve.` : `GC will create a private repository, ${name}, on GitHub under ${under}, as mona, when you approve.`;
   return { ...check(name, true, words), owner: under, owners, ownersNote };
@@ -190,7 +192,7 @@ describe('the repository GC creates, before the press', () => {
 });
 
 describe('who the repository belongs to (#805)', () => {
-  it('offers no choice to an owner with no organisations: the row and the words are as before, and GC\'s answer is never sent back', async () => {
+  it('offers no choice to an owner with no organisations: the row and the words are as before; the first check names no owner, later ones carry GC\'s', async () => {
     vi.useFakeTimers();
     const r = rig(async (name, _host, owner) => owned(name, owner, [OWNERS[0]!]));
     r.draw();
@@ -199,11 +201,11 @@ describe('who the repository belongs to (#805)', () => {
     expect(r.$<HTMLSelectElement>('#plan-new-repo-owner').options).toHaveLength(0);
     expect(r.$('#plan-new-repo-sentence').textContent).toBe('GC will create a private repository, pantry-pal, on GitHub as mona, when you approve.');
     expect(r.$('#plan-new-repo-owners-note').hidden).toBe(true);
-    // A name typed after names no owner: GC chose the account, and goes on
-    // choosing (after a gh account switch, its words name the sign-in).
+    expect(r.actions.checkRepository).toHaveBeenCalledWith('pantry-pal', null, null);
+    // A name typed after carries the owner GC named: the account.
     r.$('#plan-new-repo-name').dispatchEvent(new Event('input'));
     await vi.advanceTimersByTimeAsync(400);
-    expect(r.actions.checkRepository).toHaveBeenLastCalledWith('pantry-pal', 'github.com', null);
+    expect(r.actions.checkRepository).toHaveBeenLastCalledWith('pantry-pal', 'github.com', 'mona');
     r.$('.plan-waves__go').click();
     await vi.runAllTimersAsync();
     // The press names the owner GC's ready check named: the account.
@@ -250,9 +252,10 @@ describe('who the repository belongs to (#805)', () => {
     expect(r.actions.approveBuild).toHaveBeenCalledWith(expect.objectContaining({ repository: { name: 'cattery', host: 'github.com', owner: 'octo-org' } }));
   });
 
-  it('shows the owner GC remembers (a press refused under octo-org, then a reload) without sending it back, and the press goes there', async () => {
+  it('shows the owner GC remembers (a press refused under octo-org, then a reload); another name typed stays under it, and the press goes there', async () => {
     vi.useFakeTimers();
-    const r = rig(async (name, _host, owner) => owned(name, owner, OWNERS, null, 'octo-org'));
+    // GC remembers octo-org for the name it was refused under, and only that.
+    const r = rig(async (name, _host, owner) => owned(name, owner, OWNERS, null, { 'pantry-pal': 'octo-org' }));
     r.draw();
     await vi.runAllTimersAsync();
     expect(r.actions.checkRepository).toHaveBeenLastCalledWith('pantry-pal', null, null);
@@ -260,12 +263,15 @@ describe('who the repository belongs to (#805)', () => {
     expect(r.$('.plan-new-repo__owner-field').hidden).toBe(false);
     expect(pick.value).toBe('octo-org');
     expect(r.$('#plan-new-repo-sentence').textContent).toBe('GC will create a private repository, pantry-pal, on GitHub under octo-org, as mona, when you approve.');
-    // Check again and a name typed name no owner: GC goes on choosing.
+    // GC's words tell the owner to try another name: it is checked under
+    // octo-org, which GC remembers only for pantry-pal, so the repository
+    // never moves to the account by itself.
     const input = r.$<HTMLInputElement>('#plan-new-repo-name');
     input.value = 'cattery';
     input.dispatchEvent(new Event('input'));
     await vi.advanceTimersByTimeAsync(400);
-    expect(r.actions.checkRepository).toHaveBeenLastCalledWith('cattery', 'github.com', null);
+    expect(r.actions.checkRepository).toHaveBeenLastCalledWith('cattery', 'github.com', 'octo-org');
+    expect(r.$('#plan-new-repo-sentence').textContent).toBe('GC will create a private repository, cattery, on GitHub under octo-org, as mona, when you approve.');
     expect(pick.value).toBe('octo-org');
     r.$('.plan-waves__go').click();
     await vi.runAllTimersAsync();
@@ -286,7 +292,7 @@ describe('who the repository belongs to (#805)', () => {
     const hosts = [{ host: 'github.com', kind: 'github' as const, account: 'mona', problem: null }, { host: 'gitlab.com', kind: 'gitlab' as const, account: 'mona-lab', problem: null }];
     const lab = [{ owner: 'mona-lab', kind: 'account' as const }, { owner: 'kitchen/apps', kind: 'organisation' as const }];
     const r = rig(async (name, host, owner) => (host === 'gitlab.com'
-      ? { ...owned(name, owner, lab, null, 'mona-lab'), hosts, host: 'gitlab.com', account: 'mona-lab' }
+      ? { ...owned(name, owner, lab), hosts, host: 'gitlab.com', account: 'mona-lab' }
       : { ...owned(name, owner), hosts }));
     r.draw();
     await r.settle();
@@ -303,6 +309,11 @@ describe('who the repository belongs to (#805)', () => {
     expect(r.actions.checkRepository).toHaveBeenLastCalledWith('pantry-pal', 'gitlab.com', null);
     expect([...pick.options].map((option) => option.textContent)).toEqual(['mona-lab (your own account)', 'kitchen/apps']);
     expect(pick.value).toBe('mona-lab');
+    // A name typed after carries GitLab's answer, never GitHub's pick.
+    vi.useFakeTimers();
+    r.$('#plan-new-repo-name').dispatchEvent(new Event('input'));
+    await vi.advanceTimersByTimeAsync(400);
+    expect(r.actions.checkRepository).toHaveBeenLastCalledWith('pantry-pal', 'gitlab.com', 'mona-lab');
   });
 
   it('GC\'s note on a list that may be short shows under its sentence, also when the name is ready, and never holds Approve', async () => {
@@ -425,9 +436,16 @@ describe('who the repository belongs to (#805)', () => {
   });
 
   it('GC refuses the owner it remembers itself (nothing picked, GC names none): a blank to choose from, so the account can be chosen', async () => {
-    const r = rig(async (name, _host, owner) => owned(name, owner, [OWNERS[0]!], null, 'octo-org'));
+    const r = rig(async (name, _host, owner) => owned(name, owner, [OWNERS[0]!], null, { 'pantry-pal': 'octo-org' }));
     r.draw();
     await r.settle();
+    expect(r.$('#plan-new-repo-sentence').textContent).toBe(GC.refused('octo-org'));
+    // GC named none and nothing is picked: a name typed names none either.
+    vi.useFakeTimers();
+    r.$('#plan-new-repo-name').dispatchEvent(new Event('input'));
+    await vi.advanceTimersByTimeAsync(400);
+    vi.useRealTimers();
+    expect(r.actions.checkRepository).toHaveBeenLastCalledWith('pantry-pal', 'github.com', null);
     expect(r.$('#plan-new-repo-sentence').textContent).toBe(GC.refused('octo-org'));
     const pick = r.$<HTMLSelectElement>('#plan-new-repo-owner');
     expect(r.$('.plan-new-repo__owner-field').hidden).toBe(false);

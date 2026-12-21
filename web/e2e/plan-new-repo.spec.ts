@@ -373,15 +373,15 @@ test('who the repository belongs to: the owner picks an organisation, GC checks 
   await expect(pick).toBeVisible();
   await expect(pick.locator('option')).toHaveText(['mona (your own account)', 'octo-org', 'solarity-services', 'Zeta-Labs']);
   await expect(pick).toHaveValue('mona');
-  // Until the owner picks, no check names an owner, a name typed included:
-  // GC's answer is never sent back.
+  // The first check names no owner, so GC answers with its own; a name
+  // typed after carries the owner the picker shows.
   const sentence = block.locator('#plan-new-repo-sentence');
   await block.locator('#plan-new-repo-name').fill('pantry-pal-2');
   await expect(sentence).toHaveText('GC will create a private repository, pantry-pal-2, on GitHub as mona, when you approve.');
   await block.locator('#plan-new-repo-name').fill('pantry-pal');
   await expect(sentence).toHaveText('GC will create a private repository, pantry-pal, on GitHub as mona, when you approve.');
-  expect(asked.length).toBeGreaterThan(2);
-  expect(asked.every((owner) => owner === null)).toBe(true);
+  expect(asked[0]).toBeNull();
+  expect(asked.slice(-2)).toEqual(['mona', 'mona']);
   await expect(block.locator('.plan-new-repo__owner-field')).toContainText('Belongs to');
   await expect(block.locator('#plan-new-repo-sentence')).toHaveText('GC will create a private repository, pantry-pal, on GitHub as mona, when you approve.');
   // Chosen from the keyboard: Approve's redraw moves the block, and a real
@@ -488,7 +488,7 @@ for (const [width, height, name] of [[1440, 900, 'desktop'], [390, 844, 'phone']
   });
 }
 
-test('a press GitHub refused in an organisation, then a reload: GC remembers the organisation, the page shows it without sending it back, and Try again goes there (#805, A2)', async ({ page }) => {
+test('a press GitHub refused in an organisation, then a reload: GC remembers the organisation, and another name typed stays under it and goes there (#805, A2)', async ({ page }) => {
   await control(page, '/__plan-new-repo?slow=0');
   await control(page, '/__plan-new-repo-owners?orgs=octo-org,solarity-services');
   await agreedPlan(page);
@@ -509,12 +509,19 @@ test('a press GitHub refused in an organisation, then a reload: GC remembers the
   await openBuild(page);
   await expect(block.locator('#plan-new-repo-sentence')).toHaveText('GC will create a private repository, pantry-pal, on GitHub under octo-org, as mona, when you approve.');
   await expect(pick).toHaveValue('octo-org');
-  expect(asked.length).toBeGreaterThan(0);
-  expect(asked.every((owner) => owner === null)).toBe(true);
+  expect(asked[0]).toBeNull();
+  expect(asked.slice(1).every((owner) => owner === 'octo-org')).toBe(true);
   await expect(approve.locator('.plan-waves__go')).toHaveText('Try again');
+  // GC's words allow another name: GC remembers octo-org for pantry-pal
+  // alone, so the new name's check carries it, and nothing moves to mona.
+  await block.locator('#plan-new-repo-name').fill('pantry-pal-2');
+  await expect(block.locator('#plan-new-repo-sentence')).toHaveText('GC will create a private repository, pantry-pal-2, on GitHub under octo-org, as mona, when you approve.');
+  expect(asked.at(-1)).toBe('octo-org');
+  await expect(pick).toHaveValue('octo-org');
+  await expect(approve.locator('.plan-waves__go')).toHaveText('Approve');
   const press = page.waitForRequest((request) => request.method() === 'POST' && request.url().endsWith('/build/approve'));
   await approve.locator('.plan-waves__go').click();
-  expect((await press).postDataJSON().repository).toEqual({ name: 'pantry-pal', host: 'github.com', owner: 'octo-org' });
+  expect((await press).postDataJSON().repository).toEqual({ name: 'pantry-pal-2', host: 'github.com', owner: 'octo-org' });
   await expect(page.locator('#plan-build .plan-waves__approved')).toContainText('The build plan for Pantry Pal was approved.');
 });
 
