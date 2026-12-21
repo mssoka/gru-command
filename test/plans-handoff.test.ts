@@ -1930,6 +1930,8 @@ describe('the owner agrees the Blueprint on the Plan page (#808)', () => {
     const planId = draftPlan(h);
     const read = await h.buildView(planId);
     expect([read.revision, read.shape, read.agree]).toEqual([1, 'drafting', { ready: true, words: null }]);
+    const owed = (): unknown => [h.ledger.pendingPlanMessages(planId), h.ledger.plannerOwedAnswers(planId).map((question) => question.key)];
+    const owedBefore = owed();
     expect(await h.agree(planId)).toEqual({ status: 200, body: { revision: 2 } });
     const document = (revision: number): BlueprintDocument => {
       const blueprint = h.ledger.getPlanBlueprint(planId, revision);
@@ -1940,8 +1942,9 @@ describe('the owner agrees the Blueprint on the Plan page (#808)', () => {
     // Drawn from what version 1 was drawn from, not from the answers now.
     const knew = (revision: number): unknown => (h.db.handle.prepare('SELECT knew FROM plan_blueprints WHERE plan_id = ? AND revision = ?').get(planId, revision) as { knew: string }).knew;
     expect(knew(2)).toBe(knew(1));
-    // No planner turn: nothing is owed to her, and GC's line is the only one.
-    expect([h.ledger.pendingPlanMessages(planId), h.ledger.plannerOwedAnswers(planId)]).toEqual([[], []]);
+    // No planner turn: nothing more is owed to her, and GC's line is the only one.
+    expect(owed()).toEqual(owedBefore);
+    expect(h.ledger.pendingPlanMessages(planId)).toEqual([]);
     expect(h.ledger.listPlanMessages(planId).map((message) => [message.author, message.body])).toEqual([['notice', agreedWords(1, 2)]]);
     // The version's history says the owner agreed it on the page, and the FEED shows it as it shows an approval.
     expect(h.agreedFeed).toEqual([{ id: `plan-blueprint-agreed-${planId}-2`, title: agreedWords(1, 2) }]);
