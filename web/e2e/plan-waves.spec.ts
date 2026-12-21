@@ -249,7 +249,7 @@ test('every refusal is shown in its own words beside Approve, with the next step
     ['build_owner_only', 'Only the owner approves a build plan, on the Plan page. Tell them it is ready.', null],
     ['planner_working', 'Margo is working on Pantry Pal right now. Approve once she has finished, so the plan you approve is the one you read.', null],
     ['build_no_repository', 'Pantry Pal has no repository yet: name it on the Plan page, and GC creates it when you approve.', null],
-    ['build_not_ready', 'Version 4 of Pantry Pal is still a draft: agree the Blueprint with Margo first, then approve its build plan.', null],
+    ['build_not_ready', 'Version 4 of Pantry Pal is still a draft: agree the Blueprint first, on the Plan page or with Margo, then approve its build plan.', null],
     ['build_stale', 'Shared list changed in the queue a moment ago: read the plan again, then approve.', 'The build plan below says how each heist stands now: read it, then approve what is left.'],
     ['build_newer', 'Margo wrote version 5 after version 4, the one you read: she changed Live updates. Read version 5, then approve it.', 'The build plan below is the newest version now: read it, then approve it.', 'build_stale'],
     ['build_changed', 'This is not the build plan of version 4 as GC keeps it: read it again, then approve what you see.', 'The build plan below is the newest version now: read it, then approve it.'],
