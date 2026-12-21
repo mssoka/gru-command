@@ -62,6 +62,7 @@ import {
   approvalWords,
   agreeRefusal,
   agreeStanding,
+  answersOnlyMargoDraws,
   heldRefusal,
   isAgreeBodyRefusal,
   isBodyRefusal,
@@ -273,6 +274,16 @@ let planSeq = 0;
  * promise is already settled, so the turn does not wait at all. */
 let hold: { readonly promise: Promise<void>; readonly release: () => void } | null = null;
 let failNext = false;
+/** Her turns read the plan and reply but write no Blueprint (POST
+ * /__plan-write-nothing?on=1, off with on=0): the LLM's choice GC can't
+ * rule out, after which an answer given since the draft holds its
+ * agreement until she writes it again (#808 A6). */
+let writeNothing = false;
+/** Follow-up turns GC runs by itself for a plan since the owner last said
+ * or did something (`FOLLOW_UP_TURNS` in src/plans/planner.ts): two, then
+ * a notice and the page's retry row. */
+const MOCK_FOLLOW_UP_TURNS = 2;
+const followUps = new Map<string, number>();
 /** The build test controls (POST /__plan-build-*): the repository every
  * plan builds in, how many heists her build plan has, what each heist is
  * now (else worked out from the approvals), and a refusal for the next
@@ -352,13 +363,18 @@ function wakeIfDeckDone(entry: MockPlan): void {
 
 /** What her turn or the owner's retry still owes, as GC counts it
  * (`plannerOwedAnswers`): owner answers her last turn that ended well did
- * not read, and conflict answers no version is drawn from. Each card once. */
+ * not read, conflict answers no version is drawn from, and the answers
+ * that alone hold the newest draft's agreement, read or not (GC's
+ * `answersOnlyMargoDraws`, #808 A6). Each card once. */
 function owedAnswersOf(entry: MockPlan): readonly PlanQuestionJson[] {
   const unread = entry.questions.filter((question) => question.status === 'answered' && question.answeredBy === 'owner' && question.answer !== null
     && !conflictLeftAsIs(question.card, question.answer) && entry.dealt?.[question.key] !== JSON.stringify({ answer: question.answer, note: question.note })
     && !(question.card.board !== undefined && entry.approvedBoardAnswers?.[question.key] === question.answeredAt));
   const listed = new Set(unread.map((question) => question.key));
-  return [...unread, ...pendingConflicts(entry).filter((question) => !listed.has(question.key))];
+  const undrawn = pendingConflicts(entry).filter((question) => !listed.has(question.key));
+  for (const question of undrawn) listed.add(question.key);
+  const only = new Set(entry.record.status === 'planning' ? answersOnlyMargoDraws(agreeRead(entry)) : []);
+  return [...unread, ...undrawn, ...entry.questions.filter((question) => only.has(question.key) && !listed.has(question.key))];
 }
 
 /** Game-dev mode for the mock (POST /__plan-game-dev): off, profiles on
@@ -906,12 +922,16 @@ async function serveTurn(entry: MockPlan, mine: number): Promise<boolean> {
   const heard = owed(entry);
   const last = heard.at(-1);
   const first = entry.blueprint === null;
+  // Whether this turn writes the Blueprint: her first always does.
+  const writes = first || !writeNothing;
   const conflicts = first ? [] : pendingConflicts(entry);
   const answerNews = first ? [] : viewQuestions(entry).filter((question) => question.status === 'answered' && question.answer !== null && question.changedSinceBlueprint);
   // Agreed only when no card waits and the owner says they agree, as she
   // asks them to before she calls it settled.
   const agrees = !first && !entry.questions.some((question) => question.status === 'open') && heard.some((message) => /\bagree/iu.test(message.body));
-  const reply = first
+  const reply = !writes
+    ? 'I have read the plan as it stands.'
+    : first
     ? 'Got it. Before I draft more: who uses it first, and what goes wrong for them today? I have started the Blueprint and put two questions in your deck.'
     : conflicts.length > 0
       ? `The owner's answer to the conflict is in the Blueprint (version ${(entry.blueprint?.revision ?? 0) + 1}).`
@@ -931,7 +951,7 @@ async function serveTurn(entry: MockPlan, mine: number): Promise<boolean> {
     entry.turnRead = answersOf(entry);
     const opening = tallFlow ? { ...pantryPalDocument(last?.body ?? null), flow: pantryPalFamilyFlow() } : pantryPalDocument(last?.body ?? null);
     writeBlueprint(entry, todayShape === 'none' ? opening : { ...opening, sections: { ...(opening['sections'] as Record<string, unknown>), today: TODAY_TEXT[todayShape] } });
-  } else if (current !== null) {
+  } else if (current !== null && writes) {
     const notes = heard.map((message) => message.body.replaceAll('\n', ' ')).join(' / ');
     // An assumption the owner asked to change takes their words, as she
     // would reword it: a keep on its old words lapses.
@@ -969,8 +989,8 @@ async function serveTurn(entry: MockPlan, mine: number): Promise<boolean> {
       },
     });
   }
-  if (!first) closeNotes(entry);
-  if (!first) draftNext = false;
+  if (!first && writes) closeNotes(entry);
+  if (!first && writes) draftNext = false;
   emit(entry, { type: 'plan' });
   await say(entry, mine, reply);
   const held = hold;
@@ -1012,12 +1032,36 @@ async function drain(): Promise<void> {
     }
     if (mine !== generation) return;
     // A message sent while she replied: she answers it in a turn of its
-    // own, as the real planner's follow-up turn does (src/plans/planner.ts).
-    if (more && !queue.includes(next)) queue.push(next);
+    // own, as the real planner's follow-up turn does (src/plans/planner.ts),
+    // up to two such turns; then GC's notice, and the page's retry row.
+    if (more && !queue.includes(next)) {
+      const count = (followUps.get(next) ?? 0) + 1;
+      followUps.set(next, count);
+      const entry = plans.get(next);
+      if (count <= MOCK_FOLLOW_UP_TURNS) queue.push(next);
+      else if (entry !== undefined) {
+        record(entry, 'notice', followUpLimitWords(entry), null);
+        touch(entry);
+        emit(entry, { type: 'plan' });
+      }
+    }
   }
 }
 
+/** GC's notice at the follow-up limit (`followUpLimitWords` in
+ * src/plans/planner.ts), naming answers when no message waits. */
+function followUpLimitWords(entry: MockPlan): string {
+  const messages = owed(entry).length;
+  const answers = owedAnswersOf(entry).length;
+  if (messages === 0 && answers > 0) return `${answers === 1 ? 'Margo has not drawn your latest answer' : `Margo has not drawn your latest ${answers} answers`} into the plan yet. Try again when you are ready.`;
+  if (messages > 0 && answers > 0) return 'Margo has not answered your latest messages or drawn your latest answers into the plan yet. Try again when you are ready.';
+  return 'Margo has not answered your latest messages yet. Try again when you are ready.';
+}
+
 function enqueue(entry: MockPlan): void {
+  // The owner said or did something: the limit on turns that follow by
+  // themselves starts again, as GC's does.
+  followUps.delete(entry.record.id);
   if (running === entry.record.id || queue.includes(entry.record.id)) return;
   queue.push(entry.record.id);
   if (running !== null) emit(entry, { type: 'turn', ...turnOf(entry.record.id) });
@@ -4025,6 +4069,12 @@ export function planControl(path: string, query: URLSearchParams = new URLSearch
     draftNext = true;
     return true;
   }
+  if (path === '/__plan-write-nothing') {
+    const on = query.get('on');
+    if (on !== '1' && on !== '0') return false;
+    writeNothing = on === '1';
+    return true;
+  }
   if (path === '/__plan-build-merged-by') {
     const who = query.get('who');
     if (who !== 'owner' && who !== 'gc') return false;
@@ -4505,6 +4555,8 @@ export function resetPlans(): void {
   buildMergedBy = 'owner';
   buildCiReason = null;
   draftNext = false;
+  writeNothing = false;
+  followUps.clear();
   challengeHold?.release();
   challengeHold = null;
   researchWait?.release();

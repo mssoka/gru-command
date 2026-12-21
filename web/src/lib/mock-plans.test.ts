@@ -1274,12 +1274,13 @@ describe('the mock agree press, as GC answers it (#808 A1, A2, A4)', () => {
     await call('POST', `/api/plans/${planId}/questions/data-storage/answer`, { answer: { kind: 'your-call' }, cardRevision: 1 });
     const read = await build(planId);
     expect([read.agree?.ready, read.status?.summary.agreeable]).toEqual([false, false]);
-    // The first rule's code, and every rule's words: the card waiting, the
-    // answer since, and the step dashed on that card.
+    // The first rule's code, and every rule's words: the card waiting and
+    // the answer since. The step dashed on that card needs the same next
+    // version, so its own sentence is left out: one instruction, not two
+    // (A2 changed).
     expect(read.agree?.words).toBe(
       '“How do you two sign in?” waits for your answer: answer it, then agree the Blueprint. '
-      + 'Version 2 of Pantry Pal was drawn before your answer to “Where does the list live?”: agree the next version Margo writes from it. '
-      + 'Version 2 of Pantry Pal does not fit the plan as it stands now, so it can\'t be agreed as it is: ask Margo to write it again, then agree that.',
+      + 'Version 2 of Pantry Pal was drawn before your answer to “Where does the list live?”: agree the next version Margo writes from it.',
     );
     expect(await press(planId, { surface: 'plan-room', revision: read.revision, sha256: read.sha256 })).toEqual({ status: 409, body: { error: 'agree_cards_waiting', detail: read.agree?.words } });
     await call('POST', `/api/plans/${planId}/questions/sign-in/answer`, { answer: { kind: 'your-call' }, cardRevision: 1 });
@@ -1287,6 +1288,40 @@ describe('the mock agree press, as GC answers it (#808 A1, A2, A4)', () => {
     await turn(planId, 'Looks right.', 3);
     const next = await build(planId);
     expect([next.agree, next.status?.summary.agreeable]).toEqual([{ ready: true, words: null }, true]);
+  });
+
+  it('owes Margo an answer that alone holds the draft: her turns that write nothing are followed up twice, then GC\'s notice and the retry; her next version can be agreed (A6)', async () => {
+    const planId = await draftWithCards();
+    await answerCards(planId);
+    await turn(planId, 'Looks right.', 3);
+    expect((await build(planId)).status?.summary.agreeable).toBe(true);
+    // Her turns read the plan but write nothing (an LLM's choice). The
+    // owner changes an answer: no card waits, so she wakes at once.
+    await call('POST', '/__plan-write-nothing?on=1');
+    await call('POST', `/api/plans/${planId}/questions/sign-in/answer`, { answer: { kind: 'change', text: 'A four-digit code.' }, cardRevision: 1 });
+    const limit = 'Margo has not drawn your latest answer into the plan yet. Try again when you are ready.';
+    await expect.poll(async () => (await call<{ messages: readonly { author: string; body: string }[] }>('GET', `/api/plans/${planId}/messages`)).messages.some((message) => message.body === limit), { timeout: 10_000 }).toBe(true);
+    await idle(planId);
+    const after = await call<{ messages: readonly { author: string; body: string }[]; owed: number; owedAnswers: number }>('GET', `/api/plans/${planId}/messages`);
+    // Her wake and two follow-ups, each writing nothing; then GC's notice.
+    expect(after.messages.slice(-4).map((message) => [message.author, message.body])).toEqual([
+      ['planner', 'I have read the plan as it stands.'], ['planner', 'I have read the plan as it stands.'], ['planner', 'I have read the plan as it stands.'], ['notice', limit],
+    ]);
+    // Still version 3: the answer alone holds it, and is owed to her (GC's
+    // `answersOnlyMargoDraws`), so the page offers Ask her again.
+    expect([after.owed, after.owedAnswers]).toEqual([0, 1]);
+    const held = await build(planId);
+    expect([held.revision, held.agree, held.status?.summary.agreeable]).toEqual([3, { ready: false, words: 'Version 3 of Pantry Pal was drawn before your answer to “How do you two sign in?”: agree the next version Margo writes from it.' }, false]);
+    // The owner asks her again, and this time she writes. Her Blueprint
+    // reads as version 3 did, so it is version 3 sent again as it is (GC's
+    // same-document write): it now knows the answer, can be agreed, and
+    // nothing is owed.
+    await call('POST', '/__plan-write-nothing?on=0');
+    await call('POST', `/api/plans/${planId}/messages/retry`);
+    await expect.poll(async () => (await build(planId)).status?.summary.agreeable, { timeout: 5_000 }).toBe(true);
+    await idle(planId);
+    const drawn = await build(planId);
+    expect([drawn.revision, drawn.agree, (await call<Conversation>('GET', `/api/plans/${planId}/messages`)).owedAnswers]).toEqual([3, { ready: true, words: null }, 0]);
   });
 
   it('says another plan\'s turn nowhere in the view; the press refuses it naming that plan, answers a retry 200 even then, and tells open pages of the agreement (A1, A4)', async () => {
