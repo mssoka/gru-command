@@ -10,7 +10,9 @@ import { answerQuestions, forYouAct } from './for-you.js';
  * page and on FOR YOU, with Try again and Use another name; another name
  * then creates it and hands the heists over, and the set-up card says when
  * the host said CI can't run there. On a phone, one column and 44px
- * controls.
+ * controls. Who it belongs to (#805): with organisations
+ * (/__plan-new-repo-owners), the owner picks one, GC checks under it, and
+ * the press carries it; GC's note on a list that may be short.
  */
 
 const MOCK_TOKEN = process.env.GRU_MOCK_TOKEN ?? 'dev-token';
@@ -109,6 +111,16 @@ async function shot(page: Page, info: TestInfo, name: string): Promise<void> {
   });
   await page.screenshot({ path: info.outputPath('new-repo', `${name}.png`) });
 }
+
+/** The Build plan chapter again, after a reload (the dark theme). */
+async function openBuild(page: Page): Promise<void> {
+  if (await page.locator('#plan-show-doc').isVisible()) await page.locator('#plan-show-doc').click();
+  await page.locator('#plan-tab-build').click();
+  await expect(page.locator('#plan-tab-build')).toHaveAttribute('aria-selected', 'true');
+}
+
+/** GC's note when it can't read the organisations (#805): only the account. */
+const OWNERS_NOTE = "GC can't read your organisations on GitHub, so it offers only your own account. To see them, run `gh auth refresh -h github.com -s read:org`, then check again.";
 
 test.beforeEach(async ({ page }) => {
   await control(page, '/__reset');
@@ -315,3 +327,92 @@ test('on a phone the repository\'s name, its words, the line to run and Try agai
   }
   await shot(page, info, '7-phone-failed');
 });
+
+test('who the repository belongs to: the owner picks an organisation, GC checks under it, the focus stays on the picker, and the press carries it (#805)', async ({ page }, info) => {
+  await control(page, '/__plan-new-repo?slow=0&ci=off');
+  await control(page, '/__plan-new-repo-owners?orgs=solarity-services,octo-org');
+  await agreedPlan(page);
+  const approve = page.locator('#plan-build .plan-waves__approve');
+  const block = approve.locator('.plan-new-repo');
+  const pick = block.getByRole('combobox', { name: 'Who the new repository belongs to' });
+  // The account first, then its organisations by name; GC's answer picks the account.
+  await expect(pick).toBeVisible();
+  await expect(pick.locator('option')).toHaveText(['mona (your own account)', 'octo-org', 'solarity-services']);
+  await expect(pick).toHaveValue('mona');
+  await expect(block.locator('.plan-new-repo__owner-field')).toContainText('Belongs to');
+  await expect(block.locator('#plan-new-repo-sentence')).toHaveText('GC will create a private repository, pantry-pal, on GitHub as mona, when you approve.');
+  // Chosen from the keyboard: Approve's redraw moves the block, and a real
+  // browser drops the focus of a node it moves; the page gives it back.
+  await pick.focus();
+  const asked = page.waitForRequest((request) => request.url().includes('/build/repository?') && new URL(request.url()).searchParams.get('owner') === 'octo-org');
+  await pick.selectOption('octo-org');
+  expect(new URL((await asked).url()).searchParams.get('name')).toBe('pantry-pal');
+  await expect(block.locator('#plan-new-repo-sentence')).toHaveText('GC will create a private repository, pantry-pal, on GitHub under octo-org, as mona, when you approve.');
+  await expect(approve.locator('.plan-waves__why-wait')).toHaveText('');
+  await expect(pick).toBeFocused();
+  await shot(page, info, 'owner-1-organisation');
+  // The press names the owner GC's check named.
+  const press = page.waitForRequest((request) => request.method() === 'POST' && request.url().endsWith('/build/approve'));
+  await approve.locator('.plan-waves__go').click();
+  expect((await press).postDataJSON().repository).toEqual({ name: 'pantry-pal', host: 'github.com', owner: 'octo-org' });
+  await expect(page.locator('#plan-build .plan-waves__approved')).toHaveText('The build plan for Pantry Pal was approved. GC queued 6 heists: 1 can start now, 5 wait for others. A copy of the plan goes into the repository.');
+  // It was created under octo-org: the set-up card names it there.
+  await expect(page.locator('#plan-build .plan-waves__card[data-key="set-up"] .plan-waves__ci')).toHaveText('GitHub Actions is off for octo-org/pantry-pal, so its CI can\'t run and the set-up heist can\'t pass: turn Actions on in octo-org/pantry-pal\'s Settings, under Actions → General.');
+});
+
+for (const [width, height, name] of [[1440, 900, 'desktop'], [390, 844, 'phone']] as const) {
+  test(`who it belongs to at ${name} width, light and dark: the picker and GC's note fit, nothing sideways, no second scrollbar (#805)`, async ({ page }, info) => {
+    await page.setViewportSize({ width, height });
+    await control(page, '/__plan-new-repo?slow=0');
+    await control(page, '/__plan-new-repo-owners?orgs=octo-org,solarity-services');
+    await agreedPlan(page);
+    const approve = page.locator('#plan-build .plan-waves__approve');
+    const block = approve.locator('.plan-new-repo');
+    const pick = block.locator('#plan-new-repo-owner');
+    const fits = async (): Promise<void> => {
+      const [blockBox, fieldBox, nameBox] = await Promise.all([block.boundingBox(), block.locator('.plan-new-repo__owner-field').boundingBox(), block.locator('#plan-new-repo-name').boundingBox()]);
+      expect(fieldBox!.x).toBeGreaterThanOrEqual(blockBox!.x - 0.5);
+      expect(fieldBox!.x + fieldBox!.width).toBeLessThanOrEqual(blockBox!.x + blockBox!.width + 0.5);
+      // On a desk, beside the name; on a phone, under it, the picker 44px tall.
+      if (width === 390) {
+        expect(fieldBox!.y).toBeGreaterThanOrEqual(nameBox!.y + nameBox!.height);
+        expect((await pick.boundingBox())!.height).toBeGreaterThanOrEqual(44);
+      } else {
+        expect(Math.abs(fieldBox!.y + fieldBox!.height / 2 - (nameBox!.y + nameBox!.height / 2))).toBeLessThanOrEqual(2);
+      }
+      expect(await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)).toBeLessThanOrEqual(0);
+      await expect.poll(() => page.locator('#plan-chapter-panel').evaluate((node) => node.scrollWidth - node.clientWidth)).toBeLessThanOrEqual(0);
+      // No scrollbar of its own inside the Approve box.
+      expect(await block.evaluate((node) => [node, ...node.querySelectorAll('*')].filter((child) => child.scrollWidth > child.clientWidth + 1 && getComputedStyle(child).overflowX !== 'visible' && !(child instanceof HTMLSelectElement)).length)).toBe(0);
+    };
+    for (const theme of ['light', 'dark'] as const) {
+      if (theme === 'dark') {
+        await page.evaluate(() => { localStorage.setItem('gru-theme', 'dark'); });
+        await page.reload();
+        await openBuild(page);
+      }
+      await pick.selectOption('solarity-services');
+      await expect(block.locator('#plan-new-repo-sentence')).toHaveText('GC will create a private repository, pantry-pal, on GitHub under solarity-services, as mona, when you approve.');
+      await fits();
+      await shot(page, info, `owner-picker-${name}-${theme}`);
+      await block.screenshot({ path: info.outputPath('new-repo', `owner-picker-${name}-${theme}-block.png`) });
+    }
+    // GC can't read the organisations: the account only, no picker, and GC's
+    // note with the line to run; Approve goes all the same.
+    await control(page, `/__plan-new-repo-owners?orgs=&note=${encodeURIComponent(OWNERS_NOTE)}`);
+    for (const theme of ['dark', 'light'] as const) {
+      if (theme === 'light') await page.evaluate(() => { localStorage.removeItem('gru-theme'); });
+      await page.reload();
+      await openBuild(page);
+      await expect(block.locator('#plan-new-repo-owners-note .plan-new-repo__owners-note-words')).toHaveText("GC can't read your organisations on GitHub, so it offers only your own account. To see them, run the line below, then check again.");
+      await expect(block.locator('#plan-new-repo-owners-note .plan-new-repo__terminal-line')).toHaveText('gh auth refresh -h github.com -s read:org');
+      await expect(block.locator('.plan-new-repo__owner-field')).toBeHidden();
+      await expect(block.locator('#plan-new-repo-sentence')).toHaveText('GC will create a private repository, pantry-pal, on GitHub as mona, when you approve.');
+      await expect(approve.locator('.plan-waves__why-wait')).toHaveText('');
+      await expect(block.getByRole('button', { name: 'Check again' })).toBeVisible();
+      expect(await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)).toBeLessThanOrEqual(0);
+      await shot(page, info, `owner-note-${name}-${theme}`);
+      await block.screenshot({ path: info.outputPath('new-repo', `owner-note-${name}-${theme}-block.png`) });
+    }
+  });
+}
