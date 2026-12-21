@@ -17,6 +17,7 @@ import {
 } from '../../../src/plans/build-rules.js';
 import {
   ACCOUNT_NOTE,
+  AGREE_FIRST_WORDS,
   UNKNOWN_WORDS,
   WAVE_TONES,
   WavesError,
@@ -25,6 +26,7 @@ import {
   approveSentenceParts,
   approvedBeforeWords,
   approvedStill,
+  agreeWait,
   approveWait,
   buildFactsOf,
   changeLine,
@@ -331,6 +333,19 @@ describe('why Approve waits', () => {
     expect(approveWait({ ...ready, ticked: 0, tickable: 0, alsoDoes: false })).toBe('Nothing can be approved yet: what holds it back is said above.');
     // What the route would refuse is said before the press.
     expect(approveWait({ ...ready, refusal: 'Quick add waits on Shared list: tick Shared list too, or approve it first.' })).toBe('Quick add waits on Shared list: tick Shared list too, or approve it first.');
+  });
+
+  it('says why Agree the Blueprint waits: Margo at work, the newest version still being read, then GC\'s own words; nothing once it can be pressed (#808)', () => {
+    const ready = { turn: 'idle', sameVersion: true, agree: { ready: true, words: null } } as const;
+    expect(agreeWait(ready)).toBeNull();
+    expect(agreeWait({ ...ready, turn: 'thinking', sameVersion: false })).toBe('Margo is working on the plan. Agree once she has finished, so what you agree is what you read.');
+    expect(agreeWait({ ...ready, turn: 'queued' })).toBe('Margo is about to work on the plan. Agree once she has finished, so what you agree is what you read.');
+    expect(agreeWait({ ...ready, sameVersion: false, agree: { ready: false, words: 'A card waits.' } })).toBe('Reading the newest version…');
+    expect(agreeWait({ ...ready, agree: { ready: false, words: 'Version 3 has no build plan yet: ask Margo to write one.' } })).toBe('Version 3 has no build plan yet: ask Margo to write one.');
+    for (const words of [null, ' ']) {
+      expect(agreeWait({ ...ready, agree: { ready: false, words } })).toBe('GC says this version can\'t be agreed yet, without saying why: ask Margo about it.');
+    }
+    expect(AGREE_FIRST_WORDS).toBe('This is a draft: agree the Blueprint first, then approve its build plan.');
   });
 
   it('finds the steps of How it works that build what a heist covers', () => {

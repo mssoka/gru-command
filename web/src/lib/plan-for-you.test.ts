@@ -2,12 +2,17 @@ import { describe, expect, it } from 'vitest';
 import type { OwnerPrView, PlanBoardView } from './board-protocol.js';
 import { PLAN_BUILD_ROW_CONSEQUENCE, PLAN_CONFLICT_ROW_CONSEQUENCE, PLAN_ROW_CONSEQUENCE, ownerPlanRows, type OwnerPrRow, type OwnerRow } from './owner-band.js';
 import {
+  AGREE_ROW_CONSEQUENCE,
   PR_READY_WORDS,
+  agreeBandLine,
+  agreeWaits,
   answerStays,
   approvalAnswerWords,
   bandAge,
   bandLine,
+  bandLines,
   buildMoreWords,
+  countsWithAgree,
   countAnnouncement,
   deckAnswerWords,
   forYouHeadline,
@@ -15,6 +20,7 @@ import {
   pickerCountWords,
   planOwnerRows,
   roomCounts,
+  type AgreeWaitsFacts,
   type BandAnswer,
 } from './plan-for-you.js';
 
@@ -77,6 +83,55 @@ describe('FOR YOU on PLAN: which of BUILD\'s rows are a plan\'s', () => {
     // A plan with nothing is absent: the picker says "nothing waits".
     const none = roomCounts([]);
     expect([none.plan, none.build, none.byPlan.size]).toEqual([0, 0, 0]);
+  });
+});
+
+describe('FOR YOU on PLAN: a draft to agree (#808)', () => {
+  const facts = (agree: { ready: boolean; words: string | null } | null | undefined, more: Partial<AgreeWaitsFacts> = {}): AgreeWaitsFacts => ({
+    planId: PANTRY,
+    planning: true,
+    blueprint: { revision: 3, createdAt: '2026-12-19T09:52:00.000Z', shape: 'drafting' },
+    build: { planId: PANTRY, revision: 3, ...(agree === undefined ? {} : { agree }) },
+    ...more,
+  });
+
+  it('waits only while the latest version is a draft and GC\'s view of that same version says it can be agreed', () => {
+    expect(agreeWaits(facts({ ready: true, words: null }))).toEqual({ actionId: `plan-agree:${PANTRY}:3`, revision: 3, since: '2026-12-19T09:52:00.000Z', named: 'The Blueprint waits for you to agree it.' });
+    expect([
+      agreeWaits(facts({ ready: false, words: 'A card waits.' })),
+      agreeWaits(facts(null)),
+      // A GC from before the press sends no agree: nothing waits, as before.
+      agreeWaits(facts(undefined)),
+      agreeWaits(facts({ ready: true, words: null }, { planning: false })),
+      agreeWaits(facts({ ready: true, words: null }, { blueprint: { revision: 3, createdAt: 't', shape: 'agreed' } })),
+      agreeWaits(facts({ ready: true, words: null }, { blueprint: null })),
+      agreeWaits(facts({ ready: true, words: null }, { build: null })),
+      // GC's view of another version, or another plan, says nothing of this one.
+      agreeWaits(facts({ ready: true, words: null }, { build: { planId: PANTRY, revision: 2, agree: { ready: true, words: null } } })),
+      agreeWaits(facts({ ready: true, words: null }, { build: { planId: INVOICE, revision: 3, agree: { ready: true, words: null } } })),
+    ]).toEqual([null, null, null, null, null, null, null, null, null]);
+  });
+
+  it('is a green line among BUILD\'s rows, newest first, opening the build plan, and counts where the build plan to approve counts', () => {
+    const agree = agreeWaits(facts({ ready: true, words: null }))!;
+    const line = agreeBandLine(agree, 'Pantry Pal');
+    expect([line.kind, line.tone, line.chip, line.title, line.sub, line.action, line.hide, line.short, line.cardKey, line.href, bandAge(line, Date.parse('2026-12-19T10:02:00.000Z'))]).toEqual([
+      'agree', 'ready', 'Blueprint', 'The Blueprint for Pantry Pal waits for you to agree it', AGREE_ROW_CONSEQUENCE, 'Open the build plan', 'Hide the build plan', 'Open', null, null, 'ready 10m',
+    ]);
+    // BUILD's rows newest first: 09:58, 09:50, 09:45.
+    const own = planOwnerRows(rows(), PANTRY);
+    const sorted = [own[2]!, own[0]!, own[1]!];
+    expect(bandLines(sorted, agree, 'Pantry Pal').map((entry) => entry.kind)).toEqual(['pr', 'agree', 'board', 'questions']);
+    expect(bandLines(sorted, { ...agree, since: '2026-12-19T10:30:00.000Z' }, 'Pantry Pal').map((entry) => entry.kind)).toEqual(['agree', 'pr', 'board', 'questions']);
+    expect(bandLines(sorted, { ...agree, since: '2026-12-19T08:00:00.000Z' }, 'Pantry Pal').map((entry) => entry.kind)).toEqual(['pr', 'board', 'questions', 'agree']);
+    expect(bandLines(sorted, null, 'Pantry Pal').map((entry) => entry.kind)).toEqual(['pr', 'board', 'questions']);
+    // The PLAN tab and the picker count it; BUILD's band does not list it.
+    const counts = roomCounts(rows());
+    const withIt = countsWithAgree(counts, GARDEN, { ...agree, actionId: `plan-agree:${GARDEN}:3` });
+    expect([withIt.plan, withIt.build, [...withIt.byPlan]]).toEqual([6, 7, [[PANTRY, 3], [INVOICE, 1], [GARDEN, 2]]]);
+    const fresh = countsWithAgree(roomCounts([]), PANTRY, agree);
+    expect([fresh.plan, fresh.build, [...fresh.byPlan]]).toEqual([1, 0, [[PANTRY, 1]]]);
+    expect([countsWithAgree(counts, PANTRY, null), countsWithAgree(counts, null, agree)]).toEqual([counts, counts]);
   });
 });
 

@@ -517,7 +517,11 @@ describe('native decision board (#745)', () => {
     expect(waits({ turn: 'queued' })).toContain('Margo is about to work on the plan.');
     expect(waits({ revision: 2 })).toBe('Reading the newest version…');
     expect(waits({ build: null })).toBe('Reading the newest build plan…');
-    expect(waits({ build: build({ shape: 'drafting' }) })).toContain('This is a draft');
+    expect(waits({ build: build({ shape: 'drafting' }) })).toBe('This is a draft: agree the Blueprint with Margo first, then approve its build plan.');
+    // A GC that offers the press (#808): the way there is the build plan's Agree.
+    for (const agree of [{ ready: true, words: null }, { ready: false, words: 'A card waits.' }]) {
+      expect(waits({ build: build({ shape: 'drafting', agree }) })).toBe('This is a draft: agree the Blueprint first (Agree the Blueprint, on the build plan), then approve your choice here.');
+    }
     expect(waits({ build: build({ repo: null }) })).toContain('has no repository yet');
     expect(waits({ build: build({ notesWaiting: [{ id: 'n1', on: 'What this is' }] }) })).toContain('has not closed your note n1');
     expect(waits({ archived: true })).toContain('archived');

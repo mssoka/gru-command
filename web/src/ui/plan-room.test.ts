@@ -219,6 +219,8 @@ function harness(options: { path?: string | null; mountDeck?: PlanDeckMount; sto
       blueprintFile: { path: '.gru-command/plans/plan.md', current: false }, approvals: [], mergedBy: 'owner', notesWaiting: [],
     })),
     approveBuild: vi.fn(async (): Promise<PlanBuildApprovedJson> => { throw new PlanClientError('build_not_ready', 'nothing to approve', 409); }),
+    // As GC's route (#808): the next version, agreed.
+    agreeBlueprint: vi.fn(async (_planId: string, input: { revision: number; sha256: string }) => ({ revision: input.revision + 1 })),
     // Archives on the plan as the route does, so a read after it sees it.
     archive: vi.fn(async (planId: string) => {
       const view = views.get(planId)!;
@@ -3067,6 +3069,57 @@ describe('the build in the Plan room', () => {
     await h.settle();
     expect([count(), buildDot()]).toEqual(['3', null]);
     expect(h.$('#plan-stage [data-step="build"] .plan-stage__chip').textContent).toBe('all 5 merged');
+  });
+
+  it('says on the end card and in FOR YOU that the draft waits to be agreed, with the way there, only while GC says it can be (#808)', async () => {
+    const h = harness();
+    withAgreed(h);
+    const view = h.views.get(PLAN)!;
+    h.views.set(PLAN, { ...view, questions: [], blueprint: { planId: PLAN, revision: 3, createdAt: '2026-12-21T09:00:00.000Z', format: 2, document: { ...agreed, shape: 'drafting' } } });
+    // Nothing handed over yet; the draft as GC's build view says it.
+    const fresh = buildRead({}, PLAN, false);
+    const draft = (agree: PlanBuildJson['agree']): PlanBuildJson => ({
+      ...fresh,
+      shape: 'drafting',
+      approvals: [],
+      heists: fresh.heists.map((heist) => ({ ...heist, handover: 'new' as const, entry: null })),
+      status: { ...fresh.status!, heists: fresh.status!.heists.map((heist) => ({ ...heist, state: 'planned' as const, jobId: null })), summary: { ...fresh.status!.summary, started: false, approvable: false } },
+      ...(agree === undefined ? {} : { agree }),
+    });
+    h.client.build.mockResolvedValue(draft({ ready: true, words: null }));
+    await h.view.start();
+    h.forYou();
+    // FOR YOU: one green row, counted, its button opening the build plan.
+    const row = h.fyRow('agree');
+    expect([row?.dataset['tone'], row?.querySelector('.plan-fy__kind')?.textContent, row?.querySelector('.plan-fy__title')?.textContent, row?.querySelector('.plan-fy__act')?.getAttribute('aria-label')])
+      .toEqual(['ready', 'Blueprint', 'The Blueprint for Pantry Pal waits for you to agree it', 'Open the build plan']);
+    expect([h.forYouRoot.dataset['count'], h.text('#plan-fy-headline')]).toEqual(['1', '1 thing waits on you in Pantry Pal']);
+    expect(h.counts.at(-1)?.byPlan.get(PLAN)).toBe(1);
+    // The end card names it, with the way there: Agree, focused.
+    h.$<HTMLButtonElement>('#plan-tab-build').click();
+    h.$<HTMLButtonElement>('#plan-chapter-next').click();
+    expect([h.text('#plan-end-waiting'), h.$('#plan-end-waiting').dataset['tone']]).toEqual(['The Blueprint waits for you to agree it.Go to Agree', 'wait']);
+    h.$<HTMLButtonElement>('#plan-end-waiting button').click();
+    expect([h.$('#plan-chapter-end').hidden, (document.activeElement as HTMLElement).textContent]).toEqual([true, 'Agree the Blueprint']);
+
+    // GC says it can't be agreed yet: nothing waits on the owner there.
+    h.client.build.mockResolvedValue(draft({ ready: false, words: 'Margo has not closed your note N1 on R1 yet.' }));
+    h.stream().onEvent({ type: 'plan' });
+    await h.settle();
+    expect([h.fyRow('agree'), h.forYouRoot.dataset['count'], h.counts.at(-1)?.byPlan.get(PLAN)]).toEqual([null, '0', undefined]);
+    h.$<HTMLButtonElement>('#plan-chapter-next').click();
+    expect(h.text('#plan-end-waiting')).toBe(`Nothing waits on you. ${PLANNER_NAME} carries on with the plan as it is.`);
+    // A GC from before the press sends no agree: as before.
+    h.client.build.mockResolvedValue(draft(undefined));
+    h.stream().onEvent({ type: 'plan' });
+    await h.settle();
+    expect([h.fyRow('agree'), h.text('#plan-end-waiting')]).toEqual([null, `Nothing waits on you. ${PLANNER_NAME} carries on with the plan as it is.`]);
+    // Agreed: the row goes.
+    h.client.build.mockResolvedValue({ ...draft(null), shape: 'agreed' });
+    h.views.set(PLAN, { ...h.views.get(PLAN)!, blueprint: { planId: PLAN, revision: 3, createdAt: 't', format: 2, document: agreed } });
+    h.stream().onEvent({ type: 'plan' });
+    await h.settle();
+    expect(h.fyRow('agree')).toBeNull();
   });
 
   it('names on the end card what the build waits on before any heist is handed over; once one is, the standing band says it and the last stop has no Finish; with no repository it says why it cannot be approved', async () => {

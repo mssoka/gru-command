@@ -26,6 +26,10 @@ export function boardReleases(card: { readonly board?: { readonly releases: read
   return card.board?.releases ?? [];
 }
 
+/** Why a board's Approve waits on a draft the page can agree (#808): the
+ * way there is Agree the Blueprint, in the build plan's Approve box. */
+export const BOARD_AGREE_FIRST_WORDS = 'This is a draft: agree the Blueprint first (Agree the Blueprint, on the build plan), then approve your choice here.';
+
 export interface BoardWaitFacts {
   readonly planName: string;
   readonly turn: 'idle' | 'queued' | 'thinking';
