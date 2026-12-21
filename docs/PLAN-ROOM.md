@@ -1470,6 +1470,17 @@ pipeline has it.
   says it is already being taken out, with the way to read the plan again.
   One with a pull request ready says so, with the link: "merge it to keep
   the work, or close it to let it go".
+- **A draft** (#808). While the newest version is a draft, the box offers
+  **Agree the Blueprint** first. When GC's build view says it can be agreed
+  (`agree.ready`), the line says this is a draft, to agree it first and then
+  approve its build plan; when not, the button is off and GC's `words`
+  stand under it. A press that goes through makes Approve live in the same
+  box, with no reload; a refused one shows GC's words where the button is,
+  and the button stays usable. A GC that sends no `agree` leaves the box as
+  it was. While it can be agreed, the end screen and FOR YOU on PLAN say
+  the Blueprint waits for the owner to agree it, with the way there, from
+  one row model with the build plan to approve, so they never disagree
+  ("Agreeing the Blueprint on the page").
 - **Why it waits.** While nothing can be approved, the button is off and
   says why under it: "Margo is working on the plan. Approve once she has
   finished, so what you approve is what you read.", "Pantry Pal has no
