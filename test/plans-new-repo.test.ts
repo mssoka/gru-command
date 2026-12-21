@@ -806,7 +806,15 @@ async function approvalFixture(document: Record<string, unknown> = pantryPalNewR
   const dataDir = join(box.root, 'data');
   const db = new LedgerDb(dataDir);
   const ledger = new LedgerApi(db.handle, { bus: new EventBus() });
-  const pipeline = new PipelineService({ ledger, dispatch: { dispatch: vi.fn(async () => ({ settled: Promise.resolve() })) }, capacity: () => ({ capacity: 1, occupied: 1, available: 0, queued: 0 }) });
+  const pipeline = new PipelineService({
+    ledger, dispatch: { dispatch: vi.fn(async () => ({ settled: Promise.resolve() })) }, capacity: () => ({ capacity: 1, occupied: 1, available: 0, queued: 0 }),
+    // #799: the enqueue door asks the same game-repository lookup GC does.
+    taskProfiles: {
+      isGameRepo: (repo) => game !== null && (game.listed || ledger.gamePlanRepos().includes(repo)),
+      resolve: (profile) => ({ profile, runtime: 'claude-code', model: 'opus', thinkingLevel: 'default' }),
+      nameable: () => [],
+    },
+  });
   const intake = new IntakeService({
     dataDir, workspaceRoot: box.workspace, uploadsDir: join(dataDir, 'uploads'),
     managedRepos: createLiveManagedRepoIntakeResolver(box.workspace, registry),

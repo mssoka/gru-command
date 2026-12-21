@@ -909,6 +909,9 @@ export function createDispatchServer(options: DispatchServerOptions): DispatchSe
           }
           json(res, error.status, { error: error.code, detail: error.message, ...(error instanceof IntakePartialFailure ? { readback: error.readback } : {}) });
         } else if (error instanceof URIError) json(res, 400, { error: 'intake_invalid_request', detail: 'malformed percent escape in intake identity' });
+        // #799: an approval whose heists the pipeline would refuse (a game
+        // repository's heist with no task profile), refused before it is recorded.
+        else if (error instanceof TaskProfileError) refuseTaskProfile(res, error);
         else json(res, 500, { error: 'intake_failed', detail: error instanceof Error ? error.message : String(error) });
       }
       return true;

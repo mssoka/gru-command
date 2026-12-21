@@ -93,7 +93,8 @@ describe('child-worker tools at every call site (issue #161)', () => {
         ledger: s.ledger, worktrees: s.worktrees,
         spawner: (role, options) => s.registry.spawn(role, options ?? {}),
         parentTools: s.parentTools,
-        isGameRepo: () => true,
+        // #799: a game repository's job always names a profile; the role's own runtime is a software job's.
+        isGameRepo: () => item.profile !== null,
         resolveTaskProfile: (profile) => ({ profile, runtime: item.profile!, model: 'default', thinkingLevel: 'default' }),
       });
       await dispatch.dispatch({

@@ -12,6 +12,7 @@ import { LedgerDb } from '../src/ledger/db.js';
 import { loadConfig } from '../src/config.js';
 import { PipelineService, type PipelineDispatchPort } from '../src/dispatch/pipeline.js';
 import { createDispatchServer, type DispatchServer } from '../src/dispatch/server.js';
+import { nameableTaskProfiles, resolveTaskProfile } from '../src/game-dev.js';
 
 /**
  * Authenticated pipeline HTTP surface: enqueue receipts and replay
@@ -35,7 +36,7 @@ interface Harness {
   readonly calls: string[];
 }
 
-async function boot(opts: { hosted?: boolean; available?: number } = {}): Promise<Harness> {
+async function boot(opts: { hosted?: boolean; available?: number; gameRepos?: readonly string[] } = {}): Promise<Harness> {
   const dir = mkdtempSync(join(tmpdir(), 'gru-pipeline-server-'));
   cleanup.dirs.push(dir);
   writeFileSync(join(dir, 'config.toml'), `[auth]\ntoken = "${TOKEN}"\n[server]\nhost = "127.0.0.1"\nport = 0\n`, 'utf-8');
@@ -56,6 +57,14 @@ async function boot(opts: { hosted?: boolean; available?: number } = {}): Promis
     dispatch: port,
     capacity: () => ({ capacity: 4, occupied: 4 - (opts.available ?? 4), queued: 0, available: opts.available ?? 4 }),
     bus,
+    // #799: as GC wires the enqueue door (src/main.ts).
+    ...(opts.gameRepos === undefined ? {} : {
+      taskProfiles: {
+        isGameRepo: (repo: string) => opts.gameRepos!.includes(repo),
+        resolve: (name: string) => resolveTaskProfile(config, name, 'minion'),
+        nameable: () => nameableTaskProfiles(config),
+      },
+    }),
   });
   const hook = createDispatchServer({
     pendingProducerBlockers: () => [],
@@ -425,6 +434,51 @@ describe('pipeline HTTP surface', () => {
     const response = await api(h, 'POST', '/api/pipeline/enqueue', ENQUEUE);
     expect(response.status).toBe(503);
     expect(response.body.error).toBe('pipeline_not_hosted');
+  });
+});
+
+describe('pipeline enqueue task profiles (#799)', () => {
+  it('stores the profile an enqueue names and reads it back in the receipt and the entry', async () => {
+    const h = await boot({ available: 0, gameRepos: ['pp3d'] });
+    const body = { id: 'look-a', repo_path: '/tmp/pp3d', title: 'Look review', briefing: 'Render three looks.', profile: 'designer' };
+    const accepted = await api(h, 'POST', '/api/pipeline/enqueue', body);
+    expect(accepted.status).toBe(201);
+    expect(accepted.body).toMatchObject({ entryId: 'look-a', profile: 'designer', duplicate: false });
+    const replay = await api(h, 'POST', '/api/pipeline/enqueue', body);
+    expect(replay.status).toBe(200);
+    expect(replay.body).toMatchObject({ profile: 'designer', duplicate: true });
+    const read = await api(h, 'GET', '/api/pipeline/entries/look-a');
+    expect((read.body.entry as Record<string, unknown>).profile).toBe('designer');
+    // An entry naming none (a software repository) reads null.
+    const plain = await api(h, 'POST', '/api/pipeline/enqueue', { ...ENQUEUE });
+    expect(plain.status).toBe(201);
+    expect(plain.body.profile).toBeNull();
+  });
+
+  it('answers 422 task_profile_refused for what dispatch would refuse, and 400 for a malformed profile, creating nothing', async () => {
+    const h = await boot({ available: 0, gameRepos: ['pp3d'] });
+    const unnamed = await api(h, 'POST', '/api/pipeline/enqueue', { id: 'look-b', repo_path: '/tmp/pp3d', title: 'Look', briefing: 'Render.' });
+    expect(unnamed.status).toBe(422);
+    expect(unnamed.body).toMatchObject({ error: 'task_profile_refused', profile: null, retry_authorized: false });
+    expect(String(unnamed.body.detail)).toContain('game-dev repository "pp3d" but names no task profile');
+    // Each profile it can name, with what it resolves to on this config (Pi roles here).
+    expect(unnamed.body.profiles).toEqual(['designer', 'engineer', 'quick', 'reviewer'].map((profile) => ({ profile, runtime: 'pi', model: 'default' })));
+    expect(String(unnamed.body.detail)).toContain('designer (pi, model default)');
+    const unknown = await api(h, 'POST', '/api/pipeline/enqueue', { id: 'look-c', repo_path: '/tmp/pp3d', title: 'Look', briefing: 'Render.', profile: 'animator' });
+    expect(unknown.status).toBe(422);
+    expect(unknown.body).toMatchObject({ error: 'task_profile_refused', profile: 'animator', retry_authorized: false });
+    expect(unknown.body.profiles).toBeUndefined();
+    const software = await api(h, 'POST', '/api/pipeline/enqueue', { ...ENQUEUE, id: 'app-a', profile: 'designer' });
+    expect(software.status).toBe(422);
+    expect(String(software.body.detail)).toContain('repository "demo" is not in game_dev.repos');
+    for (const profile of ['', '   ', 7, null]) {
+      const malformed = await api(h, 'POST', '/api/pipeline/enqueue', { id: 'look-d', repo_path: '/tmp/pp3d', title: 'Look', briefing: 'Render.', profile });
+      expect(malformed.status, JSON.stringify(profile)).toBe(400);
+      expect(malformed.body).toMatchObject({ error: 'bad_request' });
+      expect(String(malformed.body.detail)).toContain('profile must be a non-empty task profile name');
+    }
+    for (const id of ['look-b', 'look-c', 'app-a', 'look-d']) expect(h.ledger.getPipelineEntry(id), id).toBeNull();
+    expect(h.ledger.latestEventOfKind('pipeline.enqueued')).toBeNull();
   });
 });
 
