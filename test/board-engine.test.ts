@@ -1,7 +1,7 @@
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { EventBus } from '../src/events/bus.js';
 import { BoardEngine, type BoardSnapshot } from '../src/board/engine.js';
 import { LedgerApi } from '../src/ledger/api.js';
@@ -14,6 +14,7 @@ import type { RepoOverviewView } from '../src/repos/overview.js';
 import type { BriefingReviewBoardCounts } from '../src/briefing-review/board.js';
 import { storeMedia } from '../src/media/store.js';
 import { isValidSnapshot } from '../web/src/lib/board-protocol.js';
+import { JOB_TASK_PROFILE_EVENT, taskProfileEventPayload } from '../src/game-dev.js';
 import { minimalPng } from './helpers/images.js';
 
 const cleanupDirs: string[] = [];
@@ -1382,6 +1383,84 @@ describe('board engine — Nefario briefing-review wiring (GH-505)', () => {
       });
       expect(throwing.snapshot().briefingReview).toBeNull();
       expect(errors).toContain('briefing review view read failed');
+    } finally {
+      db.close();
+    }
+  });
+});
+
+describe('board engine — the task profile on every game job (#799)', () => {
+  it('carries a non-plan game job\'s recorded profile, open or finished, in one batched read; software adds none; a malformed record costs only its row', () => {
+    const db = new LedgerDb(tmpDir());
+    const bus = new EventBus();
+    const ledger = new LedgerApi(db.handle, { bus });
+    try {
+      const designer = { profile: 'designer', runtime: 'pi' as const, model: 'astern/astra', thinkingLevel: 'high' };
+      const engineer = { profile: 'engineer', runtime: 'claude-code' as const, model: 'opus', thinkingLevel: 'default' };
+      for (const id of ['job-direct', 'job-direct-done', 'job-no-record', 'job-bad', 'job-plan']) {
+        ledger.addJob({ id, repo: 'game-fixture', title: id, baseBranch: 'main', briefing: 'Look review' });
+      }
+      ledger.addJob({ id: 'job-soft', repo: 'app', title: 'Software row', baseBranch: 'main', briefing: 'Fix' });
+      ledger.appendCustomEvent({ kind: JOB_TASK_PROFILE_EVENT, jobId: 'job-direct', payload: taskProfileEventPayload(designer) });
+      ledger.appendCustomEvent({ kind: JOB_TASK_PROFILE_EVENT, jobId: 'job-direct-done', payload: taskProfileEventPayload(engineer) });
+      ledger.appendCustomEvent({ kind: JOB_TASK_PROFILE_EVENT, jobId: 'job-bad', payload: { profile: 'designer', runtime: 'no-such-runtime' } });
+      // A software job never gets a record; even a stray one is never read.
+      ledger.appendCustomEvent({ kind: JOB_TASK_PROFILE_EVENT, jobId: 'job-soft', payload: taskProfileEventPayload(designer) });
+      ledger.setJobStatus('job-direct-done', 'working');
+      ledger.setJobStatus('job-direct-done', 'done');
+      const logs: string[] = [];
+      const engine = new BoardEngine({
+        ledger, bus, isGameRepo: (repo) => repo === 'game-fixture',
+        log: (level, message, fields) => logs.push(`${level} ${message} ${JSON.stringify(fields ?? {})}`),
+        // A game plan's build reader has already read its job's record.
+        planBuilds: () => ({
+          summaries: new Map(),
+          jobs: new Map([['job-plan', { planId: 'plan-1', planName: 'A game', key: 'k', title: 'job-plan', requirements: [], gameDev: true as const, profile: 'engineer', taskProfile: engineer }]]),
+        }),
+      });
+      const batched = vi.spyOn(ledger, 'latestJobEventsOfKind');
+      const single = vi.spyOn(ledger, 'latestJobEvent');
+      const snapshot = engine.snapshot();
+      const rows = snapshot.repos.flatMap((repo) => repo.jobs);
+      const row = (id: string): (typeof rows)[number] => rows.find((job) => job.id === id)!;
+      expect(row('job-direct')).toMatchObject({ gameDev: true, plan: null, taskProfile: designer });
+      expect('profile' in row('job-direct')).toBe(false);
+      // A finished card keeps the profile it ran on (Settled, Cold).
+      expect(row('job-direct-done')).toMatchObject({ status: 'done', taskProfile: engineer });
+      expect(row('job-plan')).toMatchObject({ profile: 'engineer', taskProfile: engineer });
+      expect(row('job-no-record').gameDev).toBe(true);
+      expect('taskProfile' in row('job-no-record')).toBe(false);
+      expect('taskProfile' in row('job-soft')).toBe(false);
+      expect('gameDev' in row('job-soft')).toBe(false);
+      // A malformed record drops only its own row's profile, logged once as an error.
+      expect('taskProfile' in row('job-bad')).toBe(false);
+      const badLogs = logs.filter((line) => line.includes('job-bad'));
+      expect(badLogs).toHaveLength(1);
+      expect(badLogs[0]).toMatch(/^error board: task-profile record unreadable/u);
+      expect(isValidSnapshot(JSON.parse(JSON.stringify(snapshot)) as unknown)).toBe(true);
+      // One batched read for the game jobs no plan reader read; no per-job read.
+      const profileReads = batched.mock.calls.filter((call) => call[0] === JOB_TASK_PROFILE_EVENT);
+      expect(profileReads).toHaveLength(1);
+      expect([...profileReads[0]![1]].sort()).toEqual(['job-bad', 'job-direct', 'job-direct-done', 'job-no-record']);
+      expect(single.mock.calls.filter((call) => call[1] === JOB_TASK_PROFILE_EVENT)).toHaveLength(0);
+      // The same bad record is not logged again on the next push.
+      engine.snapshot();
+      expect(logs.filter((line) => line.includes('job-bad'))).toHaveLength(1);
+
+      // A software-only board reads no task profile at all.
+      const soloDb = new LedgerDb(tmpDir());
+      try {
+        const solo = new LedgerApi(soloDb.handle, { bus: new EventBus() });
+        solo.addJob({ id: 'job-solo', repo: 'app', title: 'Solo', baseBranch: 'main', briefing: 'x' });
+        const soloBatched = vi.spyOn(solo, 'latestJobEventsOfKind');
+        const soloSingle = vi.spyOn(solo, 'latestJobEvent');
+        const soloSnapshot = new BoardEngine({ ledger: solo, bus: new EventBus(), isGameRepo: () => false }).snapshot();
+        expect(soloBatched.mock.calls.filter((call) => call[0] === JOB_TASK_PROFILE_EVENT)).toHaveLength(0);
+        expect(soloSingle.mock.calls.filter((call) => call[1] === JOB_TASK_PROFILE_EVENT)).toHaveLength(0);
+        expect(JSON.stringify(soloSnapshot)).not.toContain('taskProfile');
+      } finally {
+        soloDb.close();
+      }
     } finally {
       db.close();
     }
