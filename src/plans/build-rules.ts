@@ -756,7 +756,9 @@ export function agreeRefusal(planName: string, revision: number, holds: AgreeHol
   if (holds.noBuildPlan) {
     said.push({ code: 'agree_no_build_plan', words: `Version ${revision} of ${planName} has no build plan yet: ask ${PLANNER} to write one, then agree it.` });
   }
-  if (holds.redraw) {
+  // The version she writes from the answers since is the one to agree:
+  // one instruction, not "ask her" beside "wait for her" (#808 A2).
+  if (holds.redraw && holds.answersSince.length === 0) {
     said.push({ code: 'agree_redraw', words: `Version ${revision} of ${planName} does not fit the plan as it stands now, so it can't be agreed as it is: ask ${PLANNER} to write it again, then agree that.` });
   }
   const first = said[0];

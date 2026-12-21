@@ -2993,14 +2993,18 @@ refused by name in the owner's words:
 | `agree_notes_waiting` | a note the owner sent waits for Margo | "Margo has not closed your note N1 on … yet: agree once she has, so the Blueprint you agree takes it in." |
 | `agree_answers_since` | a card was answered after the version was drawn (its answer is newer than the version, `changedSinceBlueprint`; a heist's conflict card and a decision board do not count, as above): GC's copy keeps the version's knowledge, so it would not be drawn from it. Margo's own agreed write records what her turn read, so this rule is the page's only | "Version 3 of Pantry Pal was drawn before your answer to “What colour is a ticked item?”: agree the next version Margo writes from it." |
 | `agree_no_build_plan` | the version has no build plan | "Version 3 of Pantry Pal has no build plan yet: ask Margo to write one, then agree it." |
-| `agree_redraw` | the agreed copy fails the planner's parse against the plan as it stands for a rule that is not one of the above (a step dashed on a card answered since) | "Version 3 of Pantry Pal does not fit the plan as it stands now, so it can't be agreed as it is: ask Margo to write it again, then agree that." |
+| `agree_redraw` | the agreed copy fails the planner's parse against the plan as it stands for a rule that is not one of the above (a step dashed on a card answered since, a first heist that must set up a new repository, a game heist's profile); while `agree_answers_since` holds, its words are left out (below) | "Version 3 of Pantry Pal does not fit the plan as it stands now, so it can't be agreed as it is: ask Margo to write it again, then agree that." |
 | `build_changed` | the sha256 is not that version's build plan | "This is not the build plan of version 3 as GC keeps it: read it again, then agree what you see." |
 | `agree_no_blueprint` | the plan has no Blueprint document | "Pantry Pal has no Blueprint yet, so there is nothing to agree." |
 
 When more than one of the agree rules holds (`agree_cards_waiting` to
 `agree_redraw`), the code is the first of them in the table's order (what
 the owner can act on first) and the words say each, so no second refusal
-comes as a surprise. The other refusals answer alone, in the order above.
+comes as a surprise, with one exception: while `agree_answers_since`
+holds, `agree_redraw`'s words are left out. The version Margo writes from
+those answers is the one to agree, so the owner gets one instruction (wait
+for it), not "ask Margo" beside it; a step dashed on a card answered since
+always meets both. The other refusals answer alone, in the order above.
 
 **Before the press.** `GET /api/plans/:id/build` carries `agree`: null
 when there is no Blueprint document or the newest version is agreed (an

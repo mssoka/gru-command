@@ -2059,12 +2059,14 @@ describe('the owner agrees the Blueprint on the Plan page (#808)', () => {
     h.ledger.askPlanQuestions(unbuilt, [COLOURS]);
     await refused(unbuilt, 'agree_cards_waiting', `${cardWords} ${noBuild}`);
     // A step dashed on a card answered since: the version no longer reads
-    // against the plan, and Margo writes it again first.
+    // against the plan either, but the version Margo writes from the answer
+    // is the one to agree, so the owner is told only that (#808 A2).
     const dashed = draftPlan(h);
     h.ledger.askPlanQuestions(dashed, [COLOURS]);
     writeVersion(h, dashed, dashedOn);
     h.ledger.answerPlanQuestion(dashed, COLOURS.key, { answer: { kind: 'text', text: 'Green' }, cardRevision: 1 });
-    await refused(dashed, 'agree_answers_since', 'Version 2 of Pantry Pal was drawn before your answer to “What colour is a ticked item?”: agree the next version Margo writes from it. Version 2 of Pantry Pal does not fit the plan as it stands now, so it can\'t be agreed as it is: ask Margo to write it again, then agree that.');
+    expect(h.ledger.planBlueprintAgreeable(dashed)).toMatchObject({ answersSince: [COLOURS.key], redraw: true });
+    await refused(dashed, 'agree_answers_since', 'Version 2 of Pantry Pal was drawn before your answer to “What colour is a ticked item?”: agree the next version Margo writes from it.');
     expect(h.agreedFeed).toEqual([]);
   });
 
