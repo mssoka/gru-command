@@ -617,6 +617,105 @@ describe('the mock decision board against GC (#745)', () => {
   });
 });
 
+describe('the mock agree press against GC (#808)', () => {
+  /** One press at the mock, its refusal included. */
+  const attempt = async (method: 'POST', path: string, body: unknown): Promise<{ readonly status: number; readonly body: Record<string, unknown> }> => {
+    const response = await fetch(`${base}${path}`, { method, headers: { authorization: `Bearer ${TOKEN}`, 'content-type': 'application/json' }, body: JSON.stringify(body) });
+    return { status: response.status, body: (await response.json()) as Record<string, unknown> };
+  };
+  const keyPaths = (value: unknown, prefix = ''): string[] => {
+    if (Array.isArray(value)) return value.flatMap((item) => keyPaths(item, `${prefix}[]`));
+    if (value === null || typeof value !== 'object') return [];
+    return Object.keys(value).flatMap((key) => {
+      const path = prefix === '' ? key : `${prefix}.${key}`;
+      return [path, ...keyPaths((value as Record<string, unknown>)[key], path)];
+    });
+  };
+  const pathsOf = (value: unknown): readonly string[] => [...new Set(keyPaths(value))].sort();
+  const withoutStatus = (value: Record<string, unknown>): Record<string, unknown> => {
+    const { status: _status, ...rest } = value;
+    return rest;
+  };
+
+  /** The same Pantry Pal on both sides: the mock's plan through its turns,
+   * and GC's ledger given the mock's own cards and each version the mock
+   * wrote, in the order it wrote them, so both judge one state. With
+   * `answered`, both cards are answered on both sides and the mock draws
+   * them in with a turn that does not say "agree". */
+  async function mirrored(answered: boolean) {
+    const { plan } = await call<{ plan: { id: string } }>('POST', '/api/plans', { name: 'Pantry Pal' });
+    const mockId = plan.id;
+    const turn = async (text: string): Promise<void> => {
+      await call('POST', `/api/plans/${mockId}/messages`, { text });
+      await expect.poll(async () => (await call<Conversation>('GET', `/api/plans/${mockId}/messages`)).turn.state, { timeout: 5_000 }).toBe('idle');
+    };
+    await turn('A household app.');
+    await turn('Go on.');
+    const h = await handoffFixture();
+    const realId = h.ledger.createPlan({ name: 'Pantry Pal', repo: REPO }, (name) => name === REPO).id;
+    const read = await call<{ questions: { key: string; card: Record<string, unknown> }[] }>('GET', `/api/plans/${mockId}`);
+    h.ledger.askPlanQuestions(realId, read.questions.map((question) => ({
+      key: question.key, ...Object.fromEntries(Object.entries(question.card).filter(([, value]) => value !== null)),
+    })));
+    let replayed = 0;
+    const replay = async (): Promise<void> => {
+      const { revisions } = await call<{ revisions: { revision: number }[] }>('GET', `/api/plans/${mockId}/blueprint/revisions`);
+      for (const { revision } of revisions.filter((item) => item.revision > replayed)) {
+        const { blueprint } = await call<{ blueprint: { document: unknown } }>('GET', `/api/plans/${mockId}/blueprint/${revision}`);
+        h.ledger.recordPlanBlueprint(realId, { document: blueprint.document });
+        replayed = revision;
+      }
+    };
+    await replay();
+    if (answered) {
+      for (const { key } of read.questions) {
+        await call('POST', `/api/plans/${mockId}/questions/${key}/answer`, { answer: { kind: 'your-call' }, cardRevision: 1 });
+        h.ledger.answerPlanQuestion(realId, key, { answer: { kind: 'your-call' }, cardRevision: 1 });
+      }
+      await turn('Draw those in, please.');
+      await replay();
+    }
+    const mockView = (await call<{ build: Record<string, unknown> }>('GET', `/api/plans/${mockId}/build`)).build;
+    const realView = await h.buildView(realId) as unknown as Record<string, unknown>;
+    // One state: the same version, shape and build plan on both sides.
+    expect([realView['revision'], realView['shape'], realView['sha256']]).toEqual([mockView['revision'], mockView['shape'], mockView['sha256']]);
+    return { h, mockId, realId, mockView, realView };
+  }
+
+  it('says as GC does whether a draft can be agreed: a card waiting, in the same words, and the same refusal of the press', async () => {
+    const { h, mockId, realId, mockView, realView } = await mirrored(false);
+    expect(mockView['shape']).toBe('drafting');
+    expect(realView['agree']).toMatchObject({ ready: false, words: expect.stringContaining('wait for your answers: answer them, then agree the Blueprint.') });
+    expect(mockView['agree']).toEqual(realView['agree']);
+    expect(pathsOf(withoutStatus(mockView))).toEqual(pathsOf(withoutStatus(realView)));
+    const press = (view: Record<string, unknown>): Record<string, unknown> => ({ surface: 'plan-room', revision: view['revision'], sha256: view['sha256'] });
+    const mockRefusal = await attempt('POST', `/api/plans/${mockId}/blueprint/agree`, press(mockView));
+    const realRefusal = await h.call('POST', `/api/plans/${realId}/blueprint/agree`, press(realView));
+    expect(realRefusal).toEqual({ status: 409, body: { error: 'agree_cards_waiting', detail: (realView['agree'] as { words: string }).words } });
+    expect(mockRefusal).toEqual(realRefusal);
+  });
+
+  it('agrees a ready draft as GC does: the same view, the same reply, the same line in the conversation, and the same answer to a second press', async () => {
+    const { h, mockId, realId, mockView, realView } = await mirrored(true);
+    expect(realView['agree']).toEqual({ ready: true, words: null });
+    expect(mockView['agree']).toEqual(realView['agree']);
+    expect(pathsOf(withoutStatus(mockView))).toEqual(pathsOf(withoutStatus(realView)));
+    const press = (view: Record<string, unknown>): Record<string, unknown> => ({ surface: 'plan-room', revision: view['revision'], sha256: view['sha256'] });
+    const mockAgreed = await attempt('POST', `/api/plans/${mockId}/blueprint/agree`, press(mockView));
+    const realAgreed = await h.call('POST', `/api/plans/${realId}/blueprint/agree`, press(realView));
+    expect(realAgreed).toEqual({ status: 200, body: { revision: (realView['revision'] as number) + 1 } });
+    expect(mockAgreed).toEqual(realAgreed);
+    const notice = (messages: readonly { author: string; body: string }[]): string | undefined => messages.filter((message) => message.author === 'notice').at(-1)?.body;
+    const mockMessages = await call<{ messages: { author: string; body: string }[] }>('GET', `/api/plans/${mockId}/messages`);
+    expect(notice(mockMessages.messages)).toBe(notice(h.ledger.listPlanMessages(realId)));
+    expect(await attempt('POST', `/api/plans/${mockId}/blueprint/agree`, press(mockView))).toEqual(await h.call('POST', `/api/plans/${realId}/blueprint/agree`, press(realView)));
+    const mockAfter = (await call<{ build: Record<string, unknown> }>('GET', `/api/plans/${mockId}/build`)).build;
+    const realAfter = await h.buildView(realId) as unknown as Record<string, unknown>;
+    expect([mockAfter['revision'], mockAfter['shape'], mockAfter['agree']]).toEqual([realAfter['revision'], realAfter['shape'], realAfter['agree']]);
+    expect(realAfter['agree']).toBeNull();
+  });
+});
+
 describe('the mock new-repository check against GC\'s (parity)', () => {
   it('answers as GC does, word for word: no organisations, an organisation chosen, an owner GC doesn\'t offer (#805)', async () => {
     const root = realpathSync(mkdtempSync(join(tmpdir(), 'gc-mock-parity-repo-')));

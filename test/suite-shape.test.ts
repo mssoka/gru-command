@@ -366,7 +366,7 @@ const PINS: Record<string, number> = {
   'plans-helpers.test.ts': 20,
   'plans-ledger.test.ts': 66,
   'plans-drawing.test.ts': 22,
-  'plans-mock-parity.test.ts': 9,
+  'plans-mock-parity.test.ts': 11,
   'plans-new-repo.test.ts': 47,
   'plans-notes.test.ts': 24,
   'plans-pictures.test.ts': 20,
