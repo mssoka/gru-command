@@ -451,7 +451,7 @@ producer stopped, so the service answers the two facts separately.
   stop history for this lane, which includes a lane's first stop — and not
   a claim about when the feature shipped. A lane with no live producer can
   still be held: resuming or closing the job lifts the hold, and the
-  notice and its incident settle on the next stop reconcile at boot.
+  same write settles the notice and its incident.
 - **A scheduled verification is cancelled, not left to chance.** A job's
   in-flight verification is a producer like any other (issue #559): when the
   job stops, the pass asks the verification scheduler to end it — a queued
@@ -488,6 +488,21 @@ producer stopped, so the service answers the two facts separately.
   be proven gone keeps the scheduler's own residue text — a named live
   process group, or a holder this process holds no signal for — and the run
   stays unsettled, so the lane stays held.
+- **Residue that settles is read again, without a restart (#810).** A
+  disposed worker's turn holds its admission until its owner has unwound, so
+  the pass waits up to 2 s for the job's admissions to be released before it
+  reads them, then stops any worker that reached the runtime meanwhile. An
+  admission that outlives the wait is residue, named once however many nested
+  reservations it has. When it is released, when a verification ends or when a
+  review stop is confirmed late, a new pass (`by: "service:residue-settled"`)
+  proves the lane again: it settles the incident, or corrects the residue it
+  names. That pass finds no worker left to stop, so it credits what an earlier
+  pass of the same hold proved in the same process, unless that hold left any
+  worker or child unproven. A restart drops the credit, because it also
+  forgets the admissions. A verification the scheduler releases by age alone
+  stays residue: its process was never proven gone. A job resumed and parked
+  again while a pass runs gets a fresh pass: the running one answers only for
+  the hold it started under.
 - **Stopping is not closing.** The job stays parked until the owner moves it
   back to a working status. The stop record and the hold are separate rows,
   so a later reader can tell an administrative hold from a proven producer
@@ -499,9 +514,9 @@ producer stopped, so the service answers the two facts separately.
   event at all (parked before stop events existed) is visited exactly
   once: the boot pass writes `requested` then `unproven`, preserves the
   park, and later boots re-prove the now-`unproven` lane the ordinary way.
-  The owner incident clears when a later pass proves the stop; after the
-  owner resumes or closes the job it clears on the next boot's stop
-  reconcile.
+  The owner incident clears when a later pass proves the stop, or in the
+  same transaction as the status change when the job leaves `parked`
+  (resumed, binned or closed).
 
 ## Administrative closeout of a parked PR-backed lane
 

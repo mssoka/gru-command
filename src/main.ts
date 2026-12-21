@@ -106,7 +106,7 @@ import { IntakeService } from './intake/service.js';
 import { IntakeApprovalService } from './intake/approval.js';
 import { IntakeSlicingService } from './intake/slicing.js';
 import { ChildWorkerService } from './dispatch/child-workers.js';
-import { JobExecutionStop, jobStopFailedNotice, jobStopUnprovenNotice, watchParkedJobs } from './dispatch/job-stop.js';
+import { JobExecutionStop, jobStopFailedNotice, jobStopIncidents, jobStopUnprovenNotice, watchParkedJobs } from './dispatch/job-stop.js';
 import { createVerificationServer, type VerificationBudget } from './verify/server.js';
 import { laneLifecycleHooks, ReportLaneSlimmer, startLaneSlimmer } from './worktrees/slimming.js';
 import { ExpiryService, startExpiry } from './maintenance/expiry.js';
@@ -1815,32 +1815,16 @@ async function main(): Promise<number> {
   // the amended contract. The stop's own verdict is durable and separate
   // from the hold: a producer whose cessation cannot be proven stays
   // `unproven` rather than being reported stopped.
-  const jobStopIncident = (jobId: string): string => `job-stop-unproven:${jobId}`;
-  const openJobStopIncident = (jobId: string, title: string, detail: string): void => {
-    const { record, created } = notifications.openIncident({
-      kind: jobStopIncident(jobId),
-      routing: 'needs-owner',
-      severity: 'error',
-      title,
-      detail,
-      dedupe: 'active',
-    });
-    // A boot re-proof or a re-park reuses the one open owner row; a changed
-    // residue refreshes it instead of ringing the bell again.
-    if (!created) notifications.updateDetail(record.id, detail, title);
-  };
+  const stopIncidents = jobStopIncidents({ ledger, notifications });
+  const notifyStopFailed = (jobId: string, error: unknown): void => stopIncidents.open(jobId, jobStopFailedNotice(jobId, error));
   const jobExecutionStop = new JobExecutionStop({
     ledger,
     handles: { list: () => registry.listHandles() },
     children: childWorkers,
     reviews: wave,
-    notifyUnproven: (outcome) => {
-      const notice = jobStopUnprovenNotice(outcome);
-      openJobStopIncident(outcome.jobId, notice.title, notice.detail);
-    },
-    notifyResolved: (jobId) => {
-      notifications.resolveExactKind(jobStopIncident(jobId), 'job-service-stop');
-    },
+    notifyUnproven: (outcome) => stopIncidents.open(outcome.jobId, jobStopUnprovenNotice(outcome)),
+    notifyResolved: stopIncidents.resolve,
+    notifyFailed: notifyStopFailed,
     // Issue #559: the stop pass cancels the job's scheduled verification
     // through the verification service. `state.verify` is read lazily and is
     // safe to: the service is assigned far below, before this stop pass can
@@ -1861,10 +1845,7 @@ async function main(): Promise<number> {
   watchParkedJobs({
     bus,
     stop: jobExecutionStop,
-    notifyFailed: (jobId, error) => {
-      const notice = jobStopFailedNotice(jobId, error);
-      openJobStopIncident(jobId, notice.title, notice.detail);
-    },
+    notifyFailed: notifyStopFailed,
     log: (level, msg, fields) => logger.log(level, msg, fields),
   });
   // Notification-driven re-arms share Perkins' current-candidate writer

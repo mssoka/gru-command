@@ -448,7 +448,7 @@ const GUIDANCE: readonly { readonly kind: string; readonly prefix: boolean; read
     guidance: {
       whyAsked: 'You parked this job, and the app cannot prove that everything it started has stopped.',
       ifNothing: 'If you do nothing, the job stays parked and new work for it is refused.',
-      howTo: 'Check the processes in Details; where nothing is running for the job, resuming or closing it lifts the hold. This notice settles at the next check.',
+      howTo: 'Check the processes in Details; where nothing is running for the job, resuming or closing it lifts the hold and settles this notice.',
     },
   },
   {
