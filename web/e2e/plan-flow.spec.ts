@@ -906,11 +906,26 @@ test('a way picked by keyboard hands the focus to Next step, and › at the end 
   // › pressed to the end of the road: ‹ takes the focus as › goes off.
   const on = page.getByRole('button', { name: 'On along the road' });
   const back = page.getByRole('button', { name: 'Back along the road' });
-  await large(page).locator('.plan-flow__view').evaluate((element) => { element.scrollLeft = 0; });
+  const view = large(page).locator('.plan-flow__view');
+  await view.evaluate((element) => { element.scrollLeft = 0; });
+  await expect(back).toBeDisabled();
+  await expect(on).toBeEnabled();
   await on.focus();
-  for (let press = 0; press < 8 && !(await on.isDisabled()); press += 1) await page.keyboard.press('Enter');
+  // A press moves the road at once; › turns off and hands the focus to ‹
+  // a frame later, with the road's scroll event. So each press goes only
+  // while the road itself is short of its end, and waits until it moved: a
+  // press read off ›'s state could land on ‹ and take the road back.
+  const left = (): Promise<number> => view.evaluate((element) => element.scrollLeft);
+  const atEnd = (): Promise<boolean> => view.evaluate((element) => element.scrollLeft + element.clientWidth >= element.scrollWidth - 2);
+  for (let press = 0; press < 8 && !(await atEnd()); press += 1) {
+    await expect(on).toBeFocused();
+    const before = await left();
+    await page.keyboard.press('Enter');
+    await expect.poll(left).toBeGreaterThan(before);
+  }
   await expect(on).toBeDisabled();
   await expect(back).toBeFocused();
   await page.keyboard.press('Escape');
   await expect(large(page)).toHaveCount(0);
 });
+
