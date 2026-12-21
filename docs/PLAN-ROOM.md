@@ -870,11 +870,26 @@ check: GC takes her writes only during the turn of the plan they name.
   only one card's question carries that card's key.
 - **One turn at a time**, across all plans, in the order they were asked.
 - **What is said during a turn** is answered by a following turn, and so
-  is a conflict answer the turn read but drew no version from. A card
+  is a conflict answer the turn read but drew no version from. So are the
+  answers that alone hold a draft's agreement (`answersOnlyMargoDraws` in
+  `src/plans/build-rules.ts`, #808): cards answered since the newest
+  version, by the owner or settled by her after she wrote it, that version
+  a draft with its build plan, and no card or note of the owner's holding
+  its agreement (a heist's conflict card and a decision board do not
+  count, as for `agree_answers_since`). Only a version she writes from
+  them, redrawn or sent again unchanged, can be agreed on the Plan page,
+  so a turn that read them and wrote nothing would leave the owner
+  nothing to agree and nothing to do; her turn message says so while they
+  hold. A draft that must be redrawn as well stays in it: the owner is
+  told to wait for that same version. A card still waiting, an agreed
+  version or one with no build plan owes her nothing new. A card
   answered during a turn while other cards still wait is not: the quiet
   window armed for it wakes her once for the deck, so the deck is still
   one turn. At most two turns follow by themselves; after that the rest
-  waits for the owner, so a conversation can never drive itself.
+  waits for the owner, so a conversation can never drive itself: the
+  answers stay owed (`owedAnswers`), and the page offers the retry
+  ("Margo has not drawn your last answer into the plan yet."). A boot
+  starts no turn for them alone.
 - **A turn that cannot start or fails says so** in the conversation, in one
   line, and leaves what it owed (the message, the owner's answers, or both)
   owed; the notice names what is kept ("Your message is kept", "Your answer
@@ -1479,8 +1494,12 @@ pipeline has it.
   its own plan's turn itself (thinking, queued, or an answer's wake
   armed), and a press during another plan's turn is refused with words,
   as Approve's is. A press that goes through makes Approve live in the
-  same box, with no reload, also inside FOR YOU's open panel, where the
-  build plan stays open with Approve live and focused; a refused one
+  same box, with no reload. Inside FOR YOU's open panel, the build plan
+  stays open with Approve live and focused when the plan's Build plan row
+  follows in the same snapshot; otherwise the panel folds and the focus
+  goes to FOR YOU's headline: a repository failure still standing is the
+  plan's row before its build plan's, and an agreed version with nothing
+  to approve has none. A refused one
   shows GC's words where the button is, and the button stays usable. A GC
   that sends no `agree` leaves the box as it was. While it can be agreed,
   BUILD's FOR YOU, PLAN's band, both PLAN tab counts, the picker and the
@@ -2991,7 +3010,7 @@ refused by name in the owner's words:
 | `build_stale` | Margo wrote a newer version than the one read (with `revision`) | "Margo wrote version 4 after version 3, the one you read: read version 4, then agree it." (or, when she agreed it: "…, and agreed it: read it, then approve its build plan.") |
 | `agree_cards_waiting` | a card waits for the owner (a heist's conflict card and a decision board do not count, as for Margo) | "“What colour is a ticked item?” waits for your answer: answer it, then agree the Blueprint." |
 | `agree_notes_waiting` | a note the owner sent waits for Margo | "Margo has not closed your note N1 on … yet: agree once she has, so the Blueprint you agree takes it in." |
-| `agree_answers_since` | a card was answered after the version was drawn (its answer is newer than the version, `changedSinceBlueprint`; a heist's conflict card and a decision board do not count, as above): GC's copy keeps the version's knowledge, so it would not be drawn from it. Margo's own agreed write records what her turn read, so this rule is the page's only | "Version 3 of Pantry Pal was drawn before your answer to “What colour is a ticked item?”: agree the next version Margo writes from it." |
+| `agree_answers_since` | a card was answered after the version was drawn (its answer is newer than the version, `changedSinceBlueprint`; a heist's conflict card and a decision board do not count, as above): GC's copy keeps the version's knowledge, so it would not be drawn from it. Margo's own agreed write records what her turn read, so this rule is the page's only. When nothing else of the owner's holds the draft, the answers are owed to Margo until she writes the Blueprint again, redrawn or unchanged ("What is said during a turn") | "Version 3 of Pantry Pal was drawn before your answer to “What colour is a ticked item?”: agree the next version Margo writes from it." |
 | `agree_no_build_plan` | the version has no build plan | "Version 3 of Pantry Pal has no build plan yet: ask Margo to write one, then agree it." |
 | `agree_redraw` | the agreed copy fails the planner's parse against the plan as it stands for a rule that is not one of the above (a step dashed on a card answered since, a first heist that must set up a new repository, a game heist's profile); while `agree_answers_since` holds, its words are left out (below) | "Version 3 of Pantry Pal does not fit the plan as it stands now, so it can't be agreed as it is: ask Margo to write it again, then agree that." |
 | `build_changed` | the sha256 is not that version's build plan | "This is not the build plan of version 3 as GC keeps it: read it again, then agree what you see." |
@@ -3938,7 +3957,7 @@ but for a picture's or a message with an owner attachment (14 MiB).
 | `POST /api/plans/:id/questions/:key/park` | page | | `{question}` |
 | `POST /api/plans/:id/questions/:key/withdraw` | planner | | `{question}`; `card_in_blueprint` while a step names the card |
 | `POST /api/plans/:id/questions/:key/settle` | planner | `{answer, note, cardRevision}` | `{question}` |
-| `GET /api/plans/:id/messages?after=<id>` | page | | `{messages, turn, owed, owedAnswers}`; `after` reads only newer messages; `owed` counts the owner's messages no turn has answered and `owedAnswers` counts owner card answers her last finished turn has not read, and conflict cards answered with a change that no version is drawn from yet (both offer Ask her again); an owner message may carry `media` |
+| `GET /api/plans/:id/messages?after=<id>` | page | | `{messages, turn, owed, owedAnswers}`; `after` reads only newer messages; `owed` counts the owner's messages no turn has answered and `owedAnswers` counts owner card answers her last finished turn has not read, conflict cards answered with a change that no version is drawn from yet, and the answers that alone hold a draft's agreement (`plannerOwedAnswers`; all offer Ask her again); an owner message may carry `media` |
 | `POST /api/plans/:id/messages` | page | `{text, questionKey?, about?, media?}` (`media: {content_base64, name?}`, body at most 14 MiB, text may be empty with media) | `202 {message, turn}`; the planner's turn follows; `media_unsupported`, `media_too_large`, `media_full`, `plan_archived` |
 | `GET /api/plans/:id/messages/:messageId/media` | page | | the bytes of the owner's picture or clip, its fixed type, `nosniff`, `default-src 'none'; sandbox`; `media_gone` |
 | `POST /api/plans/:id/messages/retry` | page | | `202 {turn}`, or `nothing_owed` |
@@ -3962,7 +3981,7 @@ but for a picture's or a message with an owner attachment (14 MiB).
 | `GET /api/plans/:id/build` | page | | `{build: {planId, revision, shape, sha256, repo, holds, approvals, limits, heists, dropped, blueprintFile, status, newRepository, agree}}`: the newest version, whether the owner can agree it on the page now (`agree`: null without a Blueprint document or once it is agreed, else `{ready, words}`, "Agreeing the Blueprint on the page"), its build plan's sha256 (null without one), what holds heists now, the approvals so far, what is too large to hand over (follow-ups and take-outs measured with their bases, and a new repository's set-up rule), each heist's hand-over, its current entry, base, changes, `amend` when a held conflict job is amended in place, and what moves with it, dropped heists (their moves, same-work heists and whether a take-out is under way), the copy's path and whether it is current, how each heist stands (`status`: `heists`, `requirements`, `steps`, `summary`, `lines`; null without a build plan), and for a plan without a repository or one GC created `{suggested, creating, failure, created}` ("A plan without a repository") |
 | `GET /api/plans/:id/build/repository?name=&host=&owner=` | page | | `{check: {name, host, kind, account, hosts, owner, owners, ownersNote, ready, words}}`: whether GC can create the repository by that name, on that host or the one it picks, under that owner or, with none, the one GC remembers for this plan and name (its marker's, asked or not; an account's own name is remembered for another signed-in account only once the host was asked), else the account, in GC's words; `owners` is the account first, then its organisations (GitLab: groups) by name, empty when the host has no sign-in, and under a pin, while the account that asked is signed in, the pinned owner alone; `ownersNote` says why that list may be short, never holding Approve, null under a pin while that account is signed in; `owner` is null or one of `owners`: one GC doesn't offer (not listed, or not the pinned one) is `ready: false` with `owner: null`; an empty `owner` or one over 200 characters is `400 plan_invalid`; only reads |
 | `POST /api/jobs/:id/plan-conflict` | a heist's minion, or Gru for it | `{part, says, instead, proof, proposal?}` | `201 {planId, key, reportId, state, reportsLeft, again, detail}` (`200` for the same report again); `detail` says what to do next. Refusals and limits: "When the work and the plan disagree" |
-| `POST /api/plans/:id/blueprint/agree` | owner, on the Plan page | `{surface: "plan-room", revision, sha256}` | `{revision}`: GC writes the version read again as the next one, agreed, and starts no planner turn; the same press again writes nothing and answers the same revision; `plan_invalid` (400: the body, or a version newer than the newest), `build_owner_only` (403), `plan_archived`, `agree_no_blueprint`, `planner_working`, `build_stale`, `agree_cards_waiting`, `agree_notes_waiting`, `agree_answers_since`, `agree_no_build_plan`, `agree_redraw`, `build_changed` (409), in that order ("Agreeing the Blueprint on the page") |
+| `POST /api/plans/:id/blueprint/agree` | owner, on the Plan page | `{surface: "plan-room", revision, sha256}` | `{revision}`: GC writes the version read again as the next one, agreed, and starts no planner turn; the same press again, or one on a version already agreed, writes nothing and answers 200 with that revision. Checked in this order: the body (`plan_invalid`, 400, or `build_owner_only`, 403), `plan_archived` (409), `agree_no_blueprint` (409), a version newer than the newest (`plan_invalid`, 400), pressed again or already agreed (200), `planner_working`, `build_stale`, `agree_cards_waiting`, `agree_notes_waiting`, `agree_answers_since`, `agree_no_build_plan`, `agree_redraw`, `build_changed` (409) ("Agreeing the Blueprint on the page") |
 | `POST /api/plans/:id/build/approve` | owner, on the Plan page | `{surface: "plan-room", revision, sha256, selected, blueprintFile, repository?: {name, host, owner?}}` (`selected` names ticked heists and any ticked take-outs, `plan.take-out.<key>`; `owner` absent is the owner GC remembers, else the signed-in account) | `{approval, handedOver, cancelled, again, words}`: each heist handed over with its pipeline entry and state, the entries it cancelled, whether it was this approval again, and the words of its FEED row; refused while any planner turn runs ("From the plan to the build") |
 
 "Who" says which side each route is for. Both hold the same instance
