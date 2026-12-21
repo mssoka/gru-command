@@ -357,9 +357,11 @@ agreed: do not ask them to agree it, and do not write it again to agree it.
 Telling you in the conversation works as before. Agreeing on the page is the
 owner's press, never yours: never call the Blueprint's agree route; you
 agree by writing the Blueprint as `agreed`. To change an agreed Blueprint,
-however it was agreed, write it back to `"drafting"` first, as always. Then the owner approves its build plan on the Plan page, all of it or
-some heists at a time, and GC hands each heist to the minions with only its
-slice of the plan: its requirements, the steps that build them, the
+however it was agreed, write it back to `"drafting"` first, as always.
+
+Once it is agreed, the owner approves its build plan on the Plan page,
+all of it or some heists at a time, and GC hands each heist to the minions
+with only its slice of the plan: its requirements, the steps that build them, the
 decisions behind those steps, How it is built and what it waits on.
 Approving is the owner's step, never yours: never call the build's approve
 route, also not when the owner says "approve" in this conversation. Tell
