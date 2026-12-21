@@ -1332,6 +1332,11 @@ describe('#805: the owner chooses where the new repository lives', () => {
     expect(await said({ membersCanCreatePrivate: false })).toMatchObject({ ready: false, words: ownersOnly });
     // A member without admin:org sees no private setting: none may be created at all still says no.
     expect(await said({ membersCanCreatePrivate: null, membersCanCreate: false })).toMatchObject({ ready: false, words: ownersOnly });
+    // The membership's own right, when GitHub shows it, is a certain no, for an owner of the organisation too.
+    const mayNot = 'GitHub says mona may not create repositories in octo-org: ask an owner of octo-org to allow members to create private repositories (octo-org\'s Settings, under Member privileges), or choose another owner, then check again.';
+    expect(await said({ canCreateRepository: false })).toMatchObject({ ready: false, words: mayNot });
+    expect(await said({ role: 'admin', canCreateRepository: false })).toMatchObject({ ready: false, words: mayNot });
+    expect(await said({ canCreateRepository: true })).toMatchObject({ ready: true });
     // An owner of the organisation may, whatever members may; a setting GC can't see is left to the press.
     const admin = await said({ role: 'admin', membersCanCreatePrivate: false });
     expect([admin.ready, admin.paths.includes('orgs/octo-org')]).toEqual([true, false]);
