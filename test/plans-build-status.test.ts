@@ -1566,6 +1566,32 @@ describe('the owner\'s agreeable answer: the build view\'s agree, on every plan 
     expect(calls()).toEqual({ planBlueprintAgreeable: 2 });
   });
 
+  it('reads the draft again when Margo sends it again unchanged after an answer, so the summary turns agreeable with the view (#808 A2)', async () => {
+    const h = await fixture();
+    const planId = h.agreedPlan(draft());
+    const calls = countCalls(h, ['planBlueprintAgreeable']);
+    const both = async (): Promise<readonly unknown[]> => {
+      const view = (await h.call('GET', `/api/plans/${planId}/build`)).body['build'] as { agree?: { ready: boolean } | null; status: BuildStatus };
+      const board = h.status.board(h.ledger.listPlansInPlanning()).summaries.get(planId)?.agreeable;
+      return [view.agree?.ready ?? false, view.status.summary.agreeable, board];
+    };
+    // An answer since the version: held, and kept so while nothing changes.
+    h.ledger.answerPlanQuestion(planId, 'data-storage', { answer: { kind: 'text', text: 'In a shared spreadsheet' }, cardRevision: 1 });
+    expect(await both()).toEqual([false, false, false]);
+    // The board's reads come from the cache (the view reads for itself).
+    const board = (): boolean | undefined => h.status.board(h.ledger.listPlansInPlanning()).summaries.get(planId)?.agreeable;
+    const read = calls().planBlueprintAgreeable;
+    expect(board()).toBe(false);
+    expect(calls().planBlueprintAgreeable).toBe(read);
+    // Sent again as it is: the same version, its knowledge now the answer's.
+    const before = h.ledger.getPlanView(planId).plan.blueprintRevision;
+    h.ledger.recordPlanBlueprint(planId, { document: draft() });
+    expect(h.ledger.getPlanView(planId).plan.blueprintRevision).toBe(before);
+    expect(board()).toBe(true);
+    expect(calls().planBlueprintAgreeable).toBe(read + 1);
+    expect(await both()).toEqual([true, true, true]);
+  });
+
   it('nudges an open page when the draft stops being agreeable, and only then', async () => {
     const h = await fixture();
     const planId = h.agreedPlan(draft());
