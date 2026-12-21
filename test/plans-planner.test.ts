@@ -1131,6 +1131,7 @@ describe('the planner\'s turns', () => {
       claimPlanAnswerWakes: (id) => ledger.claimPlanAnswerWakes(id),
       plannerTurnCutWithAnswers: (id) => ledger.plannerTurnCutWithAnswers(id),
       plansWithRunningPlannerRead: () => ledger.plansWithRunningPlannerRead(),
+      planBlueprintAgreedFrom: (id, revision) => ledger.planBlueprintAgreedFrom(id, revision),
       recordPlannerReply: (id, input) => {
         if (broken) throw new Error('database is locked');
         return ledger.recordPlannerReply(id, input);
@@ -1782,6 +1783,7 @@ describe('the planner wakes on owner answers', () => {
       claimPlanAnswerWakes: (id) => ledger.claimPlanAnswerWakes(id),
       plannerTurnCutWithAnswers: (id) => ledger.plannerTurnCutWithAnswers(id),
       plansWithRunningPlannerRead: () => ledger.plansWithRunningPlannerRead(),
+      planBlueprintAgreedFrom: (id, revision) => ledger.planBlueprintAgreedFrom(id, revision),
       recordPlannerReply: () => { throw new Error('database is locked'); },
     }));
     const id = f.start();

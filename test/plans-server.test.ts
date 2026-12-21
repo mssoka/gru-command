@@ -657,6 +657,7 @@ describe('plan routes', () => {
   const failingBuild = (limits: { fail: boolean }): PlanServerOptions['build'] => ({
     view: () => { throw new IntakeError('intake_invalid_plan', DASHED, 409); },
     approve: () => { throw new IntakeError('intake_storage_error', 'the plan\'s capture has no part step-hold', 500); },
+    agree: () => { throw new Error('no agreeing in this test'); },
     limits: () => { if (limits.fail) throw new Error('the limits could not be measured'); return []; },
     repository: () => { throw new Error('no repository in this test'); },
   });

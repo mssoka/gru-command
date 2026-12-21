@@ -679,9 +679,12 @@ export interface AgreeHolds {
   readonly cards: readonly string[];
   readonly notes: readonly { readonly id: string; readonly on: string }[];
   readonly noBuildPlan: boolean;
+  /** The version no longer reads against the plan as it stands now (a step
+   * dashed on a card answered since): Margo writes it again first. */
+  readonly redraw: boolean;
 }
 
-export type AgreeRefusalCode = 'agree_cards_waiting' | 'agree_notes_waiting' | 'agree_no_build_plan';
+export type AgreeRefusalCode = 'agree_cards_waiting' | 'agree_notes_waiting' | 'agree_no_build_plan' | 'agree_redraw';
 
 /** Why the owner can't agree version `revision` yet: the code of the first
  * rule that holds, the one the owner can act on first, and the words of
@@ -702,6 +705,9 @@ export function agreeRefusal(planName: string, revision: number, holds: AgreeHol
   }
   if (holds.noBuildPlan) {
     said.push({ code: 'agree_no_build_plan', words: `Version ${revision} of ${planName} has no build plan yet: ask ${PLANNER} to write one, then agree it.` });
+  }
+  if (holds.redraw) {
+    said.push({ code: 'agree_redraw', words: `Version ${revision} of ${planName} does not fit the plan as it stands now, so it can't be agreed as it is: ask ${PLANNER} to write it again, then agree that.` });
   }
   const first = said[0];
   return first === undefined ? null : { code: first.code, words: said.map((item) => item.words).join(' ') };

@@ -98,6 +98,7 @@ export type PlannerLedger = Pick<
   LedgerApi,
   'addPlanOwnerMessage' | 'sendPlanNotes' | 'pendingPlanMessages' | 'listPlanMessages' | 'getPlanView' | 'beginPlannerTurn' | 'endPlannerTurn' | 'recordPlannerReply' | 'recordPlanNotice' | 'getPlanMessageMedia' | 'getPlanPicture'
   | 'plannerUnreadOwnerAnswers' | 'plannerOwedAnswers' | 'planAnswerWakeClaims' | 'claimPlanAnswerWakes' | 'plannerTurnCutWithAnswers' | 'plansWithRunningPlannerRead'
+  | 'planBlueprintAgreedFrom'
 >;
 
 export interface PlannerOptions {
@@ -230,6 +231,10 @@ export interface PlannerPromptInput {
   readonly mediaIssues?: Readonly<Record<number, 'gone' | 'over-budget'>>;
   /** Per filmed picture (key@version), why it was not sent as an image. */
   readonly filmIssues?: Readonly<Record<string, 'gone' | 'over-budget' | 'no-images'>>;
+  /** The version the owner agreed on the Plan page, when the newest
+   * version is GC's write of that agreement (#808): told on every turn
+   * while it is the newest, so she neither asks again nor writes it again. */
+  readonly agreedOnPage?: number;
   /** The game-dev planning template, only for a game-dev repository. */
   readonly gameTemplate?: string | null;
   /** Her session holds the template from an earlier turn of this plan (no
@@ -531,6 +536,9 @@ export function buildPlannerPrompt(input: PlannerPromptInput): string {
     `  curl -sS -w '\\nHTTP %{http_code}\\n' -H "Authorization: Bearer $TOKEN" '${url}?for=planner'`,
     `That call reads the plan (its Blueprint is at revision ${plan.blueprintRevision}). Make it before anything else, and make it again, as it is, whenever you read the plan: GC takes the answers it shows you as the ones you draw from; the owner's keeps and stars come in this message.`,
   ];
+  if (input.agreedOnPage !== undefined) {
+    lines.push('', `The owner agreed version ${input.agreedOnPage} of the Blueprint on the Plan page, so GC wrote it as revision ${plan.blueprintRevision}, agreed, with nothing else changed. It is agreed: do not ask the owner to agree it, and do not write it again to agree it. The owner approves its build plan on the Plan page next. To change anything in it, write the Blueprint back with "shape": "drafting" first, as with any agreed Blueprint.`);
+  }
   if (input.recap.length > 0) {
     lines.push('', 'Earlier in this conversation (oldest first):');
     for (const message of input.recap) {
@@ -945,6 +953,14 @@ export function createPlanner(options: PlannerOptions): Planner {
 
   /** The turn itself, once its read is recorded. Returns true when it ended
    * with her reply recorded. */
+  /** The version the owner agreed on the Plan page, while the newest
+   * version is GC's write of it (#808). */
+  function agreedOnPageOf(planId: string, revision: number): { readonly agreedOnPage?: number } {
+    if (revision === 0) return {};
+    const from = ledger.planBlueprintAgreedFrom(planId, revision);
+    return from === null ? {} : { agreedOnPage: from };
+  }
+
   async function serveTurn(
     planId: string,
     read: { readonly view: PlanView; readonly dealt: PlannerRead | null },
@@ -1042,6 +1058,7 @@ export function createPlanner(options: PlannerOptions): Planner {
       limits: buildLimitsOf(planId),
       notes: open,
       conflicts: pendingConflictAnswers(read.view),
+      ...agreedOnPageOf(planId, read.view.plan.blueprintRevision),
       ...(gameTemplate === undefined ? {} : { gameTemplate, ...(gameTemplateGiven ? { gameTemplateGiven } : {}) }),
       ...(imagesUnavailable ? { imagesUnavailable: true } : {}),
       ...(Object.keys(mediaIssues).length > 0 ? { mediaIssues } : {}),
