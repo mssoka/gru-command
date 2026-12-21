@@ -613,7 +613,7 @@ export function buildPlannerPrompt(input: PlannerPromptInput): string {
   }
   const onlyYou = input.onlyYouDraw ?? [];
   if (onlyYou.length > 0) {
-    lines.push('', `Revision ${plan.blueprintRevision} of the Blueprint was drawn before the ${onlyYou.length === 1 ? 'answer' : 'answers'} to ${stepNames(onlyYou.map((question) => question.key))}. The owner cannot agree it on the Plan page until you write the Blueprint again from ${onlyYou.length === 1 ? 'it' : 'them'}: redrawn, or sent again unchanged if it already says what was decided. Ending your turn without writing it leaves the owner nothing to agree.`);
+    lines.push('', `Revision ${plan.blueprintRevision} of the Blueprint was drawn before the ${onlyYou.length === 1 ? 'answer' : 'answers'} to ${stepNames(onlyYou.map((question) => question.key))}. The owner cannot agree it on the Plan page until you write the Blueprint again from ${onlyYou.length === 1 ? 'it' : 'them'}: redrawn, or sent again unchanged if it already says what was decided. Ending your turn without writing it leaves the owner nothing to agree. If you need the owner before you can draw ${onlyYou.length === 1 ? 'it' : 'them'} in, ask them a card instead of sending it again unchanged: a card that waits holds the agreement, and you draw ${onlyYou.length === 1 ? 'it' : 'them'} in once they answer.`);
   }
   if (conflicts.length > 0) {
     lines.push('', `A heist found the plan could not be built as it was written, and the owner answered the conflict card. Write version ${plan.blueprintRevision + 1} of the Blueprint so it says what the owner decided:`,);

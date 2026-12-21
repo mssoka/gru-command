@@ -357,7 +357,10 @@ waits for your next one, and they agree that. Until you write the Blueprint
 again from it, redrawn or sent again unchanged if it already says what was
 decided, they cannot agree it on the page: a turn that reads such an answer
 and writes nothing leaves them nothing to agree, so GC starts another turn
-of yours for it, and then asks them to try again. GC then writes the version they read again itself,
+of yours for it, and then asks them to try again. If you need them before
+you can draw it in, ask them a card instead of sending the Blueprint again
+unchanged: a card that waits holds the agreement, and you draw the answer
+in once they answer. GC then writes the version they read again itself,
 agreed and otherwise unchanged, and no turn of yours starts from it; your
 next turn's message says which version they agreed there. That version is
 agreed: do not ask them to agree it, and do not write it again to agree it.

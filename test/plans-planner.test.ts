@@ -1863,7 +1863,7 @@ describe('the planner wakes on owner answers', () => {
     build: { heists: [{ key: 'shared-list', title: 'Shared list', goal: 'Both phones show one list.', verify: 'Add milk on one phone and see it on the other.', covers: ['R1'] }] },
   });
   const standing = (f: ReturnType<typeof fixture>, id: string): string => agreeStanding(f.ledger.planBlueprintAgreeable(id)).kind;
-  const onlyYou = (revision: number, key: string): string => `Revision ${revision} of the Blueprint was drawn before the answer to "${key}". The owner cannot agree it on the Plan page until you write the Blueprint again from it: redrawn, or sent again unchanged if it already says what was decided. Ending your turn without writing it leaves the owner nothing to agree.`;
+  const onlyYou = (revision: number, key: string): string => `Revision ${revision} of the Blueprint was drawn before the answer to "${key}". The owner cannot agree it on the Plan page until you write the Blueprint again from it: redrawn, or sent again unchanged if it already says what was decided. Ending your turn without writing it leaves the owner nothing to agree. If you need the owner before you can draw it in, ask them a card instead of sending it again unchanged: a card that waits holds the agreement, and you draw it in once they answer.`;
 
   it('owes her the answers that alone hold a draft\'s agreement: turns that follow by themselves after one that wrote nothing, the retry row after the limit, until she writes the Blueprint again, unchanged or redrawn (#808 A6)', async () => {
     const f = fixture();
