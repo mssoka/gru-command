@@ -596,7 +596,15 @@ export function createBuildStatusReader(options: BuildStatusReaderOptions): Buil
     const signature = `${newest.revision}\u0000${newest.answers}\u0000${planEvents.get(plan.id) ?? 0}\u0000${jobStates}\u0000${gameDev ? 'game' : 'software'}`;
     const cached = options.bus === undefined ? undefined : agreeCache.get(plan.id);
     if (cached?.signature === signature) return cached.agreeable;
-    const agreeable = agreeStanding(ledger.planBlueprintAgreeable(plan.id, { gameDev })).kind === 'ready';
+    let agreeable = false;
+    try {
+      agreeable = agreeStanding(ledger.planBlueprintAgreeable(plan.id, { gameDev })).kind === 'ready';
+    } catch (error) {
+      // A side check on the newest draft never takes the plan's build down:
+      // its heists still read, and the draft is not offered. The build
+      // view's own agree read fails loud for it.
+      options.log?.('error', 'build status: GC can\'t tell whether the newest draft can be agreed', { plan_id: plan.id, plan_name: plan.name, revision: newest.revision, error: error instanceof Error ? error.message : String(error) });
+    }
     if (options.bus !== undefined) agreeCache.set(plan.id, { signature, agreeable });
     return agreeable;
   }
