@@ -716,17 +716,22 @@ whenever you dispatch or enqueue game work there: `"profile"` on
   job was created and its profile failed when the worker started: the job
   is blocked with a note. Never dispatch it again under that id. Tell the
   owner the `detail` (a profile's runtime or model is theirs to fix in
-  config), then resume or bin the job once it is fixed.
+  config). The job keeps the assignment it recorded, which a config fix does
+  not change, so once the profile is fixed bin the job and dispatch the work
+  again under a new id. Resume only when nothing recorded has to change (the
+  runtime's CLI got installed, or the provider now serves that model).
 - **Where you need not name one.** A Plan-room heist carries its profile in
   its briefing. A review child (`deliverable: "review"` with a
   `parent_job_id`) runs on `reviewer`, and any other child on its parent's
-  profile, unless you name one. A profile you name that differs from the
+  profile, unless you name one. A child whose parent has no recorded profile
+  is refused unless it names one. A profile you name that differs from the
   briefing's is refused.
 - **Software takes none.** Naming a profile for a software repository is
   refused.
 - **Check it.** The dispatch answer carries `task_profile` (a review
   request's early answer does not), and the board shows
-  `Profile: <profile> · <runtime>/<model>` on every game heist.
+  `Profile: <profile> · <runtime>/<model>` on every game heist with a
+  recorded assignment.
   docs/GAME-DEV.md, "Heists dispatched outside a plan", has the rules.
 
 ## The pipeline (pending work)

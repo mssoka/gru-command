@@ -438,9 +438,11 @@ owner's action, as in the Plan room: a heist whose plan names no `profile` goes
 with `engineer`, put on its pipeline entry, and a heist with `heist.profile`
 keeps it. An approval is refused `422 task_profile_refused` (nothing recorded)
 only when a heist's profile does not resolve; save a revision with that heist's
-`profile` changed and approve it. An approval recorded before GC required a
-profile and interrupted before its entries were queued completes as accepted
-when it is approved again.
+`profile` changed and approve it. A recorded approval that is approved again
+(a retry) queues its entries as they were recorded, without the enqueue door
+checking their profile again; admission checks them. So an approval recorded
+before GC required a profile, and interrupted before its entries were queued,
+completes as accepted.
 
 Approval freezes exact briefings/provenance and stable pipeline/job/request IDs
 in the configured private ledger **before** enqueue effects. A briefing carries

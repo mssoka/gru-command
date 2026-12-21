@@ -75,7 +75,8 @@ before anything is created:
   change, or a profile the answer lists.
 - A review job (`"deliverable": "review"` with a `"parent_job_id"`) runs on
   `reviewer` by itself; any other job naming a `"parent_job_id"` copies its
-  parent's profile. A Plan-room heist carries its own in its briefing.
+  parent's profile, and is refused unless it names one when the parent has
+  no recorded profile. A Plan-room heist carries its own in its briefing.
 - A profile on a software repository is refused the same way.
 - A refusal is never a reason to retry the same request: re-dispatch with a
   profile. The 202 answer names the job's `task_profile` (a review request's
@@ -84,8 +85,11 @@ before anything is created:
   `detail`, `retry_authorized: false`) is not a refusal: the job was created
   and its profile failed when the worker started, so the job is blocked with
   a note. Never dispatch it again under that id; escalate the `detail` (the
-  profile's runtime or model is the owner's config), then resume or bin the
-  job once it is fixed.
+  profile's runtime or model is the owner's config). The job keeps the
+  assignment it recorded, which a config fix does not change: once the
+  profile is fixed, bin the job and dispatch the work again under a new id.
+  Resume only when nothing recorded has to change (the runtime's CLI got
+  installed, or the provider now serves that model).
 
 Fix directives, re-briefs, resumes and restarts keep the job's recorded
 profile.
