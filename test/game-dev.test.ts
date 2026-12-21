@@ -1291,12 +1291,13 @@ thinking_level = "low"
     // Supervisor restart: the same record.
     expect(restartTaskProfileSpawnOptions(s.ledger, 'job-look')).toEqual(recorded);
 
-    // The repository leaves game mode: every path still respawns the job on
-    // its record, restarts included (the record is the authority).
-    const software = loadConfig({ GRU_COMMAND_HOME: tempDir() }, '/home/tester', `managed_repos = ["game-fixture"]\n`);
-    expect(isGameRepo(software, 'game-fixture')).toBe(false);
-    expect(restartTaskProfileSpawnOptions(s.ledger, 'job-look')).toEqual(recorded);
-    expect(taskProfileSpawnOptions(s.ledger, 'job-look', 'Render the looks.')).toEqual(recorded);
+    // A job whose repository has left game mode: every path still respawns
+    // it on its record, restarts included (the record is the authority).
+    s.ledger.addJob({ id: 'job-left', repo: 'ordinary', title: 'Look', briefing: 'Render the looks.' });
+    s.ledger.appendCustomEvent({ kind: JOB_TASK_PROFILE_EVENT, jobId: 'job-left', payload: taskProfileEventPayload(persistedTaskProfile(s.ledger, 'job-look')!) });
+    expect(isGameRepo(s.config, 'ordinary')).toBe(false);
+    expect(restartTaskProfileSpawnOptions(s.ledger, 'job-left')).toEqual(recorded);
+    expect(taskProfileSpawnOptions(s.ledger, 'job-left', 'Render the looks.')).toEqual(recorded);
 
     // A game job dispatched before profiles were required has no record and
     // keeps role config; so does a software job.

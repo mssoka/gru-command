@@ -324,6 +324,37 @@ describe('intake exact explicit acceptance', () => {
       expect(h.ledger.latestJobEvent(old.id, JOB_TASK_PROFILE_EVENT)).toBeNull();
     }
   });
+  it('queues a recorded approval\'s entries as recorded on its replay, the door judging none of them, even once the repository left game mode (#799)', async () => {
+    const h = await fixture();
+    const games = new Set<string>(['demo']);
+    const intake = new IntakeService({ dataDir: join(h.root, 'data'), workspaceRoot: join(h.root, 'workspace'), uploadsDir: join(h.root, 'data', 'uploads'), managedRepos: () => [h.repoPath], isGameRepo: (repoPath) => games.has(basename(repoPath)) });
+    const pipeline = new PipelineService({
+      ledger: h.ledger, dispatch: { dispatch: h.dispatch }, capacity: () => h.capacity,
+      taskProfiles: {
+        isGameRepo: (repo) => games.has(repo),
+        resolve: (profile) => ({ profile, runtime: 'claude-code', model: 'opus', thinkingLevel: 'default' }),
+        nameable: () => [],
+      },
+    });
+    cleanups.unshift(() => pipeline.dispose());
+    const approval = new IntakeApprovalService({ intake, ledger: h.ledger, pipeline });
+    // Recorded in the game repository (its entries name engineer), then
+    // interrupted before they queued.
+    const spy = vi.spyOn(pipeline, 'enqueue').mockImplementationOnce(() => { throw new Error('disk unavailable'); });
+    expect(() => approval.approve(h.accept)).toThrow(IntakePartialFailure);
+    spy.mockRestore();
+    const frozen = h.ledger.getApprovedIntakeReview(h.repoPath, 'feature', h.accept.revisionId)!;
+    expect(frozen.entries.map((entry) => entry.profile)).toEqual(frozen.entries.map(() => 'engineer'));
+    expect(h.ledger.listPipelineEntries()).toEqual([]);
+    // The owner removes "demo" from [game_dev] repos. The door would refuse
+    // a profile there, but the approval is recorded: its retry queues it.
+    games.delete('demo');
+    expect(() => pipeline.checkEnqueue(frozen.entries[0]!)).toThrow(TaskProfileError);
+    const completed = approval.approve(h.accept);
+    expect(completed.remaining).toEqual([]);
+    expect(completed.review?.token).toBe(frozen.token);
+    expect(h.ledger.listPipelineEntries().map((entry) => [entry.id, entry.profile])).toEqual(frozen.entries.map((entry) => [entry.id, 'engineer']));
+  });
   it('in a game repository, a heist that names its profile keeps it in its briefing, and one this service cannot run is refused before recording, saying what to change in the plan (#799)', async () => {
     const h = await fixture();
     const intake = new IntakeService({ dataDir: join(h.root, 'data'), workspaceRoot: join(h.root, 'workspace'), uploadsDir: join(h.root, 'data', 'uploads'), managedRepos: () => [h.repoPath], isGameRepo: () => true });
