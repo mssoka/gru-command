@@ -2910,6 +2910,15 @@ export class PlanRoomView {
         this.deckFromEnd = this.deck !== null;
       });
       wait.append(el('span', 'plan-chapter__spacer'), answer);
+      // A board or a conflict card does not hold the agreement (#808): the
+      // draft to agree is named too, with its way there, since the board
+      // itself says to agree first.
+      const agree = builds.find((item) => item.key === 'agree');
+      if (agree !== undefined) {
+        const line = el('div', 'plan-chapter__end-item');
+        line.append(el('span', '', agree.named), el('span', 'plan-chapter__spacer'), agree.way('pp-btn plan-sm plan-chapter__end-act', 'pp-btn pp-btn--secondary plan-sm plan-chapter__end-act'));
+        wait.append(line);
+      }
     } else if (count > 0 && builds.length === count) {
       // All that waits is the build's: each is named, with its way there.
       wait.dataset['tone'] = 'wait';

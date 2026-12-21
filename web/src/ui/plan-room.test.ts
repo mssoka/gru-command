@@ -3101,6 +3101,24 @@ describe('the build in the Plan room', () => {
     expect([h.text('#plan-end-waiting'), h.$('#plan-end-waiting').dataset['tone']]).toEqual(['The Blueprint waits for you to agree it.Go to Agree', 'wait']);
     h.$<HTMLButtonElement>('#plan-end-waiting button').click();
     expect([h.$('#plan-chapter-end').hidden, (document.activeElement as HTMLElement).textContent]).toEqual([true, 'Agree the Blueprint']);
+    // A board open does not hold the agreement: the end card names both,
+    // each with its way there (the board itself says to agree first).
+    const board: PlanViewQuestionJson = {
+      ...card('board-layout', 1),
+      card: {
+        kind: 'options', question: 'How should the pantry look?', context: 'Look.', tag: null,
+        options: [{ id: 'list', label: 'A list', consequence: 'One row each.' }, { id: 'grid', label: 'A grid', consequence: 'Cards.' }],
+        recommendedOption: 'list', recommendation: 'A list.', keep: null, board: { releases: [] },
+      },
+    };
+    h.views.set(PLAN, { ...h.views.get(PLAN)!, questions: [board] });
+    h.stream().onEvent({ type: 'plan' });
+    await h.settle();
+    h.$<HTMLButtonElement>('#plan-chapter-next').click();
+    expect(h.text('#plan-end-waiting')).toBe('1 question waits on you: How should the pantry look?Answer the deckThe Blueprint waits for you to agree it.Go to Agree');
+    h.$<HTMLButtonElement>('#plan-end-waiting [data-focus="agree"]').click();
+    expect((document.activeElement as HTMLElement).textContent).toBe('Agree the Blueprint');
+    h.views.set(PLAN, { ...h.views.get(PLAN)!, questions: [] });
 
     // GC says it can't be agreed yet: nothing waits on the owner there.
     h.client.build.mockResolvedValue(draft({ ready: false, words: 'Margo has not closed your note N1 on R1 yet.' }));
