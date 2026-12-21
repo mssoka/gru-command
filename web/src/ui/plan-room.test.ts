@@ -2235,6 +2235,31 @@ describe('the deck on the Plan room page', () => {
     expect(drawn.at(-1)!.build).toEqual(read);
   });
 
+  it('agrees through the route, reads the plan and its build again, and has BUILD\'s snapshot read again as an approval does; a refusal tells BUILD nothing (#808 A5)', async () => {
+    const drawn: BlueprintView[] = [];
+    const sections = (mount: HTMLElement) => {
+      mount.append(document.createElement('p'));
+      return { update: (view: BlueprintView) => { drawn.push(view); }, dispose: vi.fn() };
+    };
+    const h = harness({ blueprintParts: { sections } });
+    h.client.build.mockResolvedValue({
+      planId: PLAN, revision: 3, shape: 'drafting', sha256: 'b'.repeat(64), repo: 'pantry-pal', holds: [], limits: [], heists: [], dropped: [],
+      blueprintFile: { path: '.gru-command/plans/pantry-pal-00000000.md', current: false }, approvals: [], mergedBy: 'owner', notesWaiting: [],
+      agree: { ready: true, words: null },
+    });
+    await h.view.start();
+    const told = vi.fn();
+    h.view.onAnswered(told);
+    const [views, builds] = [h.client.view.mock.calls.length, h.client.build.mock.calls.length];
+    const input = { revision: 3, sha256: 'b'.repeat(64) };
+    await expect(drawn.at(-1)!.actions.agreeBlueprint!(input)).resolves.toEqual({ revision: 4 });
+    expect(h.client.agreeBlueprint).toHaveBeenCalledWith(PLAN, input);
+    expect([h.client.view.mock.calls.length > views, h.client.build.mock.calls.length > builds, told.mock.calls.length]).toEqual([true, true, 1]);
+    h.client.agreeBlueprint.mockRejectedValueOnce(new PlanClientError('planner_working', 'Margo is working on Garden right now.', 409));
+    await expect(drawn.at(-1)!.actions.agreeBlueprint!(input)).rejects.toMatchObject({ code: 'planner_working' });
+    expect(told.mock.calls.length).toBe(1);
+  });
+
   it('gives the Blueprint\'s parts the owner\'s notes and their actions: the tray\'s writes read the plan again with no turn; sending the notes starts one, and its message says it carries them', async () => {
     const drawn: BlueprintView[] = [];
     const sections = vi.fn((mount: HTMLElement) => {

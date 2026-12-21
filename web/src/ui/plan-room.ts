@@ -2652,6 +2652,9 @@ export class PlanRoomView {
           await this.cardWrite(planId, async () => {
             agreed = await this.client.agreeBlueprint!(planId, input);
           });
+          // BUILD's snapshot is read again, as after an approval: the
+          // Blueprint row goes and the build plan's comes (#808 A5).
+          this.tellAnswered();
           return agreed!;
         },
       }),

@@ -369,6 +369,16 @@ export class PlanForYouBand {
     this.more.textContent = more === null ? '' : `· ${more} ›`;
     this.more.title = 'BUILD: everything that waits on you, this plan included';
 
+    // An open build plan whose draft was agreed (#808 A5): the Blueprint's
+    // row goes as the build plan's row comes, in the same snapshot, and the
+    // build plan stays open under it, Approve live where the focus was.
+    const goneOpen = this.open !== null && !waiting.some((line) => line.actionId === this.open!.actionId) ? this.open : null;
+    const buildNow = goneOpen?.kind === 'agree' ? waiting.find((line) => line.kind === 'build') ?? null : null;
+    if (goneOpen !== null && buildNow !== null) {
+      this.open = { actionId: buildNow.actionId, panel: goneOpen.panel, kind: 'build', waiting: goneOpen.waiting };
+      goneOpen.panel.id = 'plan-fy-open-build';
+      goneOpen.panel.dataset['kind'] = 'build';
+    }
     // An open answer whose row went (answered elsewhere, or GC took it)
     // folds; the focus on it goes to the band's headline.
     if (this.open !== null && !waiting.some((line) => line.actionId === this.open!.actionId)) {
@@ -409,6 +419,9 @@ export class PlanForYouBand {
       keep.add(answer.actionId);
       order.push(parts.row);
     }
+    // The focus in the open answer (Approve, after an agreement) stays
+    // there when its row changes place and the answer moves with it.
+    const inOpen = this.open !== null && document.activeElement instanceof HTMLElement && this.open.panel.contains(document.activeElement) ? document.activeElement : null;
     // A row that went (answered in another tab) takes the focus on its
     // button with it: the focus stays in the band, on its first button.
     let lost = false;
@@ -419,7 +432,8 @@ export class PlanForYouBand {
       this.parts.delete(id);
     }
     this.place(order);
-    if (lost) this.fallbackFocus().focus({ preventScroll: true });
+    if (inOpen !== null && inOpen.isConnected && document.activeElement !== inOpen) inOpen.focus({ preventScroll: true });
+    else if (lost) this.fallbackFocus().focus({ preventScroll: true });
 
     // Said once, when the count of the plan drawn changes.
     if (this.drawn !== null && this.drawn.planId === input.planId && this.drawn.count !== count) {
