@@ -9,8 +9,9 @@ import type { CompletionHandoffIntent } from '../ledger/obligations.js';
 import { isJobStatus, isJobTerminal } from '../ledger/states.js';
 import type { Role } from '../config.js';
 import {
-  JOB_TASK_PROFILE_EVENT, parseTaskProfileEvent, persistedTaskProfile, profileFromBriefing,
-  taskProfileEventPayload, TaskProfileError, type ResolvedTaskProfile,
+  JOB_TASK_PROFILE_EVENT, namedDispatchProfile, parseTaskProfileEvent, persistedTaskProfile,
+  profileOutsideGameRepoError, taskProfileEventPayload, TaskProfileError, unnamedGameProfile,
+  type NameableTaskProfile, type ResolvedTaskProfile,
 } from '../game-dev.js';
 import type { AgentHandle, NativeAgentTool, SpawnOptions } from '../runtime/types.js';
 import { CHILD_WORKER_TOOLS } from '../runtime/types.js';
@@ -261,6 +262,8 @@ export interface DispatchOutcome {
    * `outcomeUnknown`: the turn failed while the service was stopping, so
    * whether the sent prompt delivered is not known. */
   readonly settled: Promise<{ readonly ok: boolean; readonly error?: string; readonly outcomeUnknown?: boolean }>;
+  /** The job's recorded task-profile assignment (#799); absent without one. */
+  readonly taskProfile?: ResolvedTaskProfile;
 }
 
 export interface DispatchServiceOptions {
@@ -272,6 +275,9 @@ export interface DispatchServiceOptions {
   /** Resolve a game-dev heist's task profile once at dispatch. Absent means
    * game-dev profiles are unavailable and such a dispatch refuses loudly. */
   readonly resolveTaskProfile?: (profileName: string) => ResolvedTaskProfile;
+  /** #799: every profile a game-repository dispatch can name, resolved; the
+   * list a dispatch that names none is refused with. Absent = none listed. */
+  readonly nameableTaskProfiles?: () => readonly NameableTaskProfile[];
   /** Explicit game-dev repository mode for the job's repository; absent
    * means software, where a briefing that requests a profile is refused. */
   readonly isGameRepo?: (repo: string) => boolean;
@@ -776,6 +782,15 @@ export class DispatchService {
     /** #678: answer at acceptance. The request's identity is recorded with
      * the job row and `accepted` fires before any wait. Review jobs only. */
     reviewRequest?: ReviewRequestIntake;
+    /** #799: the task profile the request names (`POST /api/dispatch` and
+     * pipeline admission). Game-dev repositories only; it must agree with a
+     * profile the briefing carries. */
+    profile?: string;
+    /** #799, internal only: the profile a top-level internal dispatcher's job
+     * runs on in a game-dev repository when neither the request nor the
+     * briefing names one. Ignored on a software repository, so callers need
+     * no repository check. The HTTP route never sets it. */
+    fallbackProfile?: string;
   }): Promise<DispatchOutcome> {
     if (input.jobId.trim() === '' || input.title.trim() === '' || input.briefing.trim() === '') {
       throw new Error('dispatch requires a non-empty job id, title, and briefing');
@@ -833,42 +848,57 @@ export class DispatchService {
     const targetRef = isReportKind ? input.targetRef?.trim() : undefined;
     const targetSha = isReportKind ? input.targetSha?.trim() : undefined;
     const repoName = input.repoPath.split('/').filter(Boolean).pop() ?? input.repoPath;
-    // Resolve a game plan heist's task profile before any job or lane effect;
-    // a creation continuation reuses the assignment recorded for the job.
-    const requestedProfile = profileFromBriefing(input.briefing);
+    // Resolve the job's task profile before any job or lane effect (#799):
+    // the request's or the briefing's, else the game rules (a review child,
+    // a parent's assignment, an internal fallback), else refused. A creation
+    // continuation reuses the assignment recorded for the job.
+    const namedProfile = namedDispatchProfile(input.jobId, input.profile, input.briefing);
+    const gameRepo = this.opts.isGameRepo?.(repoName) === true;
+    if (namedProfile !== null && !gameRepo) throw profileOutsideGameRepoError(input.jobId, repoName, namedProfile);
     let taskAssignment: ResolvedTaskProfile | null = null;
     let taskProfileRecorded = false;
-    if (requestedProfile !== null && this.opts.isGameRepo?.(repoName) !== true) {
-      throw new TaskProfileError(
-        `job "${input.jobId}" carries task profile "${requestedProfile}", but repository "${repoName}" is not in game_dev.repos; task profiles are only for game-dev repositories`,
-        requestedProfile,
-      );
-    }
-    if (requestedProfile !== null) {
+    const resolveNamed = (profileName: string): ResolvedTaskProfile => {
+      if (this.opts.resolveTaskProfile === undefined) {
+        throw new TaskProfileError(
+          `job "${input.jobId}" carries task profile "${profileName}", but this service cannot resolve task profiles`,
+          profileName,
+        );
+      }
+      const resolved = this.opts.resolveTaskProfile(profileName);
+      if (resolved.profile !== profileName) {
+        throw new TaskProfileError(
+          `job "${input.jobId}" carries task profile "${profileName}", but the resolver returned "${resolved.profile}"`,
+          profileName,
+        );
+      }
+      return resolved;
+    };
+    if (gameRepo) {
       const recorded = input.creationContinuation === undefined ? null : persistedTaskProfile(this.opts.ledger, input.jobId);
       if (recorded !== null) {
-        if (recorded.profile !== requestedProfile) {
+        if (namedProfile !== null && recorded.profile !== namedProfile) {
           throw new TaskProfileError(
-            `job "${input.jobId}" carries task profile "${requestedProfile}" but its recorded assignment is "${recorded.profile}"; re-dispatch the job instead of changing profiles in place`,
-            requestedProfile,
+            `job "${input.jobId}" carries task profile "${namedProfile}" but its recorded assignment is "${recorded.profile}"; re-dispatch the job instead of changing profiles in place`,
+            namedProfile,
           );
         }
         taskAssignment = recorded;
         taskProfileRecorded = true;
-      } else {
-        if (this.opts.resolveTaskProfile === undefined) {
-          throw new TaskProfileError(
-            `job "${input.jobId}" carries task profile "${requestedProfile}", but this service cannot resolve task profiles`,
-            requestedProfile,
-          );
-        }
-        taskAssignment = this.opts.resolveTaskProfile(requestedProfile);
-        if (taskAssignment.profile !== requestedProfile) {
-          throw new TaskProfileError(
-            `job "${input.jobId}" carries task profile "${requestedProfile}", but the resolver returned "${taskAssignment.profile}"`,
-            requestedProfile,
-          );
-        }
+      } else if (namedProfile !== null) {
+        taskAssignment = resolveNamed(namedProfile);
+      } else if (input.creationContinuation === undefined) {
+        // A continuation of a job created before game profiles were required
+        // keeps running as it was created; only a new job is refused.
+        const unnamed = unnamedGameProfile({
+          jobId: input.jobId,
+          repo: repoName,
+          deliverable: input.deliverable,
+          parentJobId: input.parentJobId,
+          parentAssignment: (parentJobId) => persistedTaskProfile(this.opts.ledger, parentJobId),
+          fallbackProfile: input.fallbackProfile,
+          nameable: () => this.opts.nameableTaskProfiles?.() ?? [],
+        });
+        taskAssignment = unnamed.source === 'parent' ? unnamed.assignment : resolveNamed(unnamed.profile);
       }
     }
     let preBootstrapPatch: LoadedPreBootstrapPatch | null = null;
@@ -1780,7 +1810,7 @@ export class DispatchService {
           releaseJobAdmission();
         });
 
-      return { job: working, worktree, agentId: handle.id, settled };
+      return { job: working, worktree, agentId: handle.id, settled, ...(taskAssignment === null ? {} : { taskProfile: taskAssignment }) };
     } catch (error) {
       this.reviewRequestStages.delete(job.id);
       floorAdmission?.done();

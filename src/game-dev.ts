@@ -80,6 +80,23 @@ export class TaskProfileError extends Error {
   }
 }
 
+/** A profile a game-repository dispatch can name, as it resolves now. */
+export interface NameableTaskProfile {
+  readonly profile: string;
+  readonly runtime: RuntimeId;
+  readonly model: string;
+}
+
+/** #799: a game-repository dispatch that names no task profile and gets none
+ * from the rules (`unnamedGameProfile`): refused, with every profile it can
+ * name and what each runs on, so the caller can dispatch again with one. */
+export class TaskProfileMissingError extends TaskProfileError {
+  constructor(message: string, readonly profiles: readonly NameableTaskProfile[]) {
+    super(message, null);
+    this.name = 'TaskProfileMissingError';
+  }
+}
+
 function profileOf(config: Pick<GruCommandConfig, 'profiles'>, profileName: string): TaskProfile {
   if (!Object.hasOwn(config.profiles, profileName)) {
     const known = Object.keys(config.profiles).sort().join(', ');
@@ -131,6 +148,86 @@ export function resolveTaskProfile(
     model: policy.model,
     thinkingLevel: policy.thinkingLevel,
   };
+}
+
+/** Every task profile a dispatch can name (built-in and configured), sorted,
+ * each with the runtime and model it resolves to for a minion. */
+export function nameableTaskProfiles(
+  config: Pick<GruCommandConfig, 'gameDev' | 'profiles' | 'runtimes' | 'models' | 'thinking'>,
+): readonly NameableTaskProfile[] {
+  return Object.keys(config.profiles).sort().map((name) => {
+    const resolved = resolveTaskProfile(config, name, 'minion');
+    return { profile: resolved.profile, runtime: resolved.runtime, model: resolved.model };
+  });
+}
+
+/** #799: the profile a dispatch names — its request's `profile`, else its
+ * briefing's `heist.profile`; null when neither names one. Both naming
+ * different profiles is refused before any effect. */
+export function namedDispatchProfile(jobId: string, requestProfile: string | null | undefined, briefing: string | null | undefined): string | null {
+  const fromBriefing = profileFromBriefing(briefing);
+  if (requestProfile !== null && requestProfile !== undefined && fromBriefing !== null && requestProfile !== fromBriefing) {
+    throw new TaskProfileError(
+      `job "${jobId}" names task profile "${requestProfile}", but its briefing carries "${fromBriefing}"; name one profile (or leave "profile" out to use the briefing's)`,
+      requestProfile,
+    );
+  }
+  return requestProfile ?? fromBriefing;
+}
+
+/** A named task profile on a repository that is not in game mode. */
+export function profileOutsideGameRepoError(jobId: string, repo: string, profile: string): TaskProfileError {
+  return new TaskProfileError(
+    `job "${jobId}" carries task profile "${profile}", but repository "${repo}" is not in game_dev.repos; task profiles are only for game-dev repositories`,
+    profile,
+  );
+}
+
+/** The profile a game job's review child and a Nefario lens job run on (#799 ruling 2). */
+export const REVIEWER_PROFILE = 'reviewer';
+
+/** Where an unnamed game-repository dispatch's profile comes from: a profile
+ * to resolve from config now, or the parent's recorded assignment as is. */
+export type UnnamedGameProfile =
+  | { readonly source: 'review-child' | 'fallback'; readonly profile: string }
+  | { readonly source: 'parent'; readonly parentJobId: string; readonly assignment: ResolvedTaskProfile };
+
+/**
+ * #799 owner rulings (2026-12-21): what a dispatch to a game repository runs
+ * on when neither its request nor its briefing names a profile. The one place
+ * this rule lives. In order:
+ *
+ * 1. a child with deliverable `review` runs on `reviewer`, whatever its
+ *    parent runs on;
+ * 2. any other child copies its parent's recorded assignment exactly;
+ * 3. an internal dispatcher's fallback profile;
+ * 4. otherwise refused (`TaskProfileMissingError`), listing every profile the
+ *    caller can name. There is no default: the caller picks.
+ */
+export function unnamedGameProfile(input: {
+  readonly jobId: string;
+  readonly repo: string;
+  readonly deliverable: string | undefined;
+  readonly parentJobId: string | undefined;
+  /** The parent's recorded assignment (read only for a non-review child). */
+  readonly parentAssignment: (parentJobId: string) => ResolvedTaskProfile | null;
+  readonly fallbackProfile: string | undefined;
+  readonly nameable: () => readonly NameableTaskProfile[];
+}): UnnamedGameProfile {
+  if (input.parentJobId !== undefined) {
+    if (input.deliverable === 'review') return { source: 'review-child', profile: REVIEWER_PROFILE };
+    const assignment = input.parentAssignment(input.parentJobId);
+    if (assignment !== null) return { source: 'parent', parentJobId: input.parentJobId, assignment };
+  }
+  if (input.fallbackProfile !== undefined) return { source: 'fallback', profile: input.fallbackProfile };
+  const profiles = input.nameable();
+  const choices = profiles.length === 0
+    ? 'this service resolves no task profiles'
+    : `name one of ${profiles.map((choice) => `${choice.profile} (${choice.runtime}, model ${choice.model})`).join(', ')}`;
+  throw new TaskProfileMissingError(
+    `job "${input.jobId}" goes to game-dev repository "${input.repo}" but names no task profile, and a game minion never runs on the role default; dispatch it again with "profile": ${choices}`,
+    profiles,
+  );
 }
 
 /** Whether the owner set `profileName` under `[game_dev.profiles.<name>]`. */
@@ -328,24 +425,28 @@ export interface TaskProfileSpawnOptions {
   readonly taskProfile?: string;
 }
 
-/** Spawn options carrying the job's recorded task profile. A plan briefing
- * with a profile but no recorded resolution fails loud naming the profile;
- * any briefing without one returns nothing and costs no ledger read. */
+/** Spawn options carrying the job's recorded task profile. The recorded
+ * assignment is the authority (#799: a profile named on the request, by a
+ * review child or inherited from a parent is in no briefing): a job with one
+ * respawns on it. A briefing naming another profile than the record, or a
+ * profile with no record, fails loud naming it; a job with neither (software,
+ * or dispatched before game profiles were required) gets nothing. One
+ * indexed event read. */
 export function taskProfileSpawnOptions(
   ledger: ProfileEventLedger,
   jobId: string,
   briefingOrContract: string | null | undefined,
 ): TaskProfileSpawnOptions {
   const requested = profileFromBriefing(briefingOrContract);
-  if (requested === null) return {};
   const assignment = persistedTaskProfile(ledger, jobId);
   if (assignment === null) {
+    if (requested === null) return {};
     throw new TaskProfileError(
       `job "${jobId}" carries task profile "${requested}" but has no recorded task-profile assignment; re-dispatch the job so the profile is resolved again`,
       requested,
     );
   }
-  if (assignment.profile !== requested) {
+  if (requested !== null && assignment.profile !== requested) {
     throw new TaskProfileError(
       `job "${jobId}" carries task profile "${requested}" but its recorded assignment is "${assignment.profile}"; re-dispatch the job instead of changing profiles in place`,
       requested,
