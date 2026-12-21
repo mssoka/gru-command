@@ -105,6 +105,14 @@ profile again and records the assignment on the job, so a profile changed in
 `config.toml` in between applies. A profile that no longer resolves then
 refuses the dispatch before any job exists (see [Admission](#admission)).
 
+The entries a Plan-room approval enqueues carry their profile too: a build
+heist's in its briefing, and on the entry `quick` for the Blueprint copy and
+`engineer` for a take-out heist. An entry with no profile and none in its
+briefing reaches admission only when it was accepted before GC required a
+profile, or before its repository joined `[game_dev] repos`: it is admitted on
+the role configuration, as it was accepted, with a warning in GC's log naming
+it, and is not refused.
+
 `409 conflict` (nothing is written) when:
 
 - the `request_id` was accepted with different content: **an accepted briefing

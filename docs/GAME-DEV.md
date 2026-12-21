@@ -304,8 +304,9 @@ How a profile is chosen and kept:
 - If a profile, runtime or model cannot resolve, the job fails loud with the
   profile name and does not silently fall back to another model or the role
   default.
-- A heist with no profile at all is refused, never run on the role default
-  (see [Heists dispatched outside a plan](#heists-dispatched-outside-a-plan)).
+- A new heist with no profile at all is refused, never run on the role
+  default; only work accepted before GC required a profile runs as it was
+  accepted (see [Heists dispatched outside a plan](#heists-dispatched-outside-a-plan)).
 - At startup, with any repository in game mode, GC checks that the runtime
   CLI (`claude`, `pi`) of each profile you set under
   `[game_dev.profiles.<name>]` is on `PATH`. A missing one is a
@@ -337,8 +338,11 @@ GC takes a game heist's profile from the first of these that applies:
    whatever its parent runs on;
 3. any other child job (`parent_job_id`): its parent's recorded assignment,
    copied exactly;
-4. a heist GC dispatches itself: a Vector fix heist and an onboarding heist
-   run on `engineer`, and Nefario's briefing-review lens jobs on `reviewer`;
+4. a heist GC makes itself: the Plan room's Blueprint copy runs on `quick`
+   and a take-out heist on `engineer` (GC puts the profile on their pipeline
+   entry, not in the briefing); an intake slicing heist, a Vector fix heist
+   and an onboarding heist run on `engineer`; Nefario's briefing-review lens
+   jobs run on `reviewer`;
 5. otherwise the dispatch is refused.
 
 The request's `profile` names `designer`, `engineer`, `quick`, `reviewer` or a
@@ -357,9 +361,18 @@ the profiles it could name, each with the runtime and model it resolves to:
 `"profiles": [{ "profile", "runtime", "model" }]`. A `profile` on a software
 repository is refused the same way, and none of the rules above apply there.
 
-A game heist dispatched before GC required a profile, with no recorded
-assignment, keeps running on the role configuration until it finishes: a
-respawn of such a heist is not refused.
+Work accepted before GC required a profile runs as it was accepted:
+
+- A pipeline entry with no profile that was accepted before GC required one,
+  or before its repository joined `[game_dev] repos`, is admitted on the role
+  configuration, and GC's log names it in a warning. It is not refused.
+- A game heist already running with no recorded assignment keeps the role
+  configuration until it finishes: a fix directive, resume or restart of it
+  is not refused.
+
+New requests are refused at the door: `POST /api/dispatch` and
+`POST /api/pipeline/enqueue` without a profile for a game repository answer
+`422`.
 
 ## Decision boards
 
