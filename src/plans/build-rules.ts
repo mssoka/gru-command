@@ -1,4 +1,4 @@
-import type { BlueprintDocument, BuildHeistProfileName, BuildPlan } from './blueprint-doc.js';
+import type { AgreeDraft, AgreeRead, BlueprintDocument, BuildHeistProfileName, BuildPlan } from './blueprint-doc.js';
 import { BUILD_HEIST_PROFILES } from './profile-names.js';
 import { holdWords, joinNames, type BuildHold } from './build-plan.js';
 import { parseBoardDecision, type PlanBoardDecisionChoice } from './board.js';
@@ -685,6 +685,27 @@ export interface AgreeHolds {
 }
 
 export type AgreeRefusalCode = 'agree_cards_waiting' | 'agree_notes_waiting' | 'agree_no_build_plan' | 'agree_redraw';
+
+/** Where the owner's agree of the newest version stands (#808): nothing
+ * to agree (no Blueprint document, or the newest version is agreed), an
+ * archived plan, a draft something keeps back, or ready. */
+export type AgreeStanding =
+  | { readonly kind: 'nothing' }
+  | { readonly kind: 'archived' }
+  | { readonly kind: 'held'; readonly draft: AgreeDraft }
+  | { readonly kind: 'ready'; readonly draft: AgreeDraft };
+
+/** The one answer to "can the owner agree it on the Plan page now?": the
+ * build view's `agree.ready` and the plans' `BuildSummary.agreeable` are
+ * both `kind === 'ready'` of this, so FOR YOU, the counts and the box
+ * never disagree (#808 A3). A planner turn is not part of it (A1): the
+ * press refuses one. */
+export function agreeStanding(read: AgreeRead | null): AgreeStanding {
+  if (read === null || read.shape === 'agreed') return { kind: 'nothing' };
+  if (read.archived) return { kind: 'archived' };
+  const held = read.cards.length > 0 || read.notes.length > 0 || read.noBuildPlan || read.redraw;
+  return held ? { kind: 'held', draft: read } : { kind: 'ready', draft: read };
+}
 
 /** Why the owner can't agree version `revision` yet: the code of the first
  * rule that holds, the one the owner can act on first, and the words of

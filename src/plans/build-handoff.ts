@@ -33,6 +33,7 @@ import {
   readApproveBody,
   AGREE_WORDS,
   agreeRefusal,
+  agreeStanding,
   replacedWords,
   tickHeist,
   tickKind,
@@ -1059,25 +1060,30 @@ export function createBuildHandoff(options: BuildHandoffOptions): BuildHandoff {
     return name;
   }
 
-  /** Why the owner can't agree the newest version on the page now, by the
-   * press's own guards and an agreed Blueprint's rules, in the words the
-   * press is refused with; null when it goes through. `undefined` when
-   * there is nothing to agree: no Blueprint document, or the newest
-   * version is agreed. */
+  /** Why the owner can't agree the newest version on the page now, by an
+   * agreed Blueprint's rules, in the words the press is refused with; null
+   * when they let it through. `undefined` when there is nothing to agree:
+   * no Blueprint document, or the newest version is agreed. A planner turn
+   * is not one of them (#808 A1): nothing tells a page when another plan's
+   * turn ends, so the view would keep Agree off after it; the press
+   * refuses a turn, as the approval does, and the page says its own
+   * plan's turn itself. */
   function agreeHeld(view: PlanView): { readonly code: BuildErrorCode | 'plan_archived'; readonly words: string } | null | undefined {
-    const agreeable = ledger.planBlueprintAgreeable(view.plan.id, { gameDev: isGamePlan(view.plan) });
-    if (agreeable === null || agreeable.shape === 'agreed') return undefined;
-    if (view.plan.status === 'archived') return { code: 'plan_archived', words: AGREE_WORDS.archived(view.plan.name) };
-    const busy = busyPlanName();
-    if (busy !== null) return { code: 'planner_working', words: AGREE_WORDS.plannerWorking(busy) };
+    const standing = agreeStanding(ledger.planBlueprintAgreeable(view.plan.id, { gameDev: isGamePlan(view.plan) }));
+    if (standing.kind === 'nothing') return undefined;
+    if (standing.kind === 'archived') return { code: 'plan_archived', words: AGREE_WORDS.archived(view.plan.name) };
+    if (standing.kind === 'ready') return null;
+    const { draft } = standing;
     const questions = new Map(view.questions.map((question) => [question.key, question.card.question]));
     const notes = new Map(view.notes.map((note) => [note.id, noteOnName(note.on)]));
-    return agreeRefusal(view.plan.name, agreeable.revision, {
-      cards: agreeable.blocks.cards.map((key) => questions.get(key) ?? key),
-      notes: agreeable.blocks.notes.map((id) => ({ id, on: notes.get(id) ?? id })),
-      noBuildPlan: agreeable.blocks.noBuildPlan,
-      redraw: agreeable.reads === false,
+    const refusal = agreeRefusal(view.plan.name, draft.revision, {
+      cards: draft.cards.map((key) => questions.get(key) ?? key),
+      notes: draft.notes.map((id) => ({ id, on: notes.get(id) ?? id })),
+      noBuildPlan: draft.noBuildPlan,
+      redraw: draft.redraw,
     });
+    if (refusal === null) throw new Error(`plan ${view.plan.id}: version ${draft.revision} is held from being agreed, but no rule says why`);
+    return refusal;
   }
 
   /** The build view's `agree`: whether the owner can agree the newest
