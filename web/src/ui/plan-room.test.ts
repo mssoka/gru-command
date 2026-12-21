@@ -3142,6 +3142,20 @@ describe('the build in the Plan room', () => {
     expect([h.text('#plan-end-waiting'), h.$('#plan-end-waiting').dataset['tone']]).toEqual(['The Blueprint waits for you to agree it.Go to Agree', 'wait']);
     h.$<HTMLButtonElement>('#plan-end-waiting button').click();
     expect([h.$('#plan-chapter-end').hidden, (document.activeElement as HTMLElement).textContent]).toEqual([true, 'Agree the Blueprint']);
+    // GC's view of another version says nothing of this one: version 4 on
+    // screen, the build view still version 3's (its read not in yet, or
+    // failed), which can be agreed. The end card does not name version 3's
+    // agreement as this one's.
+    const three = h.views.get(PLAN)!;
+    h.views.set(PLAN, { ...three, plan: { ...three.plan, blueprintRevision: 4 }, blueprint: { ...three.blueprint!, revision: 4 } as PlanViewJson['blueprint'] });
+    h.stream().onEvent({ type: 'plan' });
+    await h.settle();
+    h.view.setOwnerRows([]);
+    h.$<HTMLButtonElement>('#plan-chapter-next').click();
+    expect(h.text('#plan-end-waiting')).toBe(`Nothing waits on you. ${PLANNER_NAME} carries on with the plan as it is.`);
+    expect(h.$('#plan-end-waiting [data-focus="agree"]')).toBeNull();
+    h.views.set(PLAN, three);
+    await gcSays(draft({ ready: true, words: null }));
     // A board open does not hold the agreement: the end card names both,
     // each with its way there (the board itself says to agree first).
     const board: PlanViewQuestionJson = {
@@ -3690,6 +3704,14 @@ describe('the build in the Plan room', () => {
       expect(h.text('#plan-standing-changing')).toBe('Version 4 is a draft that waits for you to agree it. The minions keep building what you approved.Go to Agree');
       h.$<HTMLButtonElement>('#plan-standing-go-agree').click();
       expect((document.activeElement as HTMLElement).textContent).toBe('Agree the Blueprint');
+      // GC's view of another version says nothing of this one: version 5 on
+      // screen while the build view is still version 4's, which can be
+      // agreed. The band never says version 5 waits to be agreed.
+      const four = h.views.get(PLAN)!;
+      h.views.set(PLAN, { ...four, plan: { ...four.plan, blueprintRevision: 5 }, blueprint: { ...four.blueprint!, revision: 5 } as PlanViewJson['blueprint'] });
+      h.stream().onEvent({ type: 'plan' });
+      await h.settle();
+      expect(h.$('#plan-standing').hidden || (!h.text('#plan-standing-changing').includes('agree') && h.$('#plan-standing-go-agree') === null)).toBe(true);
     });
 
     it('draws no band and folds nothing on a plan with nothing handed over, an archived plan, or a build GC can\'t read: the walk ends at Finish as before', async () => {
