@@ -2148,6 +2148,21 @@ describe('the owner agrees the Blueprint on the Plan page (#808)', () => {
     expect(await h.agree(planId)).toMatchObject({ status: 409, body: { error: 'agree_answers_since', detail: since } });
   });
 
+  it('writes nothing of the agreement when its FEED row can\'t be written: no version, no event, no line; the press again then agrees it once', async () => {
+    const h = await fixture();
+    const planId = draftPlan(h);
+    const before = agreements(h, planId);
+    h.failures.feed = true;
+    expect((await h.agree(planId)).status).toBe(500);
+    expect(agreements(h, planId)).toEqual(before);
+    expect(h.ledger.listEvents({ limit: 1000 }).filter((event) => event.kind === 'plan.blueprint.agreed')).toEqual([]);
+    expect(h.ledger.planBlueprintAgreedFrom(planId, 2)).toBeNull();
+    h.failures.feed = false;
+    expect(await h.agree(planId)).toEqual({ status: 200, body: { revision: 2 } });
+    expect(h.agreedFeed).toEqual([{ id: `plan-blueprint-agreed-${planId}-2`, title: agreedWords(1, 2) }]);
+    expect(h.ledger.listPlanMessages(planId).map((message) => message.body)).toEqual([agreedWords(1, 2)]);
+  });
+
   it('says nothing of agreeing a plan with no Blueprint yet, and refuses the press by name', async () => {
     const h = await fixture();
     const planId = h.ledger.createPlan({ name: 'Pantry Pal', repo: REPO }, (name) => name === REPO).id;
