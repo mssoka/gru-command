@@ -1208,7 +1208,7 @@ describe('job stop residue that settles without a restart (issue #810)', () => {
   });
 
   it('ends the admission wait when shutdown joins the pass', async () => {
-    const f = fixture({ wired: true, admissionWaitMs: 20_000 });
+    const f = fixture({ wired: true, admissionWaitMs: 600_000 });
     try {
       f.ledger.beginJobAdmission(JOB, REQUEST);
       const pass = f.stop.stop(REASON);
