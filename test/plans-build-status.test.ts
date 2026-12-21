@@ -1592,21 +1592,27 @@ describe('the owner\'s agreeable answer: the build view\'s agree, on every plan 
     expect(await both()).toEqual([true, true, true]);
   });
 
-  it('keeps a plan\'s build readable when its newer draft can\'t be read for agreeing: logged, not offered, and the build view\'s agree fails loud', async () => {
+  it('keeps a plan\'s build readable when its newer draft can\'t be read for agreeing: logged once, not offered, the build view\'s agree fails loud, and the next read tries again', async () => {
     const h = await fixture();
     const planId = h.agreedPlan();
     await h.approve(planId, ALL);
     h.ledger.recordPlanBlueprint(planId, { document: draft() });
     const plan = h.ledger.getPlanView(planId).plan;
-    vi.spyOn(h.ledger, 'planBlueprintAgreeable').mockImplementation(() => { throw new Error('the draft\'s knowledge is missing'); });
+    const failure = vi.spyOn(h.ledger, 'planBlueprintAgreeable').mockImplementation(() => { throw new Error('the draft\'s knowledge is missing'); });
     const log = vi.fn();
     const reader = createBuildStatusReader({ ledger: h.ledger, bus: h.bus, repoPath: h.repoPathOf, workflow: () => h.intake.workflow(), log });
     expect(reader.summaries([plan]).get(planId)).toMatchObject({ total: 5, started: true, unreadable: false, agreeable: false });
     expect(reader.status(plan)?.heists).toHaveLength(5);
-    // Once per change, not on every read.
+    // Once per cause, not on every read.
     reader.summaries([plan]);
     expect(log.mock.calls).toEqual([['error', 'build status: GC can\'t tell whether the newest draft can be agreed', { plan_id: planId, plan_name: 'Pantry Pal', revision: plan.blueprintRevision, error: 'the draft\'s knowledge is missing' }]]);
     expect((await h.call('GET', `/api/plans/${planId}/build`)).status).toBe(500);
+    // A failure that passes: the next read, nothing else changed, says what
+    // the view says, and nothing more is logged.
+    failure.mockRestore();
+    expect(reader.summaries([plan]).get(planId)).toMatchObject({ total: 5, unreadable: false, agreeable: true });
+    expect(((await h.call('GET', `/api/plans/${planId}/build`)).body['build'] as { agree: unknown }).agree).toEqual({ ready: true, words: null });
+    expect(log).toHaveBeenCalledTimes(1);
   });
 
   it('nudges an open page when the draft stops being agreeable, and only then', async () => {

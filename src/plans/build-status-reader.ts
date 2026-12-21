@@ -394,6 +394,8 @@ export function createBuildStatusReader(options: BuildStatusReaderOptions): Buil
   const holdCache = new Map<string, { readonly reason: string; readonly by: HoldActor }>();
   /** The error each plan GC can't read last logged, so a poll logs it once. */
   const failing = new Map<string, string>();
+  /** The same for a draft whose agree read fails (`agreeableOf`). */
+  const agreeFailing = new Map<string, string>();
 
   /**
    * What the plan keeps of its hand-overs, as its newest approval left them
@@ -596,15 +598,22 @@ export function createBuildStatusReader(options: BuildStatusReaderOptions): Buil
     const signature = `${newest.revision}\u0000${newest.answers}\u0000${planEvents.get(plan.id) ?? 0}\u0000${jobStates}\u0000${gameDev ? 'game' : 'software'}`;
     const cached = options.bus === undefined ? undefined : agreeCache.get(plan.id);
     if (cached?.signature === signature) return cached.agreeable;
-    let agreeable = false;
+    let agreeable: boolean;
     try {
       agreeable = agreeStanding(ledger.planBlueprintAgreeable(plan.id, { gameDev })).kind === 'ready';
     } catch (error) {
       // A side check on the newest draft never takes the plan's build down:
       // its heists still read, and the draft is not offered. The build
-      // view's own agree read fails loud for it.
-      options.log?.('error', 'build status: GC can\'t tell whether the newest draft can be agreed', { plan_id: plan.id, plan_name: plan.name, revision: newest.revision, error: error instanceof Error ? error.message : String(error) });
+      // view's own agree read fails loud for it. The false is not kept, so
+      // the next read tries again; each cause is logged once.
+      const message = error instanceof Error ? error.message : String(error);
+      if (agreeFailing.get(plan.id) !== message) {
+        agreeFailing.set(plan.id, message);
+        options.log?.('error', 'build status: GC can\'t tell whether the newest draft can be agreed', { plan_id: plan.id, plan_name: plan.name, revision: newest.revision, error: message });
+      }
+      return false;
     }
+    agreeFailing.delete(plan.id);
     if (options.bus !== undefined) agreeCache.set(plan.id, { signature, agreeable });
     return agreeable;
   }
