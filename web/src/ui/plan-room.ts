@@ -47,7 +47,7 @@ import { PlanChapters, chapterOfPlace, openingChapter, type ChapterDot, type Cha
 import { PlanForYouBand } from './plan-for-you.js';
 import { PlanStandingBand } from './plan-standing.js';
 import { allMergedOffer, buildingWords, foldsByItself, heistsToApprove, planStanding, standingFoldKey, standingWords, type PlanStandingView } from '../lib/plan-standing.js';
-import { agreeWaits, approvalAnswerWords, approvalLeavesSome, countsWithAgree, pickerCountWords, planOwnerRows, roomCounts, type AgreeWaits, type RoomCounts } from '../lib/plan-for-you.js';
+import { approvalAnswerWords, approvalLeavesSome, pickerCountWords, planOwnerRows, roomCounts, type RoomCounts } from '../lib/plan-for-you.js';
 import { PLAN_GROUP_LABELS, PLAN_GROUP_ORDER, planGroup, type PlanGroup } from '../lib/plan-band.js';
 import { liveOwnerRows, type OwnerRow } from '../lib/owner-band.js';
 import { confirmModal } from './modal.js';
@@ -2462,7 +2462,7 @@ export class PlanRoomView {
     // drawn never leaves her bubble up over a reply already read.
     this.updateBoards();
     // Approve waits while she works on the plan.
-    if (this.view !== null) this.blueprint.setTurn(state);
+    if (this.view !== null) this.blueprint.setTurn(state, this.turn.answersWakeAt !== undefined);
     // Margo at work keeps FOR YOU's yellow row for answers she reads.
     this.drawForYou();
   }
@@ -2489,7 +2489,7 @@ export class PlanRoomView {
       this.blueprint.render({
         plan: view.plan, blueprint, questions: view.questions, marks: view.marks, notes: view.notes, unreadableNotes: view.unreadableNotes, actions: this.blueprintActions(view.plan.id),
         figure: this.figureFor(view.plan.id), pictures: view.pictures ?? [],
-        build: this.build?.planId === view.plan.id ? this.build : null, buildError: this.buildError, turn: this.turn.state,
+        build: this.build?.planId === view.plan.id ? this.build : null, buildError: this.buildError, turn: this.turn.state, answersWake: this.turn.answersWakeAt !== undefined,
       });
       this.chapters.follow();
       this.challenge.update({
@@ -2652,6 +2652,9 @@ export class PlanRoomView {
           await this.cardWrite(planId, async () => {
             agreed = await this.client.agreeBlueprint!(planId, input);
           });
+          // BUILD's snapshot is read again, as after an approval: the
+          // Blueprint row goes and the build plan's comes (#808 A5).
+          this.tellAnswered();
           return agreed!;
         },
       }),
@@ -2742,13 +2745,11 @@ export class PlanRoomView {
     const rows = this.ownerRowsNow === null ? null : liveOwnerRows(this.ownerRowsNow, Date.now());
     const planId = this.view !== null && this.view.plan.id === this.planId ? this.planId : null;
     const own = rows === null || planId === null ? [] : planOwnerRows(rows, planId);
-    const agree = planId === null || this.view === null ? null : this.agreeNow(this.view);
     this.forYou.update({
       planId,
       planName: this.view?.plan.name ?? '',
       known: rows !== null,
       rows: own,
-      agree,
       buildOthers: roomCounts(rows ?? []).build - roomCounts(own).build,
       margoBusy: this.turn.state !== 'idle' || this.turn.answersWakeAt !== undefined,
       notStarted: (keys) => this.notStarted(keys),
@@ -2756,7 +2757,7 @@ export class PlanRoomView {
     if (rows === null) return;
     if (planId !== null && planId === this.buildFor) {
       this.buildFor = null;
-      if (!this.forYou.openKind(['build', 'repository'])) {
+      if (!this.forYou.openKind(['build', 'repository', 'agree'])) {
         this.showPane('doc');
         this.chapters.show('build', { focus: 'heading' });
       }
@@ -2765,8 +2766,7 @@ export class PlanRoomView {
       this.forYou.revealCard(this.revealFor.key);
       this.revealFor = null;
     }
-    // The draft to agree counts where the build plan to approve does (#808).
-    const counts = countsWithAgree(roomCounts(rows, this.forYou.answeredIds()), planId, agree);
+    const counts = roomCounts(rows, this.forYou.answeredIds());
     const said = JSON.stringify([counts.plan, counts.build, [...counts.byPlan]]);
     if (said === this.countsSaid) return;
     this.countsSaid = said;
@@ -2910,6 +2910,15 @@ export class PlanRoomView {
         this.deckFromEnd = this.deck !== null;
       });
       wait.append(el('span', 'plan-chapter__spacer'), answer);
+      // A board or a conflict card does not hold the agreement (#808): the
+      // draft to agree is named too, with its way there, since the board
+      // itself says to agree first.
+      const agree = builds.find((item) => item.key === 'agree');
+      if (agree !== undefined) {
+        const line = el('div', 'plan-chapter__end-item');
+        line.append(el('span', '', agree.named), el('span', 'plan-chapter__spacer'), agree.way('pp-btn plan-sm plan-chapter__end-act', 'pp-btn pp-btn--secondary plan-sm plan-chapter__end-act'));
+        wait.append(line);
+      }
     } else if (count > 0 && builds.length === count) {
       // All that waits is the build's: each is named, with its way there.
       wait.dataset['tone'] = 'wait';
@@ -2984,6 +2993,7 @@ export class PlanRoomView {
       build: standing?.summary ?? null,
       heists: standing?.build.status?.heists ?? [],
       approvals: standing?.build.approvals ?? [],
+      agreeable: standing?.summary?.agreeable === true,
     });
     return { now, standing };
   }
@@ -3018,7 +3028,7 @@ export class PlanRoomView {
       toApprove: now.moreToApprove ? heistsToApprove(standing.doc.build, standing.build) : 0,
       blueprintRevision: revision,
     });
-    this.bandDrawn = { planId, words, said: [now.standing, now.moreToApprove, now.changing].join(':') };
+    this.bandDrawn = { planId, words, said: [now.standing, now.moreToApprove, now.changing, now.toAgree].join(':') };
     this.drawBand();
   }
 
@@ -3158,18 +3168,6 @@ export class PlanRoomView {
     return { build, doc: doc as BlueprintDocument & { readonly build: BuildPlan }, summary };
   }
 
-  /** The plan's draft, when it waits for the owner to agree it (#808): the
-   * one row model the end card and FOR YOU share. */
-  private agreeNow(view: PlanViewJson): AgreeWaits | null {
-    const blueprint = view.blueprint;
-    return agreeWaits({
-      planId: view.plan.id,
-      planning: view.plan.status === 'planning',
-      blueprint: blueprint === null ? null : { revision: blueprint.revision, createdAt: blueprint.createdAt, shape: blueprint.format === 2 ? blueprint.document.shape : null },
-      build: this.build?.planId === view.plan.id ? this.build : null,
-    });
-  }
-
   /** What the build waits on the owner for: Agree the Blueprint, Approve, each pull request
    * ready to merge, each heist that stopped or is held. `named` says it on
    * the end card, and `way` makes the control that goes there (a button's
@@ -3187,11 +3185,11 @@ export class PlanRoomView {
       control.addEventListener('click', go);
       return control;
     };
-    // A draft to agree (#808): the same row model as FOR YOU's.
-    const agree = this.agreeNow(this.view!);
-    if (agree !== null) {
+    // A draft to agree (#808): the fact FOR YOU's row is made from
+    // (`BuildSummary.agreeable`), so the two never disagree.
+    if (standing.summary?.agreeable === true) {
       waits.push({
-        key: 'agree', tone: 'ready', words: `Version ${agree.revision} of the Blueprint is a draft that waits for you to agree it.`, named: agree.named,
+        key: 'agree', tone: 'ready', words: `Version ${build.revision} of the Blueprint is a draft that waits for you to agree it.`, named: 'The Blueprint waits for you to agree it.',
         way: button('Go to Agree', 'agree', () => this.blueprint.showApprove()),
       });
     }

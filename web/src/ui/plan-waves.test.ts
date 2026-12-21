@@ -399,7 +399,9 @@ describe('Agree the Blueprint (#808)', () => {
     expect([agreeButton(r).getAttribute('aria-disabled'), r.$('.plan-waves__why-wait').textContent]).toEqual(['true', words]);
     agreeButton(r).click();
     expect(agreeBlueprint).not.toHaveBeenCalled();
-    // The note GC's words are about: a way to it.
+    // The note GC's words are about: one way to it (Approve's own waits on
+    // the draft, never on the note, so it adds none).
+    expect(r.$$('[data-focus="to-notes"]')).toHaveLength(1);
     r.$('[data-focus="to-notes"]').click();
     expect(showNote).toHaveBeenCalledWith('N1');
     // No words from GC: said plainly, never an empty line.
@@ -411,6 +413,25 @@ describe('Agree the Blueprint (#808)', () => {
     expect(r.$('.plan-waves__why-wait').textContent).toBe('Margo is about to work on the plan. Agree once she has finished, so what you agree is what you read.');
     r.draw({ turn: 'idle', build: buildView({ shape: 'drafting', revision: 2, agree: { ready: true, words: null } }) });
     expect([agreeButton(r).getAttribute('aria-disabled'), r.$('.plan-waves__why-wait').textContent]).toEqual(['true', 'Reading the newest version…']);
+  });
+
+  it('waits while Margo is about to read the owner\'s answers, and leaves another plan\'s turn to GC: the press refused in GC\'s words, the button still there to press (A1)', async () => {
+    const { r, agreeBlueprint } = drafted({ ready: true, words: null }, { answersWake: true });
+    expect([agreeButton(r).getAttribute('aria-disabled'), r.$('.plan-waves__why-wait').textContent]).toEqual(['true', 'Margo is about to read your answers and draw them into a new version. Agree that version once she has written it.']);
+    agreeButton(r).click();
+    expect(agreeBlueprint).not.toHaveBeenCalled();
+    // The wake went with no new version (nothing to draw): Agree is live.
+    r.draw({ answersWake: false });
+    expect([agreeButton(r).getAttribute('aria-disabled'), r.$('.plan-waves__why-wait').textContent]).toEqual([null, 'This is a draft: agree the Blueprint first, then approve its build plan.']);
+    // Margo at work on another plan: GC refuses the press, in its words.
+    const busy = 'Margo is working on Garden right now. Agree once she has finished, so the Blueprint you agree is the one you read.';
+    agreeBlueprint.mockRejectedValueOnce(new PlanClientError('planner_working', busy, 409));
+    agreeButton(r).click();
+    await r.settle();
+    expect([r.$('.plan-waves__agree-refused').textContent, agreeButton(r).getAttribute('aria-disabled'), agreeButton(r).textContent]).toEqual([busy, null, 'Agree the Blueprint']);
+    agreeButton(r).click();
+    await r.settle();
+    expect(agreeBlueprint).toHaveBeenCalledTimes(2);
   });
 
   it('agrees the version read once, says so while it goes, and leaves Approve live in the same box with the focus on it', async () => {
@@ -453,6 +474,26 @@ describe('Agree the Blueprint (#808)', () => {
     expect(r.$$('.plan-waves__agree-refused')).toEqual([]);
   });
 
+  it('says a refused press once when GC\'s view, read again, gives the same sentence: in the refusal, which then describes the buttons', async () => {
+    const { r, agreeBlueprint } = drafted({ ready: true, words: null });
+    const words = '“Who shops?” waits for your answer: answer it, then agree the Blueprint.';
+    agreeBlueprint.mockImplementationOnce(async () => {
+      // Margo asked a card since: the page reads the plan again before the refusal comes back.
+      r.draw({ build: buildView({ shape: 'drafting', agree: { ready: false, words } }) });
+      throw new PlanClientError('agree_cards_waiting', words, 409);
+    });
+    agreeButton(r).click();
+    await r.settle();
+    const box = r.$('.plan-waves__approve');
+    expect(box.textContent!.split(words).length - 1).toBe(1);
+    expect([r.$('.plan-waves__agree-refused').textContent, r.$('.plan-waves__why-wait').textContent]).toEqual([words, '']);
+    expect([agreeButton(r).getAttribute('aria-describedby'), r.$('[data-focus="approve"]').getAttribute('aria-describedby'), r.$('.plan-waves__agree-refused').id])
+      .toEqual(['plan-waves-agree-refused', 'plan-waves-agree-refused', 'plan-waves-agree-refused']);
+    // Other words than the line's: both said, each where it belongs.
+    r.draw({ build: buildView({ shape: 'drafting', agree: { ready: false, words: 'Margo has not closed your note N1 on R1 yet: agree once she has, so the Blueprint you agree takes it in.' } }) });
+    expect(r.$$('.plan-waves__agree-refused')).toEqual([]);
+  });
+
   it('looks as it did for a GC from before the press, an agreed version or a page that cannot press it', () => {
     const old = drafted(undefined);
     expect([old.r.$$('[data-focus="agree"]'), old.r.$('.plan-waves__why-wait').textContent]).toEqual([[], 'This is a draft: agree the Blueprint with Margo first, then approve its build plan.']);
@@ -462,6 +503,24 @@ describe('Agree the Blueprint (#808)', () => {
     expect(r.$$('[data-focus="agree"]')).toEqual([]);
     r.draw({ blueprint: revision(3, agreed), build: buildView({ agree: null }), actions: { ...r.actions, agreeBlueprint: vi.fn() } });
     expect(r.$$('[data-focus="agree"]')).toEqual([]);
+  });
+
+  it('puts Agree\'s box in view on the way there, whichever box holds it; for Approve only the big box, as before, never the copy-only line', () => {
+    const seen: Element[] = [];
+    vi.spyOn(HTMLElement.prototype, 'scrollIntoView').mockImplementation(function (this: HTMLElement) { seen.push(this); });
+    const { r } = drafted({ ready: true, words: null });
+    expect(r.part.showApprove!()).toBe(true);
+    expect([seen.at(-1) === r.$('.plan-waves__approve'), document.activeElement === agreeButton(r)]).toEqual([true, true]);
+    // A draft with nothing to approve: Agree's own quiet box.
+    r.draw({ build: buildView({ shape: 'drafting', agree: { ready: true, words: null }, approvals: [approval(KEYS)], blueprintFile: { path: COPY, current: true } }, handedAll) });
+    seen.length = 0;
+    expect(r.part.showApprove!()).toBe(true);
+    expect([seen.at(-1) === r.$('.plan-waves__agree-only'), document.activeElement === agreeButton(r)]).toEqual([true, true]);
+    // An agreed version with only the copy left: focused, not scrolled, as before #808.
+    r.draw({ blueprint: revision(3, agreed), build: buildView({ approvals: [{ ...approval(KEYS), blueprintFile: false }], status: status({}), agree: null }, handedAll) });
+    seen.length = 0;
+    expect(r.part.showApprove!()).toBe(true);
+    expect([seen, document.activeElement === r.$('.plan-waves__copy-go')]).toEqual([[], true]);
   });
 
   it('offers Agree on its own when nothing in the draft waits to be approved', () => {

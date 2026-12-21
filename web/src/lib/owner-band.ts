@@ -201,9 +201,10 @@ export interface OwnerPlanRow {
    * for the owner's choice (#745). `conflict`: a heist's conflict with the
    * plan waits for the owner's decision (one row per card). `build`: the
    * Blueprint is agreed and something of its build plan waits to be
-   * approved. `repository`: GC could not create the plan's repository when
-   * the owner approved. */
-  readonly reason: 'questions' | 'board' | 'conflict' | 'build' | 'repository';
+   * approved. `agree`: the newest version is a draft GC says the owner can
+   * agree on the Plan page (#808, `BuildSummary.agreeable`). `repository`:
+   * GC could not create the plan's repository when the owner approved. */
+  readonly reason: 'questions' | 'board' | 'conflict' | 'build' | 'agree' | 'repository';
   /** When the plan's oldest waiting card was asked, or when the plan last
    * changed for a ready build plan: the row's place in the band's
    * newest-first order. */
@@ -227,6 +228,16 @@ export const PLAN_ROW_CONSEQUENCE = `Planning carries on with ${PLANNER_NAME}'s 
 
 /** What a ready build plan means for the owner. */
 export const PLAN_BUILD_ROW_CONSEQUENCE = 'Nothing is built until you approve it. Read it, untick what should wait, then approve.';
+
+/** What a draft to agree means for the owner (#808). */
+export const PLAN_AGREE_ROW_CONSEQUENCE = 'Nothing is built until you agree it and then approve its build plan. Read it, then press Agree the Blueprint.';
+
+/** A plan's newest version is a draft the owner can agree on the Plan page
+ * now, as GC says (`BuildSummary.agreeable`; absent means no, and an
+ * archived plan is never sent), with its build readable. */
+export function blueprintToAgree(plan: PlanBoardView): boolean {
+  return plan.build !== undefined && plan.build !== null && !plan.build.unreadable && plan.build.agreeable === true;
+}
 
 /** What a conflict card waiting means for the owner: the heist is held, not
  * merged, until they decide it. */
@@ -252,9 +263,9 @@ export function buildPlanReady(plan: PlanBoardView): boolean {
 }
 
 /** The plan rows of a snapshot: one per plan with a card waiting, one per
- * open conflict card (#693 phase 6), and one with a build plan ready to
- * approve. A server that sends no plans (or could not read them) gives
- * none. */
+ * open conflict card (#693 phase 6), one with a draft to agree (#808), and
+ * one with a build plan ready to approve. A server that sends no plans (or
+ * could not read them) gives none. */
 export function ownerPlanRows(plans: readonly PlanBoardView[] | null | undefined): readonly OwnerPlanRow[] {
   return (plans ?? []).flatMap((plan): OwnerPlanRow[] => {
     const rows: OwnerPlanRow[] = [];
@@ -302,13 +313,27 @@ export function ownerPlanRows(plans: readonly PlanBoardView[] | null | undefined
         href: planConflictHref(plan.id, conflict.key),
       });
     }
+    // A draft GC says the owner can agree (#808): a card waiting keeps it
+    // back on GC's side, but a board or a conflict card does not, and the
+    // board itself says to agree first, so the row stands beside them.
+    if (blueprintToAgree(plan)) {
+      rows.push({
+        kind: 'plan',
+        actionId: `owner-plan-agree:${plan.id}`,
+        reason: 'agree',
+        ts: plan.updatedAt,
+        plan,
+        headline: `The Blueprint for ${planNameInText(plan.name)} waits for you to agree it`,
+        href: planBuildHref(plan.id),
+      });
+    }
     // Cards waiting stand for the plan: the repository failure and the
     // build row wait until they are answered.
     if (hasQuestions) return rows;
     // Approved, and GC could not create its repository: nothing was handed
     // over, and the page offers Try again and another name.
     if (plan.repoFailure !== undefined && plan.repoFailure !== null) {
-      return [{
+      return [...rows, {
         kind: 'plan',
         actionId: `owner-plan-repository:${plan.id}`,
         reason: 'repository',
@@ -465,7 +490,7 @@ export type OwnerAttention = 'question' | 'ready' | 'answered' | 'clear';
 
 export function ownerAttention(rows: readonly OwnerRow[]): OwnerAttention {
   if (rows.length === 0) return 'clear';
-  const ready = (row: OwnerRow): boolean => row.kind === 'pr' || (row.kind === 'plan' && row.reason === 'build');
+  const ready = (row: OwnerRow): boolean => row.kind === 'pr' || (row.kind === 'plan' && (row.reason === 'build' || row.reason === 'agree'));
   if (rows.some((row) => !ready(row) && !isAnsweredRow(row))) return 'question';
   return rows.some(ready) ? 'ready' : 'answered';
 }

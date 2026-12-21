@@ -1926,6 +1926,7 @@ export function isBuildSummary(value: unknown): value is BuildSummary {
   if (!counts.every((count) => typeof count === 'number' && Number.isSafeInteger(count) && count >= 0)) return false;
   if (typeof started !== 'boolean' || typeof unreadable !== 'boolean') return false;
   if (value.approvable !== undefined && typeof value.approvable !== 'boolean') return false;
+  if (value.agreeable !== undefined && typeof value.agreeable !== 'boolean') return false;
   if (value.doneAt !== undefined && !(isIsoStamp(value.doneAt) && !unreadable && (total as number) > 0 && merged === total)) return false;
   const [all, ...parts] = counts as number[];
   if (unreadable) return !started && all === 0 && parts.every((count) => count === 0);

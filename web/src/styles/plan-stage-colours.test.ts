@@ -117,6 +117,8 @@ describe('plan stage colours', () => {
 
   it("draws FOR YOU's build plan row green, one step from the owner as a pull request ready to merge is; a plan's questions coral", () => {
     expect(declared(COMPONENTS_CSS, '.board-owner__row--plan-build .board-owner__plan-strip', 'background')).toBe('var(--done)');
+    // A draft to agree (#808 A3) is shown as the build plan to approve is.
+    expect(declared(COMPONENTS_CSS, '.board-owner__row--plan-agree .board-owner__plan-strip', 'background')).toBe('var(--done)');
     expect(declared(COMPONENTS_CSS, '.board-owner__plan-strip', 'background')).toBe('var(--alert)');
   });
 
