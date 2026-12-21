@@ -36,6 +36,9 @@ export interface FakeSite {
   /** The host answers the organisations list with this HTTP status, e.g.
    * 403 for a token without read:org. */
   orgsStatus: number | null;
+  /** GitHub left organisations out of the list for single sign-on: the
+   * reply carries `X-GitHub-SSO: partial-results; organizations=…`. */
+  orgsSso: boolean;
 }
 
 /** An organisation the account belongs to (GitLab: a group). */
@@ -51,15 +54,24 @@ export interface FakeOrg {
   membersCanCreatePrivate: boolean | null;
   /** GitHub's `members_can_create_repositories`. */
   membersCanCreate: boolean;
-  /** The host refuses a create there with a 403. */
+  /** The host refuses a create there: GitHub with 403, GitLab with 400 and
+   * its namespace "is not valid", as Projects::CreateService answers. */
   forbidCreate: boolean;
+  /** GitHub answers a create there with this status and makes nothing,
+   * e.g. 422. */
+  createStatus: number | null;
+  /** GitHub's `permissions.can_create_repository` on the membership; null
+   * when the reply leaves it out. */
+  canCreateRepository: boolean | null;
+  /** GitLab's `project_creation_level` in the groups list. */
+  projectCreationLevel: 'noone' | 'owner' | 'maintainer' | 'developer';
   /** In the host's list: false for one hidden from the token (an
    * organisation that restricts apps or requires single sign-on). */
   listed: boolean;
 }
 
 export function fakeOrg(name: string, id: number, change: Partial<FakeOrg> = {}): FakeOrg {
-  return { name, id, state: 'active', role: 'member', membersCanCreatePrivate: null, membersCanCreate: true, forbidCreate: false, listed: true, ...change };
+  return { name, id, state: 'active', role: 'member', membersCanCreatePrivate: null, membersCanCreate: true, forbidCreate: false, createStatus: null, canCreateRepository: null, projectCreationLevel: 'developer', listed: true, ...change };
 }
 
 export interface FakeState {
@@ -87,7 +99,7 @@ const NODE = process.execPath;
 const PROGRAM = join(import.meta.dirname, 'fake-code-host.mjs');
 
 export function defaultSite(cli: 'gh' | 'glab', login: string): FakeSite {
-  return { cli, login, scopes: cli === 'gh' ? 'repo, workflow, read:org' : 'api, write_repository', signedIn: true, down: false, forbidCreate: false, createPublic: false, createStatus: null, protocol: 'https', ci: 'on', orgs: [], orgsStatus: null };
+  return { cli, login, scopes: cli === 'gh' ? 'repo, workflow, read:org' : 'api, write_repository', signedIn: true, down: false, forbidCreate: false, createPublic: false, createStatus: null, protocol: 'https', ci: 'on', orgs: [], orgsStatus: null, orgsSso: false };
 }
 
 export function fakeCodeHost(root: string, hosts: Record<string, FakeSite> = { 'github.com': defaultSite('gh', 'mona') }): FakeCodeHost {
