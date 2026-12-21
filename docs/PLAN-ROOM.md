@@ -880,7 +880,13 @@ check: GC takes her writes only during the turn of the plan they name.
   them, redrawn or sent again unchanged, can be agreed on the Plan page,
   so a turn that read them and wrote nothing would leave the owner
   nothing to agree and nothing to do; her turn message says so while they
-  hold. A draft that must be redrawn as well stays in it: the owner is
+  hold, and says to ask the owner a card instead of sending the Blueprint
+  again unchanged when she needs them first (a card that waits takes the
+  draft out of this). One case gets no following turn: with a quiet window
+  armed (a decision board still waiting) and the answer already read by
+  her turn, the turn that ends does not follow by itself, and the window
+  wakes her only for answers she has not read, so no turn starts for it;
+  the retry row stands. A draft that must be redrawn as well stays in it: the owner is
   told to wait for that same version. A card still waiting, an agreed
   version or one with no build plan owes her nothing new. A card
   answered during a turn while other cards still wait is not: the quiet
