@@ -678,13 +678,16 @@ export function isAgreeBodyRefusal(read: AgreeBody | BodyRefusal): read is BodyR
 export interface AgreeHolds {
   readonly cards: readonly string[];
   readonly notes: readonly { readonly id: string; readonly on: string }[];
+  /** The questions of the cards answered since the version was drawn
+   * (`AgreeDraft.answersSince`). */
+  readonly answersSince: readonly string[];
   readonly noBuildPlan: boolean;
   /** The version no longer reads against the plan as it stands now (a step
    * dashed on a card answered since): Margo writes it again first. */
   readonly redraw: boolean;
 }
 
-export type AgreeRefusalCode = 'agree_cards_waiting' | 'agree_notes_waiting' | 'agree_no_build_plan' | 'agree_redraw';
+export type AgreeRefusalCode = 'agree_cards_waiting' | 'agree_notes_waiting' | 'agree_answers_since' | 'agree_no_build_plan' | 'agree_redraw';
 
 /** Where the owner's agree of the newest version stands (#808): nothing
  * to agree (no Blueprint document, or the newest version is agreed), an
@@ -703,7 +706,7 @@ export type AgreeStanding =
 export function agreeStanding(read: AgreeRead | null): AgreeStanding {
   if (read === null || read.shape === 'agreed') return { kind: 'nothing' };
   if (read.archived) return { kind: 'archived' };
-  const held = read.cards.length > 0 || read.notes.length > 0 || read.noBuildPlan || read.redraw;
+  const held = read.cards.length > 0 || read.notes.length > 0 || read.answersSince.length > 0 || read.noBuildPlan || read.redraw;
   return held ? { kind: 'held', draft: read } : { kind: 'ready', draft: read };
 }
 
@@ -723,6 +726,11 @@ export function agreeRefusal(planName: string, revision: number, holds: AgreeHol
     const one = holds.notes.length === 1;
     const which = one ? `your note ${ids} on ${holds.notes[0]!.on}` : `your notes ${ids}`;
     said.push({ code: 'agree_notes_waiting', words: `${PLANNER} has not closed ${which} yet: agree once she has, so the Blueprint you agree takes ${one ? 'it' : 'them'} in.` });
+  }
+  if (holds.answersSince.length > 0) {
+    const one = holds.answersSince.length === 1;
+    const questions = joinNames(holds.answersSince.map((question) => `“${question}”`));
+    said.push({ code: 'agree_answers_since', words: `Version ${revision} of ${planName} was drawn before your ${one ? 'answer' : 'answers'} to ${questions}: agree the next version ${PLANNER} writes from ${one ? 'it' : 'them'}.` });
   }
   if (holds.noBuildPlan) {
     said.push({ code: 'agree_no_build_plan', words: `Version ${revision} of ${planName} has no build plan yet: ask ${PLANNER} to write one, then agree it.` });

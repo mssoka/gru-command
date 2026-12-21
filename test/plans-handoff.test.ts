@@ -2032,7 +2032,11 @@ describe('the owner agrees the Blueprint on the Plan page (#808)', () => {
     h.ledger.askPlanQuestions(carded, [COLOURS]);
     const cardWords = '“What colour is a ticked item?” waits for your answer: answer it, then agree the Blueprint.';
     await refused(carded, 'agree_cards_waiting', cardWords);
+    // Answered since version 1 was drawn: agree the next one, drawn from it (#808 A2).
     h.ledger.answerPlanQuestion(carded, COLOURS.key, { answer: { kind: 'text', text: 'Green' }, cardRevision: 1 });
+    const sinceWords = 'Version 1 of Pantry Pal was drawn before your answer to “What colour is a ticked item?”: agree the next version Margo writes from it.';
+    await refused(carded, 'agree_answers_since', sinceWords);
+    writeVersion(h, carded, (doc) => ({ ...doc, shape: 'drafting' }));
     expect((await h.buildView(carded)).agree).toEqual({ ready: true, words: null });
     // A note the owner sent waits for Margo.
     const noted = draftPlan(h);
@@ -2053,8 +2057,88 @@ describe('the owner agrees the Blueprint on the Plan page (#808)', () => {
     h.ledger.askPlanQuestions(dashed, [COLOURS]);
     writeVersion(h, dashed, dashedOn);
     h.ledger.answerPlanQuestion(dashed, COLOURS.key, { answer: { kind: 'text', text: 'Green' }, cardRevision: 1 });
-    await refused(dashed, 'agree_redraw', 'Version 2 of Pantry Pal does not fit the plan as it stands now, so it can\'t be agreed as it is: ask Margo to write it again, then agree that.');
+    await refused(dashed, 'agree_answers_since', 'Version 2 of Pantry Pal was drawn before your answer to “What colour is a ticked item?”: agree the next version Margo writes from it. Version 2 of Pantry Pal does not fit the plan as it stands now, so it can\'t be agreed as it is: ask Margo to write it again, then agree that.');
     expect(h.agreedFeed).toEqual([]);
+  });
+
+  it('reads a draft as the agreed copy the press would write: ready exactly when the planner\'s own agreed write of that copy goes through; an agreed version is not parsed', async () => {
+    const h = await fixture();
+    const current = (planId: string): Record<string, unknown> => {
+      const blueprint = h.ledger.getPlanBlueprint(planId, h.ledger.getPlanView(planId).plan.blueprintRevision);
+      if (blueprint.format !== 2) throw new Error('a document revision was expected');
+      return blueprint.document as unknown as Record<string, unknown>;
+    };
+    /** The view's answer, then whether Margo's agreed write of the same document goes through. */
+    const both = async (planId: string): Promise<readonly boolean[]> => {
+      const ready = (await h.buildView(planId)).agree?.ready === true;
+      let written = true;
+      try { h.ledger.recordPlanBlueprint(planId, { document: { ...current(planId), shape: 'agreed' } }); } catch { written = false; }
+      return [ready, written];
+    };
+    expect(await both(draftPlan(h))).toEqual([true, true]);
+    const carded = draftPlan(h);
+    h.ledger.askPlanQuestions(carded, [COLOURS]);
+    expect(await both(carded)).toEqual([false, false]);
+    const noted = draftPlan(h);
+    h.ledger.addPlanNote(noted, { text: 'Call it Basket.', on: { revision: 1, part: 'heist', key: 'shared-list' } });
+    h.ledger.sendPlanNotes(noted, {});
+    expect(await both(noted)).toEqual([false, false]);
+    expect(await both(draftPlan(h, ({ build: _build, ...doc }) => doc))).toEqual([false, false]);
+    // A step dashed on a card answered since: the copy fails the planner's
+    // parse for a rule that is not the agree's own.
+    const dashed = draftPlan(h);
+    h.ledger.askPlanQuestions(dashed, [COLOURS]);
+    writeVersion(h, dashed, dashedOn);
+    h.ledger.answerPlanQuestion(dashed, COLOURS.key, { answer: { kind: 'text', text: 'Green' }, cardRevision: 1 });
+    expect(await both(dashed)).toEqual([false, false]);
+    // An agreed version is not parsed: its build view stands even when the
+    // parse could not run, as a draft's can't.
+    const agreed = h.agreedPlan();
+    const draft = draftPlan(h);
+    const parse = vi.spyOn(h.ledger as never, 'blueprintParseContext' as never).mockImplementation((() => { throw new Error('the parse ran'); }) as never);
+    try {
+      expect((await h.call('GET', `/api/plans/${agreed}/build`)).status).toBe(200);
+      expect((await h.call('GET', `/api/plans/${draft}/build`)).status).toBe(500);
+    } finally {
+      parse.mockRestore();
+    }
+    expect((await h.buildView(agreed)).agree).toBeNull();
+  });
+
+  it('keeps the version\'s knowledge in the agreed copy: an answer that may be agreed over (a conflict card\'s) stays newer than it, and an ordinary answer since is refused by name', async () => {
+    const h = await fixture();
+    const planId = h.agreedPlan();
+    expect((await h.approve(planId, ['barcode-scanning'], { blueprintFile: false })).status).toBe(200);
+    const entry = entriesByHeist(h).get('barcode-scanning')!;
+    h.ledger.claimPipelineEntry({ id: entry.id, holder: 'test' });
+    h.ledger.addJob({ id: entry.id, repo: REPO, title: 'barcode-scanning', briefing: entry.briefing });
+    h.ledger.markPipelineAdmitted({ id: entry.id, jobId: entry.id });
+    h.ledger.setJobStatus(entry.id, 'working');
+    const conflict = h.ledger.reportPlanConflict({ jobId: entry.id, by: 'minion', body: {
+      part: 'requirement-R3', says: 'Adding something takes one scan or a few typed letters.',
+      instead: 'The barcode library in package.json reads only QR codes, so a scan can\'t add oat milk.', proof: 'package.json:14 "qr-only-reader": "^2.0.0"',
+    } });
+    // Margo takes the plan back to a draft; then the owner answers the
+    // conflict card, after the draft was drawn.
+    writeVersion(h, planId, (doc) => ({ ...doc, shape: 'drafting' }));
+    const card = h.ledger.getPlanView(planId).questions.find((question) => question.key === conflict.key)!;
+    h.ledger.answerPlanQuestion(planId, conflict.key, { answer: { kind: 'change', text: 'Scanning a QR code is enough.' }, cardRevision: card.cardRevision });
+    const read = await h.buildView(planId);
+    expect([read.revision, read.shape, read.agree]).toEqual([2, 'drafting', { ready: true, words: null }]);
+    expect(await h.agree(planId)).toEqual({ status: 200, body: { revision: 3 } });
+    const knew = (revision: number): { answers: Record<string, unknown> } => JSON.parse((h.db.handle.prepare('SELECT knew FROM plan_blueprints WHERE plan_id = ? AND revision = ?').get(planId, revision) as { knew: string }).knew) as { answers: Record<string, unknown> };
+    // Drawn from what version 2 was drawn from: the conflict's answer is not
+    // among its decisions, and still newer than the agreed version.
+    expect(knew(3)).toEqual(knew(2));
+    expect(Object.keys(knew(3).answers)).not.toContain(conflict.key);
+    expect(h.ledger.getPlanView(planId).questions.find((question) => question.key === conflict.key)?.changedSinceBlueprint).toBe(true);
+    // An ordinary card answered since a draft holds it back.
+    writeVersion(h, planId, (doc) => ({ ...doc, shape: 'drafting' }));
+    h.ledger.askPlanQuestions(planId, [COLOURS]);
+    h.ledger.answerPlanQuestion(planId, COLOURS.key, { answer: { kind: 'text', text: 'Green' }, cardRevision: 1 });
+    const since = 'Version 4 of Pantry Pal was drawn before your answer to “What colour is a ticked item?”: agree the next version Margo writes from it.';
+    expect((await h.buildView(planId)).agree).toEqual({ ready: false, words: since });
+    expect(await h.agree(planId)).toMatchObject({ status: 409, body: { error: 'agree_answers_since', detail: since } });
   });
 
   it('says nothing of agreeing a plan with no Blueprint yet, and refuses the press by name', async () => {
