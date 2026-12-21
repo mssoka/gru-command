@@ -436,14 +436,14 @@ class WavesView implements BlueprintPartHandle {
   /** Why Agree waits now, or null. */
   private agreeWords(agree: PlanBuildAgreeJson): string | null {
     const view = this.view!;
-    return agreeWait({ turn: view.turn ?? 'idle', sameVersion: view.build?.revision === view.blueprint.revision, agree });
+    return agreeWait({ turn: view.turn ?? 'idle', answersWake: view.answersWake === true, sameVersion: view.build?.revision === view.blueprint.revision, agree });
   }
 
   /** What a refused Agree stands on: the version shown, GC's view of it
    * and Margo's turn. */
   private agreeStanding(): string {
     const view = this.view;
-    return JSON.stringify([view?.blueprint.revision ?? 0, view?.build?.revision ?? 0, view?.build?.agree ?? null, view?.turn ?? 'idle']);
+    return JSON.stringify([view?.blueprint.revision ?? 0, view?.build?.revision ?? 0, view?.build?.agree ?? null, view?.turn ?? 'idle', view?.answersWake === true]);
   }
 
   private holds(doc: BlueprintDocument): readonly BuildHold[] {

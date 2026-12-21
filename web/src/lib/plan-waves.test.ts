@@ -17,6 +17,7 @@ import {
 } from '../../../src/plans/build-rules.js';
 import {
   ACCOUNT_NOTE,
+  AGREE_ANSWERS_WAKE_WORDS,
   AGREE_FIRST_WORDS,
   UNKNOWN_WORDS,
   WAVE_TONES,
@@ -336,10 +337,14 @@ describe('why Approve waits', () => {
   });
 
   it('says why Agree the Blueprint waits: Margo at work, the newest version still being read, then GC\'s own words; nothing once it can be pressed (#808)', () => {
-    const ready = { turn: 'idle', sameVersion: true, agree: { ready: true, words: null } } as const;
+    const ready = { turn: 'idle', answersWake: false, sameVersion: true, agree: { ready: true, words: null } } as const;
     expect(agreeWait(ready)).toBeNull();
     expect(agreeWait({ ...ready, turn: 'thinking', sameVersion: false })).toBe('Margo is working on the plan. Agree once she has finished, so what you agree is what you read.');
     expect(agreeWait({ ...ready, turn: 'queued' })).toBe('Margo is about to work on the plan. Agree once she has finished, so what you agree is what you read.');
+    // An answer wake armed is Margo about to work (A1): GC's view says
+    // ready, but the version she draws from the answers is the one to agree.
+    expect(agreeWait({ ...ready, answersWake: true })).toBe('Margo is about to read your answers and draw them into a new version. Agree that version once she has written it.');
+    expect(agreeWait({ ...ready, answersWake: true })).toBe(AGREE_ANSWERS_WAKE_WORDS);
     expect(agreeWait({ ...ready, sameVersion: false, agree: { ready: false, words: 'A card waits.' } })).toBe('Reading the newest version…');
     expect(agreeWait({ ...ready, agree: { ready: false, words: 'Version 3 has no build plan yet: ask Margo to write one.' } })).toBe('Version 3 has no build plan yet: ask Margo to write one.');
     for (const words of [null, ' ']) {

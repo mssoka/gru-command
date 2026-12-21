@@ -2462,7 +2462,7 @@ export class PlanRoomView {
     // drawn never leaves her bubble up over a reply already read.
     this.updateBoards();
     // Approve waits while she works on the plan.
-    if (this.view !== null) this.blueprint.setTurn(state);
+    if (this.view !== null) this.blueprint.setTurn(state, this.turn.answersWakeAt !== undefined);
     // Margo at work keeps FOR YOU's yellow row for answers she reads.
     this.drawForYou();
   }
@@ -2489,7 +2489,7 @@ export class PlanRoomView {
       this.blueprint.render({
         plan: view.plan, blueprint, questions: view.questions, marks: view.marks, notes: view.notes, unreadableNotes: view.unreadableNotes, actions: this.blueprintActions(view.plan.id),
         figure: this.figureFor(view.plan.id), pictures: view.pictures ?? [],
-        build: this.build?.planId === view.plan.id ? this.build : null, buildError: this.buildError, turn: this.turn.state,
+        build: this.build?.planId === view.plan.id ? this.build : null, buildError: this.buildError, turn: this.turn.state, answersWake: this.turn.answersWakeAt !== undefined,
       });
       this.chapters.follow();
       this.challenge.update({

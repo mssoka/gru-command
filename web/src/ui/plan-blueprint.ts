@@ -191,6 +191,9 @@ export interface BlueprintView {
   readonly buildError?: string | null;
   /** Margo's turn of this plan: Approve waits while she works. */
   readonly turn?: BlueprintTurn;
+  /** Margo wakes soon to read answers the owner gave: Agree the Blueprint
+   * waits for the version she draws from them (#808 A1). */
+  readonly answersWake?: boolean;
   /** Set by the host for the build part when How it works is drawn: it
    * opens this step's panel in the diagram, puts it in view with the focus
    * in it, and says whether it could. */
@@ -308,8 +311,9 @@ export interface PlanBlueprintHost {
   /** Back to the latest version, an earlier one or What changed? put away;
    * the focus is left where it is (the standing band folds the walk). */
   showLatest(): void;
-  /** Margo's turn changed: the build part says whether Approve waits. */
-  setTurn(turn: BlueprintTurn): void;
+  /** Margo's turn changed, or an answer wake was armed or went: the build
+   * part says whether Approve and Agree wait. */
+  setTurn(turn: BlueprintTurn, answersWake?: boolean): void;
   /** The way to Approve, at the latest version: false when there is
    * nothing to approve. */
   showApprove(): boolean;
@@ -604,9 +608,9 @@ export function mountPlanBlueprint(root: HTMLElement, parts: PlanBlueprintParts 
       if (reading.kind !== 'latest') sectionsPart?.showLatest?.();
       return sectionsPart?.showAssumption?.(key) ?? false;
     },
-    setTurn(turn): void {
-      if (last === null || last.turn === turn) return;
-      last = { ...last, turn };
+    setTurn(turn, answersWake = false): void {
+      if (last === null || (last.turn === turn && (last.answersWake === true) === answersWake)) return;
+      last = { ...last, turn, answersWake };
       drawBuild();
     },
   };

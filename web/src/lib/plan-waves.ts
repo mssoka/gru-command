@@ -561,23 +561,32 @@ export const AGREE_FIRST_WORDS = 'This is a draft: agree the Blueprint first, th
 
 /** What the page knows before the owner presses Agree the Blueprint. */
 export interface AgreeFacts {
-  /** Margo's turn of this plan: GC refuses the press while it runs. */
+  /** Margo's turn of this plan: GC refuses the press while it runs. GC's
+   * `agree` says nothing of turns (#808 A1): the page says this plan's. */
   readonly turn: 'idle' | 'queued' | 'thinking';
+  /** Margo wakes soon to read answers the owner gave (`answersWakeAt` on
+   * the plan's turn event): she draws them into a new version. */
+  readonly answersWake: boolean;
   /** The build view GC sent is of the version on screen. */
   readonly sameVersion: boolean;
   /** GC's `agree` of that version. */
   readonly agree: { readonly ready: boolean; readonly words: string | null };
 }
 
+/** Agree waits while Margo is about to read answers the owner gave. */
+export const AGREE_ANSWERS_WAKE_WORDS = `${PLANNER_NAME} is about to read your answers and draw them into a new version. Agree that version once she has written it.`;
+
 /**
  * Why Agree the Blueprint waits, in the owner's words, or null when it can
  * be pressed. Whether the version can be agreed is GC's to say (`words`);
- * the page adds only what it knows first: Margo at work, or a version on
- * screen GC has not described yet.
+ * the page adds only what it knows first: Margo at work on this plan or
+ * about to read its answers, or a version on screen GC has not described
+ * yet. Another plan's turn is GC's to refuse at the press, in its words.
  */
 export function agreeWait(facts: AgreeFacts): string | null {
   if (facts.turn === 'thinking') return `${PLANNER_NAME} is working on the plan. Agree once she has finished, so what you agree is what you read.`;
   if (facts.turn === 'queued') return `${PLANNER_NAME} is about to work on the plan. Agree once she has finished, so what you agree is what you read.`;
+  if (facts.answersWake) return AGREE_ANSWERS_WAKE_WORDS;
   if (!facts.sameVersion) return 'Reading the newest version…';
   if (facts.agree.ready) return null;
   // GC says why; a GC that says ready false with no words is said plainly.

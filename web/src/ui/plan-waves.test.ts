@@ -413,6 +413,25 @@ describe('Agree the Blueprint (#808)', () => {
     expect([agreeButton(r).getAttribute('aria-disabled'), r.$('.plan-waves__why-wait').textContent]).toEqual(['true', 'Reading the newest version…']);
   });
 
+  it('waits while Margo is about to read the owner\'s answers, and leaves another plan\'s turn to GC: the press refused in GC\'s words, the button still there to press (A1)', async () => {
+    const { r, agreeBlueprint } = drafted({ ready: true, words: null }, { answersWake: true });
+    expect([agreeButton(r).getAttribute('aria-disabled'), r.$('.plan-waves__why-wait').textContent]).toEqual(['true', 'Margo is about to read your answers and draw them into a new version. Agree that version once she has written it.']);
+    agreeButton(r).click();
+    expect(agreeBlueprint).not.toHaveBeenCalled();
+    // The wake went with no new version (nothing to draw): Agree is live.
+    r.draw({ answersWake: false });
+    expect([agreeButton(r).getAttribute('aria-disabled'), r.$('.plan-waves__why-wait').textContent]).toEqual([null, 'This is a draft: agree the Blueprint first, then approve its build plan.']);
+    // Margo at work on another plan: GC refuses the press, in its words.
+    const busy = 'Margo is working on Garden right now. Agree once she has finished, so the Blueprint you agree is the one you read.';
+    agreeBlueprint.mockRejectedValueOnce(new PlanClientError('planner_working', busy, 409));
+    agreeButton(r).click();
+    await r.settle();
+    expect([r.$('.plan-waves__agree-refused').textContent, agreeButton(r).getAttribute('aria-disabled'), agreeButton(r).textContent]).toEqual([busy, null, 'Agree the Blueprint']);
+    agreeButton(r).click();
+    await r.settle();
+    expect(agreeBlueprint).toHaveBeenCalledTimes(2);
+  });
+
   it('agrees the version read once, says so while it goes, and leaves Approve live in the same box with the focus on it', async () => {
     const { r, agreeBlueprint } = drafted({ ready: true, words: null });
     let answer: () => void = () => undefined;
