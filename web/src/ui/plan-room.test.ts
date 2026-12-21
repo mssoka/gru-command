@@ -3704,6 +3704,16 @@ describe('the build in the Plan room', () => {
       expect(h.text('#plan-standing-changing')).toBe('Version 4 is a draft that waits for you to agree it. The minions keep building what you approved.Go to Agree');
       h.$<HTMLButtonElement>('#plan-standing-go-agree').click();
       expect((document.activeElement as HTMLElement).textContent).toBe('Agree the Blueprint');
+      // A read that takes Go to Agree away while it has the focus (a card
+      // asked): the focus stays in the band, on its heading.
+      h.$<HTMLButtonElement>('#plan-standing-go-agree').focus();
+      h.client.build.mockResolvedValue({ ...building, revision: 4, shape: 'drafting', agree: { ready: false, words: 'A card waits.' }, status: { ...building.status!, summary: { ...building.status!.summary, agreeable: false } } });
+      h.stream().onEvent({ type: 'plan' });
+      await h.settle();
+      expect([h.$('#plan-standing-go-agree'), document.activeElement?.id]).toEqual([null, 'plan-standing-head']);
+      h.client.build.mockResolvedValue({ ...building, revision: 4, shape: 'drafting', agree: { ready: true, words: null }, status: { ...building.status!, summary: { ...building.status!.summary, agreeable: true } } });
+      h.stream().onEvent({ type: 'plan' });
+      await h.settle();
       // GC's view of another version says nothing of this one: version 5 on
       // screen while the build view is still version 4's, which can be
       // agreed. The band never says version 5 waits to be agreed.

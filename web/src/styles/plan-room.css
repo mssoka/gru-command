@@ -627,6 +627,8 @@
   font-weight: 800;
   line-height: 1.3;
 }
+.plan-standing__head:focus { outline: none; }
+.plan-standing__head:focus-visible { outline: 3px solid var(--ink); outline-offset: 2px; }
 .plan-standing__version { color: var(--muted); font-size: 14px; font-weight: 700; }
 .plan-standing__stopped.pp-chip {
   border: var(--outline-thin);

@@ -42,6 +42,7 @@ export class PlanStandingBand {
   readonly root: HTMLElement;
   readonly toggleButton: HTMLButtonElement;
   private readonly mark: HTMLElement;
+  private readonly head: HTMLElement;
   private readonly title: HTMLElement;
   private readonly version: HTMLElement;
   private readonly stopped: HTMLElement;
@@ -69,6 +70,9 @@ export class PlanStandingBand {
     this.mark.setAttribute('aria-hidden', 'true');
     const head = el('h3', 'plan-standing__head');
     head.id = 'plan-standing-head';
+    // Where the focus goes when a read takes away the way on it was on.
+    head.tabIndex = -1;
+    this.head = head;
     this.title = el('span', 'plan-standing__title');
     this.version = el('span', 'plan-standing__version');
     head.append(this.title, this.version);
@@ -148,6 +152,7 @@ export class PlanStandingBand {
       return;
     }
     const { words } = state;
+    const focused = document.activeElement instanceof HTMLElement && this.root.contains(document.activeElement) ? document.activeElement : null;
     const arrived = before !== null && before.planId === planId && before.said !== state.said;
     this.root.hidden = false;
     // A labelled region while it is shown.
@@ -171,6 +176,10 @@ export class PlanStandingBand {
     // On the line only while the draft waits for the owner.
     if (words.toAgree) this.changingLine.append(this.agreeButton);
     else this.agreeButton.remove();
+    // A way on this read took away (Go to Agree once the draft no longer
+    // waits, Go to Approve once nothing does) while it had the focus: the
+    // focus stays in the band, on its heading, never dropped to the page.
+    if (focused !== null && focused !== this.head && (!this.root.contains(focused) || focused.closest('[hidden]') !== null)) this.head.focus({ preventScroll: true });
     this.toggleWords.textContent = state.folded ? 'Read the Blueprint' : 'Fold the Blueprint';
     this.toggleButton.setAttribute('aria-expanded', String(!state.folded));
     if (arrived) this.voice.textContent = [`${words.headline}.`, words.sentence, words.approve, words.changing].filter((part) => part !== null).join(' ');
