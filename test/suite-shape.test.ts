@@ -372,7 +372,7 @@ const PINS: Record<string, number> = {
   'plans-pictures.test.ts': 20,
   'plans-film.test.ts': 14,
   'plans-film-camera.test.ts': 5,
-  'plans-planner.test.ts': 74,
+  'plans-planner.test.ts': 77,
   'plans-research.test.ts': 20,
   'plans-server.test.ts': 21,
   'pool-freeze-real.test.ts': 2,

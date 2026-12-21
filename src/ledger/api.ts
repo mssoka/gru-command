@@ -404,7 +404,8 @@ import {
   type PlanConflictReport,
   type PlanConflictReporter,
 } from '../plans/plan-conflict.js';
-import { agreeBlockProblems, agreeBlocks, BlueprintDocumentError, drawnInTheFlow, echo, parseBlueprintDocument, type AgreeRead, type BlueprintDocument, type BlueprintParseContext } from '../plans/blueprint-doc.js';
+import { agreeBlockProblems, agreeBlocks, agreeWaitOf, BlueprintDocumentError, drawnInTheFlow, echo, parseBlueprintDocument, type AgreeRead, type BlueprintDocument, type BlueprintParseContext } from '../plans/blueprint-doc.js';
+import { answersOnlyMargoDraws } from '../plans/build-rules.js';
 import { EXPLAINER_ID_PATTERN, explainerShownSteps, parseExplainerBody, type ExplainerDocument } from '../explainers/explainer-doc.js';
 import {
   challengeReaders,
@@ -15487,10 +15488,14 @@ export class LedgerApi {
   }
 
   /** What a planner turn or the owner's retry still owes her: the owner's
-   * card answers she has not read (`plannerUnreadOwnerAnswers`), and each
+   * card answers she has not read (`plannerUnreadOwnerAnswers`); each
    * conflict card answered with a change whose answer the newest Blueprint
    * is not drawn from, even when a turn read it: the version that turn was
-   * asked for was not written, and a minion is held on it. Each card once. */
+   * asked for was not written, and a minion is held on it; and the answers
+   * only she can draw (`answersOnlyMargoDraws`, #808 A6), read or not,
+   * hers or the owner's: until she writes the Blueprint again, redrawn or
+   * unchanged, the owner cannot agree the draft on the Plan page. Each card
+   * once. */
   plannerOwedAnswers(id: string): readonly PlanQuestion[] {
     const plan = this.requirePlan(id);
     if (plan.status !== 'planning') return [];
@@ -15500,7 +15505,10 @@ export class LedgerApi {
     const undrawn = view.questions.filter((question) => !listed.has(question.key) && question.card.kind === 'conflict'
       && question.status === 'answered' && question.answer !== null && !conflictLeftAsIs(question.card, question.answer)
       && question.changedSinceBlueprint);
-    return [...unread, ...undrawn];
+    for (const question of undrawn) listed.add(question.key);
+    const only = new Set(answersOnlyMargoDraws(agreeWaitOf(view)));
+    const agree = view.questions.filter((question) => only.has(question.key) && !listed.has(question.key));
+    return [...unread, ...undrawn, ...agree];
   }
 
   private unreadOwnerAnswersOf(id: string, view: PlanView): readonly PlanQuestion[] {
