@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { IntakeApprovalService, IntakePartialFailure } from '../src/intake/approval.js';
+import { TaskProfileMissingError } from '../src/game-dev.js';
 import { IntakeService } from '../src/intake/service.js';
 import { createManagedRepoIntakeResolver } from '../src/repos/managed-names.js';
 import { resolvedIntakePlan } from './helpers/intake-plan.js';
@@ -246,6 +247,43 @@ describe('intake exact explicit acceptance', () => {
     recovered.approve(accept); await pipeline.whenIdle();
     expect(dispatch.mock.calls.map(([input]) => input.jobId)).toEqual(frozen.entries.map(({ id }) => id));
     expect(ledger.listJobs()).toHaveLength(2);
+  });
+  it('in a game repository, refuses a new approval naming no profile before recording it, and completes one recorded before profiles were required (#799)', async () => {
+    const h = await fixture();
+    const games = new Set<string>();
+    const pipeline = new PipelineService({
+      ledger: h.ledger, dispatch: { dispatch: h.dispatch }, capacity: () => h.capacity,
+      taskProfiles: {
+        isGameRepo: (repo) => games.has(repo),
+        resolve: (profile) => ({ profile, runtime: 'claude-code', model: 'opus', thinkingLevel: 'default' }),
+        nameable: () => [{ profile: 'engineer', runtime: 'claude-code', model: 'opus' }],
+      },
+    });
+    cleanups.unshift(() => pipeline.dispose());
+    const approval = new IntakeApprovalService({ intake: h.intake, ledger: h.ledger, pipeline });
+    // Recorded while "demo" was software, interrupted before its entries queued.
+    const spy = vi.spyOn(pipeline, 'enqueue').mockImplementationOnce(() => { throw new Error('disk unavailable'); });
+    expect(() => approval.approve(h.accept)).toThrow(IntakePartialFailure);
+    spy.mockRestore();
+    expect(h.ledger.listPipelineEntries()).toEqual([]);
+    const frozen = h.ledger.getApprovedIntakeReview(h.repoPath, 'feature', h.accept.revisionId)!;
+    expect(frozen.entries.length).toBeGreaterThan(0);
+    // "demo" joins [game_dev] repos: retrying the identical approval queues
+    // what was accepted, as accepted, with no profile.
+    games.add('demo');
+    const completed = approval.approve(h.accept);
+    expect(completed.review?.token).toBe(frozen.token);
+    expect(completed.remaining).toEqual([]);
+    expect(h.ledger.listPipelineEntries().map((entry) => [entry.id, entry.profile])).toEqual(frozen.entries.map((entry) => [entry.id, null]));
+
+    // A new approval there names no profile: refused before it is recorded.
+    const heist = h.proposal.plan.heists[0]!;
+    const next = await h.intake.revise({ repoPath: h.repoPath, intakeId: 'feature', requestId: 'r3', previousRequestId: 'r2', revisionId: h.proposal.revisionId, plan: { ...h.proposal.plan, heists: [{ ...heist, id: 'later' }] } });
+    const decision = { ...h.decision, requestId: next.requestId, revisionId: next.revisionId, expectedToken: completed.review!.token };
+    const reviewed = approval.review(decision).review!;
+    expect(() => approval.approve({ ...decision, expectedToken: reviewed.token, selected: ['later'] })).toThrow(TaskProfileMissingError);
+    expect(h.ledger.getApprovedIntakeReview(h.repoPath, 'feature', next.revisionId)).toBeNull();
+    expect(h.ledger.listPipelineEntries()).toHaveLength(frozen.entries.length);
   });
   it('uses GC delivery evidence alone to release selected prerequisites despite imported done status', async () => {
     const h = await fixture('bmad');

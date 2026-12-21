@@ -284,7 +284,7 @@ const PINS: Record<string, number> = {
   'install-one-line.test.ts': 54,
   'install.test.ts': 28,
   'intake-approval-packaged.test.ts': 2,
-  'intake-approval.test.ts': 31,
+  'intake-approval.test.ts': 32,
   'intake-breakdown.test.ts': 42,
   'intake-server.test.ts': 20,
   'intake-slicing.test.ts': 18,
