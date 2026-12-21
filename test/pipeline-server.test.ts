@@ -312,8 +312,11 @@ describe('pipeline HTTP surface', () => {
       by: 'gru',
     };
     // A field added to or dropped from the documented table fails here, so the
-    // body below always matches the doc.
-    expect([...documented].sort()).toEqual(Object.keys(body).sort());
+    // body below always matches the doc. `profile` needs a repository in game
+    // mode (a software one refuses it, #799), so this software entry leaves it
+    // out and the game enqueue tests post it.
+    expect(documented).toContain('profile');
+    expect([...documented].filter((field) => field !== 'profile').sort()).toEqual(Object.keys(body).sort());
     // The Required column is the route's own: each required field is refused when
     // missing, and the entry is accepted with only those.
     expect([...documentedRequired].sort()).toEqual(['briefing', 'id', 'repo_path', 'title']);

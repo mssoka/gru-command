@@ -64,6 +64,10 @@ status (merged, done or binned), and when Gru calls the propose route.
   dispatched), and so are the cards of repositories no longer in
   `managed_repos`.
 
+In a repository in game mode the heist runs on the `engineer` task profile,
+whichever mode dispatched it
+([GAME-DEV.md](./GAME-DEV.md#heists-dispatched-outside-a-plan)).
+
 Consent and autonomous mode only start a repository's **first** onboarding
 heist. If one ends without the manifest reaching origin (closed, or done
 without a merge), the next scan asks you with a card instead. Heists never

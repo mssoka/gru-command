@@ -1571,3 +1571,18 @@ Migration 50 (`explainers`) adds one table
 **Rolling back.** A build without migration 50 refuses this ledger when it
 opens it, as for every migration; take the
 [copy before a migration](#copy-before-a-migration) back, or fix forward.
+
+## A pipeline entry's task profile (migration 51)
+
+Migration 51 (`pipeline-entry-profile`) adds the nullable
+`pipeline_entries.profile`: the game task profile an entry named at enqueue
+(#799), which admission passes to dispatch
+([PIPELINE.md](./PIPELINE.md#task-profiles)). A row written before the
+migration, and an entry that named none, read null. The entry stores only the
+name: dispatch resolves its runtime, model and thinking level at admission
+and records them as the job's `job.task-profile` event, the one record of the
+assignment that resume, retry, fix directives and restarts reuse.
+
+**Rolling back.** A build without migration 51 refuses this ledger when it
+opens it, as for every migration; take the
+[copy before a migration](#copy-before-a-migration) back, or fix forward.

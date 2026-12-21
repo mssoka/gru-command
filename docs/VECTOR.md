@@ -268,6 +268,8 @@ as a number: turning raids off is your call.
 - **The fix heist itself.**
   - It goes through the normal dispatch path, the same one as
     `POST /api/dispatch`.
+  - In a repository in game mode it runs on the `engineer` task profile
+    ([GAME-DEV.md](./GAME-DEV.md#heists-dispatched-outside-a-plan)).
   - Its briefing is fixed host text in which every value is a line-safe JSON
     literal, the counterexample is labelled untrusted data, and the contract
     test travels as the qualified oracle.

@@ -21,7 +21,8 @@ no `config.toml` key for it.
 Every route needs `Authorization: Bearer <token>`, the instance `[auth]` token.
 A missing or wrong token answers `401 unauthorized` (`503 not_configured` when
 the instance has no token). A build that does not host the queue answers
-`503 pipeline_not_hosted`. Any other refusal is
+`503 pipeline_not_hosted`. A task profile refused at enqueue is
+`422 task_profile_refused` (see `profile` below). Any other refusal is
 `400 bad_request` with a `detail` for a malformed field or an entry state that
 refuses the action. An enqueue conflict is `409 conflict` and an unknown entry
 read is `404 not_found` (both below).
@@ -47,6 +48,7 @@ read is `404 not_found` (both below).
 | `repo_path` | yes | Path of the repository the lane is created from. Enqueue checks only that it is not blank; a path the dispatch service refuses surfaces at admission. |
 | `title` | yes | The heist title. |
 | `briefing` | yes | The complete briefing, stored verbatim. |
+| `profile` | game repositories | The game task profile the heist runs on: `designer`, `engineer`, `quick`, `reviewer` or a profile configured under `[game_dev.profiles.<name>]`, as a non-empty string. Needed for a repository in game mode unless the briefing names one (`heist.profile`, as a Plan-room heist's does); refused for a software repository. A blank or non-string value is a 400. Checked here, stored on the entry (trimmed) and passed to dispatch at admission. See [Task profiles](#task-profiles). |
 | `request_id` | no | A string. A non-string is ignored and the `id` is used. Idempotency identity. Defaults to `id`. |
 | `priority` | no | A JSON number, an integer from 0 to 9. Default 5. See [Priority](#priority). |
 | `prerequisites` | no | Array of `{ "id": "<entry id>", "milestone": "<milestone>" }`. See [Prerequisites](#prerequisites-and-milestones). |
@@ -56,11 +58,11 @@ read is `404 not_found` (both below).
 
 The request body is capped at 512 KiB; a larger one is rejected and the
 connection is closed, so the client sees a reset rather than a `400`. Other
-fields are ignored. Admission dispatches `job_id`, `repo_path`, `title` and
-`briefing`, plus the briefing-review provenance the gate attaches when it admits
-with one and the [correction](#correction) attached to the entry, and nothing
-else: an admitted job is dispatched as `POST /api/dispatch` would with only
-those fields. The pipeline carries none of that route's other optional fields
+fields are ignored. Admission dispatches `job_id`, `repo_path`, `title`,
+`briefing` and the entry's `profile` when it has one, plus the briefing-review
+provenance the gate attaches when it admits with one and the
+[correction](#correction) attached to the entry, and nothing else: an admitted
+job is dispatched as `POST /api/dispatch` would with only those fields. The pipeline carries none of that route's other optional fields
 (display name, deliverable, review target, parent job, completion handoff,
 pre-bootstrap patch), and it never carries a caller-supplied `briefing_review`
 block. A correction is not an enqueue field: it is attached afterwards.
@@ -69,13 +71,49 @@ The receipt, `201` for a new entry and `200` for an exact replay:
 
 ```json
 { "entryId": "…", "requestId": "…", "state": "waiting", "priority": 5,
-  "enqueueSeq": 12, "queuedAt": "…", "held": false, "duplicate": false }
+  "enqueueSeq": 12, "queuedAt": "…", "held": false, "duplicate": false,
+  "profile": "engineer" }
 ```
 
 An entry always starts `waiting`; `held` says whether `hold_reason` was given.
+`profile` is the one the request named, or null.
 A replay is the same `request_id` with the same `id`, `repo_path`, `title`,
-`briefing`, `priority`, `prerequisites`, `exclusive_scopes` and `hold_reason`;
-it returns the acceptance receipt with `duplicate: true` and creates nothing.
+`briefing`, `profile`, `priority`, `prerequisites`, `exclusive_scopes` and
+`hold_reason`; it returns the acceptance receipt with `duplicate: true` and
+creates nothing.
+
+#### Task profiles
+
+A heist for a repository in game mode
+([GAME-DEV.md](./GAME-DEV.md#heists-dispatched-outside-a-plan)) must run on a
+task profile, and the door checks it before anything is written, with the
+rules `POST /api/dispatch` uses: the request's `profile`, else the briefing's
+`heist.profile`; both present and different is refused; none at all is
+refused; a `profile` for a software repository is refused; a name that is not
+built in or configured is refused. A refusal is `422` and writes nothing:
+
+```json
+{ "error": "task_profile_refused", "detail": "…", "profile": null,
+  "retry_authorized": false,
+  "profiles": [{ "profile": "designer", "runtime": "claude-code", "model": "fable" }] }
+```
+
+`profiles` comes only with the refusal of a heist that named none, and lists
+each profile it could name with the runtime and model it resolves to now.
+The runtime and model are not fixed at enqueue: admission resolves the stored
+profile again and records the assignment on the job, so a profile changed in
+`config.toml` in between applies. A profile that no longer resolves then
+refuses the dispatch before any job exists (see [Admission](#admission)).
+
+The entries a Plan-room approval enqueues carry their profile too: a build
+heist's in its briefing, and on the entry `quick` for the Blueprint copy and
+`engineer` for a take-out heist. An intake approval in a game repository puts
+`engineer` on the entry of a heist whose plan names no profile
+([INTAKE.md](./INTAKE.md)). An entry with no profile and none in its
+briefing reaches admission only when it was accepted before GC required a
+profile, or before its repository joined `[game_dev] repos`: it is admitted on
+the role configuration, as it was accepted, with a warning in GC's log naming
+it, and is not refused.
 
 `409 conflict` (nothing is written) when:
 
@@ -125,7 +163,7 @@ otherwise:
 
 ```json
 { "entry": { "id": "…", "repoPath": "…", "repo": "…", "title": "…",
-             "briefing": "…", "briefingHash": "…", "priority": 5, "enqueueSeq": 12,
+             "briefing": "…", "briefingHash": "…", "profile": null, "priority": 5, "enqueueSeq": 12,
              "state": "waiting", "holdReason": "waiting for the release", "holdWitness": "…", "prerequisites": [],
              "exclusiveScopes": [], "requestId": "…", "payloadHash": "…",
              "jobId": null, "claim": null, "failureReason": null, "failureCount": 0,
@@ -393,7 +431,7 @@ different job id: entry and job share one id, so the holder lookup never
 misses a live admitted holder. A failed dispatch never duplicates work:
 
 - a dispatch that fails before any job exists (for example one refused for an
-  uppercase `id`) puts the entry back to `waiting` with the failure noted, and one retry pass is armed 5 seconds later (the next
+  uppercase `id`, or a task profile that no longer resolves) puts the entry back to `waiting` with the failure noted, and one retry pass is armed 5 seconds later (the next
   trigger runs it sooner). The third such failure makes the entry `failed` and
   posts one `pipeline.admission-failed` notification (`action-required`: it wakes
   Gru, not the owner's bell);
@@ -460,8 +498,8 @@ worker's first turn ran without it.
 
 ## Immutability and correction
 
-An entry's briefing, title, repository, priority, prerequisites and scopes are
-fixed at enqueue; no route edits them. Its hold can change through `hold`
+An entry's briefing, title, repository, profile, priority, prerequisites and
+scopes are fixed at enqueue; no route edits them. Its hold can change through `hold`
 and `clear-hold`, and one [correction](#correction) can be attached. The explicit
 held replacement above can supersede that correction once without editing the
 briefing or releasing the hold.

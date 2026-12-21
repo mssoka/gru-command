@@ -276,7 +276,7 @@ describe('gru role definition', () => {
     );
     expect(section).toContain('Keep that order for every entry, held or not: a push-back can admit an entry that is not held at once, and an admitted entry refuses the attach');
     expect(section).toContain(
-      'An entry dispatches with its `id`, repo, title and briefing, and the one other thing it can also carry is a `correction` ' +
+      'An entry dispatches with its `id`, repo, title, briefing and profile, and the one other thing it can also carry is a `correction` ' +
         'attached while it waits (On CHANGES-NEEDED): no other `POST /api/dispatch` field rides in it.',
     );
     expect(section).not.toContain('dispatches with only its');
@@ -339,7 +339,7 @@ describe('gru role definition', () => {
     }
     // Every enqueue body field the route handler reads (the route-contract test
     // in pipeline-server.test.ts posts exactly this documented set).
-    for (const field of ['id', 'repo_path', 'title', 'briefing', 'request_id', 'priority', 'prerequisites', 'exclusive_scopes', 'hold_reason', 'by']) {
+    for (const field of ['id', 'repo_path', 'title', 'briefing', 'profile', 'request_id', 'priority', 'prerequisites', 'exclusive_scopes', 'hold_reason', 'by']) {
       expect(enqueue, `docs/PIPELINE.md missing enqueue field ${field}`).toContain(`| \`${field}\` |`);
     }
     // The two lenient optional strings say so; the route drops a non-string.
@@ -519,6 +519,36 @@ describe('gru role definition', () => {
       expect(HEIST_STATUS_FIELDS).toContain(field);
     }
     expect(HEIST_STATES).toContain('merging');
+  });
+
+  it('picks a task profile for game work on dispatch and enqueue, and knows a missing one is refused (#799)', () => {
+    const flat = (text: string): string => text.replace(/\s+/g, ' ');
+    const prompt = flat(ROLE_DEFINITIONS.gru.systemPrompt);
+    const start = prompt.indexOf('## Game work runs on a task profile (#799)');
+    const stop = prompt.indexOf('## The pipeline (pending work)');
+    expect(start).toBeGreaterThan(-1);
+    expect(stop).toBeGreaterThan(start);
+    const section = prompt.slice(start, stop);
+    for (const clause of [
+      'you pick it whenever you dispatch or enqueue game work there: `"profile"` on `POST /api/dispatch` or `POST /api/pipeline/enqueue`',
+      '`designer` for design, look, art, audio and model work, a look review that renders options included',
+      '`engineer` for code, systems, tools and tests',
+      '`quick` for a small mechanical change',
+      'answers `422 task_profile_refused` and nothing is created',
+      'There is no default profile.',
+      '`409 task_profile_dispatch_failed` means the job was created and its profile failed when the worker started',
+      'Never dispatch it again under that id.',
+      'a review request\'s early answer does not',
+      'runs on `reviewer`, and any other child on its parent\'s profile, unless you name one',
+      'Naming a profile for a software repository is refused.',
+      'docs/GAME-DEV.md, "Heists dispatched outside a plan"',
+    ]) expect(section).toContain(clause);
+    // The pipeline section names the field and carries it to dispatch.
+    const pipeline = prompt.slice(stop, prompt.indexOf('## Onboarding heists'));
+    expect(pipeline).toContain('plus optional `profile` (a game repository needs one, see above)');
+    expect(pipeline).toContain('An entry dispatches with its `id`, repo, title, briefing and profile');
+    // The doc the role points at has that heading.
+    expect(readFileSync(join(REPO_ROOT, 'docs', 'GAME-DEV.md'), 'utf-8')).toContain('### Heists dispatched outside a plan');
   });
 
   it('draws How it works from what it read, with the icons, kinds, fields and limits the parser holds a drawing to (2026-12-20)', () => {
