@@ -197,7 +197,7 @@ test('the build plan says what runs first and why the others wait, which questio
   ]);
   // The draft can't be agreed while its cards wait (#808): Agree the
   // Blueprint is off with GC's words under it, and Approve beside it waits.
-  await expect(build.locator('.plan-waves__why-wait')).toHaveText('2 questions wait for your answers: answer them, then agree the Blueprint.');
+  await expect(build.locator('.plan-waves__why-wait')).toHaveText('“Where does the list live?” and “How do you two sign in?” wait for your answers: answer them, then agree the Blueprint.');
   await expect(build.locator('[data-focus="agree"]')).toHaveAttribute('aria-disabled', 'true');
   await expect(build.locator('[data-focus="approve"]')).toHaveAttribute('aria-disabled', 'true');
 

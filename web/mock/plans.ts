@@ -50,18 +50,21 @@
 
 import { createHash, randomUUID } from 'node:crypto';
 import type { IncomingMessage, ServerResponse } from 'node:http';
-import { BlueprintDocumentError, describeCardAnswer, parseBlueprintDocument, type BlueprintDocument, type BuildPlan } from '../../src/plans/blueprint-doc.js';
+import { agreeBlocks, BlueprintDocumentError, describeCardAnswer, parseBlueprintDocument, type BlueprintDocument, type BuildPlan } from '../../src/plans/blueprint-doc.js';
 import { buildHolds, joinNames, type BuildHold } from '../../src/plans/build-plan.js';
 import { boardCardSnapshot, boardSummaryOfPlan, type PlanBoardHistoryEntry } from '../../src/plans/board.js';
 import {
+  AGREE_WORDS,
   BUILD_REFUSAL_WORDS,
-  BUILD_SURFACE,
   alreadyWords,
   gameRepoProposalWords,
   approvalEffect,
   approvalWords,
+  agreeRefusal,
   heldRefusal,
+  isAgreeBodyRefusal,
   isBodyRefusal,
+  readAgreeBody,
   readApproveBody,
   tickKind,
   versionChanges,
@@ -95,7 +98,6 @@ import type {
   PlanViewQuestionJson,
 } from '../src/lib/plan-client.js';
 import { approvableNow, buildFactsOf, type BuildViewFacts } from '../src/lib/plan-waves.js';
-import { PLANNER_NAME } from '../src/lib/plan-deck.js';
 import { notePartChanged, notePartName, notePartText, partWordsIn, PLAN_NOTE_CLOSINGS, PLAN_NOTE_PARTS, PLAN_NOTES_OPEN_MAX, PLAN_NOTES_TRAY_MAX, PLAN_PICTURE_REACTION_TEXT, quoteStarts, type PlanNote, type PlanNoteClosingKind, type PlanNoteOn, type PlanNotePart, type PlanPictureReaction } from '../../src/plans/notes.js';
 import { challengeReaders, HELPER_WAITS, PLAN_STAKES_KEY, type ChallengeReader, type FindingDraft, type HelperWait, type PlanHelperRun } from '../../src/plans/challenge.js';
 import {
@@ -3004,77 +3006,72 @@ function buildView(entry: MockPlan): PlanBuildJson {
  * the version it wrote. A second press for one answers with it again. */
 const agreedOnPage = new Map<string, number>();
 
-/** Why the latest version can't be agreed now, with GC's code, or null when
- * it can: the rules an agreed Blueprint has (src/plans/blueprint-doc.ts),
- * a build plan, no card waiting (a conflict card or a decision board aside)
- * and no note waiting for Margo. */
-function agreeBlock(entry: MockPlan): { readonly code: string; readonly words: string } | null {
+/** Why the latest version can't be agreed now, with GC's code and words, or
+ * null when it can: the route's own guards (archived, a planner turn), then
+ * an agreed Blueprint's rules as GC reads them (`agreeBlocks`,
+ * src/plans/blueprint-doc.ts) in GC's words (`agreeRefusal`,
+ * src/plans/build-rules.ts). A dashed step on a card answered since is
+ * the redraw GC's parse refuses. Undefined when there is nothing to agree. */
+function agreeHeld(entry: MockPlan): { readonly code: string; readonly words: string } | null | undefined {
   const doc = currentDocument(entry);
-  const latest = entry.blueprint?.revision ?? 0;
-  if (doc === null || doc.build === null) {
-    return { code: 'agree_no_build_plan', words: `Version ${latest} of ${entry.record.name} has no build plan yet, so it can't be agreed: ask ${PLANNER_NAME} to write its build plan.` };
-  }
-  const cards = entry.questions.filter((question) => question.status === 'open' && question.card.kind !== 'conflict' && question.card.board === undefined);
-  if (cards.length > 0) {
-    const first = cards[0]!.card.question;
-    return {
-      code: 'agree_cards_waiting',
-      words: cards.length === 1
-        ? `“${first}” waits for your answer: answer it, then agree the Blueprint.`
-        : `${cards.length} questions wait for your answers: answer them, then agree the Blueprint.`,
-    };
-  }
+  if (doc === null || doc.shape === 'agreed') return undefined;
+  const name = entry.record.name;
+  if (entry.record.status === 'archived') return { code: 'plan_archived', words: AGREE_WORDS.archived(name) };
+  if (running !== null) return { code: 'planner_working', words: AGREE_WORDS.plannerWorking(plans.get(running)?.record.name ?? name) };
   const notes = notesWaiting(entry);
-  if (notes.length > 0) {
-    return {
-      code: 'agree_notes_waiting',
-      words: `${PLANNER_NAME} has not closed ${notes.length === 1 ? `your note ${notes[0]!.id} on ${notes[0]!.on}` : `your notes ${notes.map((note) => note.id).join(', ')}`} yet: agree the Blueprint once she has, so what you agree takes ${notes.length === 1 ? 'it' : 'them'} in.`,
-    };
-  }
-  return null;
+  const blocks = agreeBlocks(doc, { cards: entry.questions, openNotes: notes.map((note) => note.id) });
+  const questions = new Map(entry.questions.map((question) => [question.key, question.card.question]));
+  const answered = new Set(entry.questions.filter((question) => question.status === 'answered').map((question) => question.key));
+  return agreeRefusal(name, entry.blueprint?.revision ?? 0, {
+    cards: blocks.cards.map((key) => questions.get(key) ?? key),
+    notes: blocks.notes.map((id) => ({ id, on: notes.find((note) => note.id === id)?.on ?? id })),
+    noBuildPlan: blocks.noBuildPlan,
+    redraw: (doc.flow?.steps ?? []).some((step) => step.unsure !== null && answered.has(step.unsure)),
+  });
 }
 
 /** The build view's `agree`: null with no Blueprint document or an agreed
  * latest version, else whether it can be agreed and GC's words why not. */
 function agreeOf(entry: MockPlan): PlanBuildAgreeJson | null {
-  const doc = currentDocument(entry);
-  if (doc === null || doc.shape === 'agreed') return null;
-  const block = agreeBlock(entry);
-  return block === null ? { ready: true, words: null } : { ready: false, words: block.words };
+  const held = agreeHeld(entry);
+  if (held === undefined) return null;
+  return held === null ? { ready: true, words: null } : { ready: false, words: held.words };
 }
 
-/** `POST /api/plans/:id/blueprint/agree`, as GC's route takes it: the owner
- * alone, the version read named as the approval names it, refused while a
- * turn runs or when a newer version exists; GC writes the next version,
- * that document with `shape: "agreed"`, and starts no turn. */
+/** `POST /api/plans/:id/blueprint/agree`, in GC's order and words
+ * (src/plans/build-handoff.ts): the owner alone, the version read named
+ * as the approval names it, refused while a turn runs, by the agree rules,
+ * or when a newer version exists; GC writes the next version, that
+ * document with `shape: "agreed"`, with a line in the conversation, and
+ * starts no turn. The same press again writes nothing. Like GC, it sends
+ * no stream event: the pressing page reads again itself. */
 function agreeBlueprint(entry: MockPlan, body: Record<string, unknown>): { readonly revision: number } {
-  if (body['surface'] !== BUILD_SURFACE) throw new BuildRefusal(403, 'build_owner_only', 'Only the owner agrees the Blueprint, on the Plan page.');
-  const unknown = Object.keys(body).find((key) => !['surface', 'revision', 'sha256'].includes(key));
-  if (unknown !== undefined) throw new BuildRefusal(400, 'plan_invalid', `the body has an unknown field "${unknown}" (allowed: surface, revision, sha256)`);
-  const { revision, sha256: sent } = body;
-  if (typeof revision !== 'number' || !Number.isSafeInteger(revision) || revision < 1) throw new BuildRefusal(400, 'plan_invalid', 'revision is the Blueprint version you read, a whole number from 1');
-  if (typeof sent !== 'string' || !/^[0-9a-f]{64}$/u.test(sent)) throw new BuildRefusal(400, 'plan_invalid', 'sha256 is the build plan\'s sha256 as the build view gives it: 64 lowercase hex digits');
-  planning(entry);
+  const input = readAgreeBody(body);
+  if (isAgreeBodyRefusal(input)) throw new BuildRefusal(input.status, input.code, input.words);
+  const { revision } = input;
   const name = entry.record.name;
-  const done = agreedOnPage.get(`${entry.record.id}:${revision}`);
-  if (done !== undefined) return { revision: done };
-  if (running !== null) throw new BuildRefusal(409, 'planner_working', `${PLANNER_NAME} is working on ${name} right now. Agree once she has finished, so what you agree is what you read.`);
-  const latest = entry.blueprint?.revision ?? 0;
-  if (revision > latest) throw new BuildRefusal(400, 'plan_invalid', BUILD_REFUSAL_WORDS.noVersion(name, revision, latest));
-  if (revision < latest) throw new BuildRefusal(409, 'build_stale', `${PLANNER_NAME} wrote version ${latest} after version ${revision}, the one you read. Read version ${latest}, then agree it.`, { revision: latest });
+  if (running !== null) throw new BuildRefusal(409, 'planner_working', AGREE_WORDS.plannerWorking(plans.get(running)?.record.name ?? name));
+  if (entry.record.status === 'archived') throw new Refusal(409, 'plan_archived', `plan "${name}" is archived and takes no more changes`);
   const doc = currentDocument(entry);
-  const block = agreeBlock(entry);
-  if (block !== null) throw new BuildRefusal(409, block.code, block.words);
-  if (doc === null || doc.build === null || sha256(doc.build) !== sent) throw new BuildRefusal(400, 'plan_invalid', `this is not the build plan of version ${latest} as GC keeps it: read it again, then agree it`);
+  if (doc === null) throw new BuildRefusal(409, 'agree_no_blueprint', AGREE_WORDS.noBlueprint(name));
+  const latest = entry.blueprint?.revision ?? 0;
+  if (revision > latest) throw new BuildRefusal(400, 'plan_invalid', AGREE_WORDS.noVersion(name, revision, latest));
+  if (revision < latest) {
+    if (latest === revision + 1 && agreedOnPage.get(`${entry.record.id}:${revision}`) === latest) return { revision: latest };
+    throw new BuildRefusal(409, 'build_stale', AGREE_WORDS.stale(revision, latest, doc.shape === 'agreed'), { revision: latest, changes: [] });
+  }
   if (doc.shape === 'agreed') return { revision: latest };
+  const held = agreeHeld(entry);
+  if (held !== null && held !== undefined) throw new BuildRefusal(409, held.code, held.words);
+  if (doc.build === null || sha256(doc.build) !== input.sha256) throw new BuildRefusal(409, 'build_changed', AGREE_WORDS.changed(latest));
   // The version read, unchanged, agreed: no turn of Margo's starts.
   const next = latest + 1;
   entry.blueprint = { planId: entry.record.id, revision: next, createdAt: now(), format: 2, document: { ...doc, shape: 'agreed' } };
   entry.revisions.push(entry.blueprint);
   entry.record = { ...entry.record, blueprintRevision: next };
   agreedOnPage.set(`${entry.record.id}:${revision}`, next);
+  record(entry, 'notice', AGREE_WORDS.agreed(name, latest, next), null);
   touch(entry);
-  emit(entry, { type: 'plan' });
   return { revision: next };
 }
 
