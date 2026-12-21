@@ -211,6 +211,27 @@ test('a draft the owner can agree: FOR YOU and the end card say it waits for the
   await expect(page.locator('#plan-build .plan-waves__approved')).toHaveText(APPROVED_ALL);
 });
 
+test('a draft with a board open: on a phone the end card names the board and the agreement, each way there under its words at the left (#808)', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await control(page, '/__plan-build-repo?name=pantry-pal');
+  await draftPlan(page);
+  const planId = new URL(page.url()).pathname.split('/').at(-1)!;
+  await control(page, `/__plan-board?plan=${planId}&key=board-layout&releases=shared-list`);
+  await expect(forYouRow(page, 'board')).toBeVisible();
+  await expect(forYouRow(page, 'agree')).toBeVisible();
+  await buildChapter(page);
+  await page.locator('#plan-chapter-next').click();
+  const waiting = page.locator('#plan-end-waiting');
+  await expect(waiting).toContainText('The Blueprint waits for you to agree it.');
+  const answer = waiting.getByRole('button', { name: 'Answer the deck' });
+  const agree = waiting.getByRole('button', { name: 'Go to Agree' });
+  const [a, b, words] = [(await answer.boundingBox())!, (await agree.boundingBox())!, (await waiting.locator('.plan-chapter__end-item > span').first().boundingBox())!];
+  expect([Math.round(b.x), Math.round(b.y) > Math.round(words.y)]).toEqual([Math.round(a.x), true]);
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 1)).toBe(true);
+  await agree.click();
+  await expect(page.locator('#plan-build').getByRole('button', { name: 'Agree the Blueprint' })).toBeFocused();
+});
+
 test('a draft agreed in FOR YOU\'s open panel: the build plan stays open there under its own row, Approve live and focused, and the approval goes through there (#808 A5)', async ({ page }) => {
   await control(page, '/__plan-build-repo?name=pantry-pal');
   await draftPlan(page);
