@@ -1580,7 +1580,7 @@ describe('the owner\'s agreeable answer: the build view\'s agree, on every plan 
     expect(await both()).toEqual([false, false, false]);
     // The board's reads come from the cache (the view reads for itself).
     const board = (): boolean | undefined => h.status.board(h.ledger.listPlansInPlanning()).summaries.get(planId)?.agreeable;
-    const read = calls().planBlueprintAgreeable;
+    const read = calls().planBlueprintAgreeable ?? 0;
     expect(board()).toBe(false);
     expect(calls().planBlueprintAgreeable).toBe(read);
     // Sent again as it is: the same version, its knowledge now the answer's.
