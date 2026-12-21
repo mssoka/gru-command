@@ -175,7 +175,7 @@ The section is optional. Without it, nothing changes.
   from GC itself. `[env]` can never move the service to another instance or
   config: the config file is chosen before `[env]` is read.
 - **Old provider keys.** `OPENROUTER_API_KEY` and `TYPESAFE_API_KEY` were
-  Jev's, the outside decision provider removed in 1.1.1. Set in `[env]` or
+  Jev's, the outside decision provider removed in 1.2.0. Set in `[env]` or
   in the service unit, they still never reach a process the service starts.
 - **Break Room GIF key.** `GIPHY_API_KEY` in `[env]` (or set by the
   service unit, which wins as for any name) supplies the GIPHY beta key the
@@ -237,7 +237,7 @@ The section is optional. Without it, nothing changes.
 - Unknown keys are rejected at every level — this catches typos early
   instead of letting a misconfigured field silently fall back to a default.
 - **A retired section is ignored, never refused.** `[decisions]`, the
-  settings of Jev (the outside decision helper removed in 1.1.1), loads
+  settings of Jev (the outside decision helper removed in 1.2.0), loads
   whatever it holds, and the service logs one line at start naming it. The
   next update takes it out ([below](#retired-settings-taken-out)).
 - `~` and `~/…` expand to the user's home directory in path fields.
@@ -505,7 +505,7 @@ game-dev mode and its nested task profiles (`[game_dev]` and
 
 When GC drops a feature, its settings leave existing files too. Upgrade 6
 takes out `[decisions]`, the settings of Jev, the outside decision helper
-removed in 1.1.1 (owner ruling 2026-12-19). It is the same step as above,
+removed in 1.2.0 (owner ruling 2026-12-19). It is the same step as above,
 at the same start, with the same backup, stamp and notice.
 
 - **Only that section.** Each header of the table or of a table under it,
