@@ -3,7 +3,8 @@
    belongs to when there is a choice (#805), GC's sentence and its note on
    the list of owners, the steps while GC works and, after a try that failed, its
    one line in coral with what to do. */
-.plan-new-repo { display: grid; gap: 6px; justify-items: start; }
+/* One column no wider than the box: a picker's widest choice shrinks into it, never past it. */
+.plan-new-repo { display: grid; grid-template-columns: minmax(0, 1fr); gap: 6px; justify-items: start; }
 .plan-new-repo__label { font-size: 13.5px; font-weight: 800; }
 .plan-new-repo__row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; max-width: 100%; }
 .plan-new-repo__name,
