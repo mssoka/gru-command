@@ -65,6 +65,7 @@ import { parseBriefingReviewBlock, type BriefingReviewProvenance } from '../brie
 import { BriefingReviewError } from '../briefing-review/types.js';
 import type { BriefingReviewService } from '../briefing-review/service.js';
 import { planIdOfIntakeId } from '../plans/build-slice.js';
+import { TaskProfileError, TaskProfileMissingError, taskProfileEventPayload } from '../game-dev.js';
 
 type Log = (level: LogLevel, msg: string, fields?: Record<string, unknown>) => void;
 
@@ -222,6 +223,32 @@ function optStrFieldStrict(body: Record<string, unknown>, field: string): string
     throw new Error(`${field} must be a string when present`);
   }
   return value.trim() === '' ? undefined : value;
+}
+
+/** #799: the optional task profile a dispatch or enqueue names. Present, it
+ * must be a non-empty string (a 400 otherwise, never a silent drop). */
+function profileField(body: Record<string, unknown>): { readonly profile?: string } | { readonly invalid: string } {
+  if (!Object.hasOwn(body, 'profile')) return {};
+  const value = body['profile'];
+  if (typeof value !== 'string' || value.trim() === '') {
+    return { invalid: `profile must be a non-empty task profile name when present (got ${JSON.stringify(value ?? null)})` };
+  }
+  return { profile: value.trim() };
+}
+
+/** #799: a task profile that cannot apply is a refusal before any effect it
+ * names, never a 500; a game job that names none is offered the profiles it
+ * can name. */
+function refuseTaskProfile(res: ServerResponse, error: TaskProfileError): void {
+  json(res, 422, {
+    error: 'task_profile_refused',
+    detail: error.message,
+    profile: error.profile,
+    ...(error instanceof TaskProfileMissingError
+      ? { profiles: error.profiles.map((choice) => ({ profile: choice.profile, runtime: choice.runtime, model: choice.model })) }
+      : {}),
+    retry_authorized: false,
+  });
 }
 
 /** The six write-boundary expectations of a retirement body. A live row
@@ -882,6 +909,9 @@ export function createDispatchServer(options: DispatchServerOptions): DispatchSe
           }
           json(res, error.status, { error: error.code, detail: error.message, ...(error instanceof IntakePartialFailure ? { readback: error.readback } : {}) });
         } else if (error instanceof URIError) json(res, 400, { error: 'intake_invalid_request', detail: 'malformed percent escape in intake identity' });
+        // #799: an approval whose heists the pipeline would refuse (a game
+        // repository's heist with no task profile), refused before it is recorded.
+        else if (error instanceof TaskProfileError) refuseTaskProfile(res, error);
         else json(res, 500, { error: 'intake_failed', detail: error instanceof Error ? error.message : String(error) });
       }
       return true;
@@ -1044,6 +1074,11 @@ export function createDispatchServer(options: DispatchServerOptions): DispatchSe
       }
       const deliverable = deliverableField(body);
       const completionHandoff = completionHandoffField(body);
+      const profile = profileField(body);
+      if ('invalid' in profile) {
+        json(res, 400, { error: 'bad_request', detail: profile.invalid });
+        return true;
+      }
       // Issue #220 report-job closure: the commissioner (the disposition
       // debtor — explicit field, else the request's `by`, else `gru`) and
       // the review target (PR url + reviewed head). A present-but-malformed
@@ -1096,6 +1131,8 @@ export function createDispatchServer(options: DispatchServerOptions): DispatchSe
         throw error;
       }
       let outcome: Awaited<ReturnType<DispatchService['dispatch']>> | null = null;
+      // #799: whether a failure below left a job this call created.
+      const jobExistedBefore = typeof body['job_id'] === 'string' && options.ledger.getJob(body['job_id']) !== null;
       let accepted = false;
       let markAccepted: () => void = () => {};
       const acceptance = new Promise<null>((resolveAcceptance) => { markAccepted = () => resolveAcceptance(null); });
@@ -1131,6 +1168,7 @@ export function createDispatchServer(options: DispatchServerOptions): DispatchSe
           ...(preBootstrapPatch !== undefined ? { preBootstrapPatch } : {}),
           ...(provenance !== null ? { briefingReview: provenance } : {}),
           ...(correction !== undefined ? { correction } : {}),
+          ...(profile.profile !== undefined ? { profile: profile.profile } : {}),
           ...(reviewRequest !== undefined
             ? { reviewRequest: { ...reviewRequest, accepted: () => { accepted = true; markAccepted(); } } }
             : {}),
@@ -1187,6 +1225,24 @@ export function createDispatchServer(options: DispatchServerOptions): DispatchSe
         if (error instanceof CorrectionRefusedError) {
           log('warn', 'dispatch correction refused', { code: error.code, detail: error.message });
           refuseCorrection(res, error);
+          return true;
+        }
+        if (error instanceof TaskProfileError) {
+          const jobId = typeof body['job_id'] === 'string' ? body['job_id'] : null;
+          // A profile that failed at spawn, after this call created the job:
+          // the job exists, blocked with a note. Say so; never "refused".
+          const created = jobId === null || jobExistedBefore ? null : options.ledger.getJob(jobId);
+          if (created !== null) {
+            log('warn', 'dispatch task profile failed after job admission', { job: jobId, profile: error.profile, detail: error.message });
+            json(res, 409, {
+              error: 'task_profile_dispatch_failed', job_id: created.id, job_status: created.status,
+              detail: `job "${created.id}" was created and is ${created.status}: ${error.message}`,
+              profile: error.profile, retry_authorized: false,
+            });
+            return true;
+          }
+          log('warn', 'dispatch task profile refused', { job: jobId, profile: error.profile, detail: error.message });
+          refuseTaskProfile(res, error);
           return true;
         }
         // Issue #317: the selected source cannot provide the named review
@@ -1300,6 +1356,7 @@ export function createDispatchServer(options: DispatchServerOptions): DispatchSe
         worktree: outcome.worktree.path,
         branch: outcome.worktree.branch,
         agent_id: outcome.agentId,
+        ...(outcome.taskProfile === undefined ? {} : { task_profile: taskProfileEventPayload(outcome.taskProfile) }),
       });
       return true;
     }
@@ -1641,6 +1698,11 @@ export function createDispatchServer(options: DispatchServerOptions): DispatchSe
         throw new Error('priority must be a number');
       }
       const scopes = optStrArray(body, 'exclusive_scopes');
+      const profile = profileField(body);
+      if ('invalid' in profile) {
+        json(res, 400, { error: 'bad_request', detail: profile.invalid });
+        return true;
+      }
       let receipt: ReturnType<PipelineService['enqueue']>;
       try {
         receipt = pipeline.enqueue({
@@ -1653,11 +1715,17 @@ export function createDispatchServer(options: DispatchServerOptions): DispatchSe
           ...(optPrerequisitesField(body) !== undefined ? { prerequisites: optPrerequisitesField(body) } : {}),
           ...(scopes !== undefined ? { exclusiveScopes: scopes } : {}),
           ...(optStrFieldStrict(body, 'hold_reason') !== undefined ? { holdReason: optStrFieldStrict(body, 'hold_reason') } : {}),
+          ...(profile.profile !== undefined ? { profile: profile.profile } : {}),
           by: byField(body) ?? null,
         });
       } catch (error) {
         if (error instanceof PipelineConflictError) {
           json(res, 409, { error: 'conflict', detail: error.message });
+          return true;
+        }
+        if (error instanceof TaskProfileError) {
+          log('warn', 'pipeline enqueue task profile refused', { entry: typeof body['id'] === 'string' ? body['id'] : null, profile: error.profile, detail: error.message });
+          refuseTaskProfile(res, error);
           return true;
         }
         throw error;

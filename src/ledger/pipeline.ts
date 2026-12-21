@@ -106,6 +106,9 @@ export interface PipelineEntryRecord {
   readonly prerequisites: readonly PipelinePrerequisite[];
   /** Exclusive resource/scope names; entries sharing one serialize. */
   readonly exclusiveScopes: readonly string[];
+  /** The task profile the entry's job runs on (#799), or null when it names
+   * none (software, or accepted before entries carried one). */
+  readonly profile: string | null;
   /** The correction that travels with this entry's dispatch (#640), or null. */
   readonly correction: PipelineCorrection | null;
   /** Canonical body, ordered anchors and approval identity; not a body hash. */

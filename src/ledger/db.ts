@@ -1864,4 +1864,17 @@ export const MIGRATIONS: readonly Migration[] = [
       );
     `,
   },
+  {
+    // The task profile a pipeline entry's job runs on (#799): named on
+    // `POST /api/pipeline/enqueue` and passed to dispatch at admission.
+    // Nullable: an entry that names none (every software entry, every entry
+    // accepted before this) has NULL.
+    // LANDING COLLISION: renumber only this unshipped migration if main takes
+    // id 51 first.
+    id: 51,
+    name: 'pipeline-entry-profile',
+    sql: `
+      ALTER TABLE pipeline_entries ADD COLUMN profile TEXT;
+    `,
+  },
 ];

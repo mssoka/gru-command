@@ -361,6 +361,16 @@ export function planBuildIntakePlan(source: PlanBuildSource, capture: Capture, t
   return { heists: [...heists, ...takeOuts.map((heist) => planTakeOutHeist(heist.key, heist.title)), blueprint], unmapped: [], questions: [] };
 }
 
+/** The profile a heist GC itself adds to a game plan's hand-over runs on
+ * (#799): the Blueprint copy writes one file (`quick`), a take-out removes
+ * built work (`engineer`). Carried on the pipeline entry, never in the
+ * briefing, so heist identities and briefing hashes stay as they were. Null
+ * for the plan's own heists, whose briefing carries theirs. */
+export function gcPlanHeistProfile(heistId: string): BuildHeistProfileName | null {
+  if (heistId === BLUEPRINT_FILE_HEIST) return 'quick';
+  return takenOutKey(heistId) === null ? null : 'engineer';
+}
+
 /** GC's heist that takes out the work of a heist this version no longer
  * has (`key`, `title` as it was built). Its briefing names that work and
  * what to keep. GC's own words: the plan's text reaches the minion once, in

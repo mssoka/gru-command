@@ -18,6 +18,10 @@ import {
 import type { AgentEventEnvelope } from '../runtime/registry.js';
 import { isJobTerminal, type JobStatus } from '../ledger/states.js';
 import type { NotificationCenter } from '../notifications/center.js';
+import {
+  namedDispatchProfile, profileFromBriefing, profileOutsideGameRepoError, unnamedGameProfile,
+  type NameableTaskProfile, type ResolvedTaskProfile,
+} from '../game-dev.js';
 
 type Log = (level: LogLevel, msg: string, fields?: Record<string, unknown>) => void;
 
@@ -62,7 +66,24 @@ export interface PipelineDispatchPort {
     readonly correction?: DispatchCorrection;
     /** Internal capability for an entry that underwent guarded supersession. */
     readonly pipelineAdmission?: { readonly token: string };
+    /** The task profile the entry was accepted with (#799); omitted without one. */
+    readonly profile?: string;
+    /** #799: the entry names no profile, on the entry or in its briefing.
+     * The enqueue door refuses such an entry for a game repository, so one
+     * that reaches admission was accepted before a profile was required of
+     * it; dispatch runs it as accepted. */
+    readonly acceptedWithoutProfile?: true;
   }): Promise<{ readonly settled: Promise<unknown> }>;
+}
+
+/** #799: what the enqueue door needs to refuse a task profile dispatch would
+ * refuse anyway, with the same words. The service's own game-repository
+ * lookup and profile resolver; absent = every repository is software. */
+export interface PipelineTaskProfilePort {
+  readonly isGameRepo: (repo: string) => boolean;
+  /** Resolves a profile name; an unknown one throws `TaskProfileError`. */
+  readonly resolve: (profileName: string) => ResolvedTaskProfile;
+  readonly nameable: () => readonly NameableTaskProfile[];
 }
 
 /** The briefing-review gate seam: the pure decision only (records nothing),
@@ -98,6 +119,8 @@ export interface PipelineServiceOptions {
   };
   readonly bus?: EventBus;
   readonly notifications?: NotificationCenter;
+  /** #799: the enqueue door's task-profile check. */
+  readonly taskProfiles?: PipelineTaskProfilePort;
   /** Bounded no-job admission attempts before a terminal `failed`. */
   readonly maxAdmissionFailures?: number;
   /** Bounded error/backoff retry base in ms (default 5000). One-shot
@@ -117,6 +140,8 @@ export interface PipelineEnqueueInput {
   readonly prerequisites?: readonly PipelinePrerequisite[];
   readonly exclusiveScopes?: readonly string[];
   readonly holdReason?: string | null;
+  /** #799: the task profile its job runs on (game-dev repositories only). */
+  readonly profile?: string | null;
   readonly by?: string | null;
 }
 
@@ -128,6 +153,8 @@ export interface PipelineEnqueueReceipt {
   readonly enqueueSeq: number;
   readonly queuedAt: string;
   readonly held: boolean;
+  /** The task profile the entry was accepted with, or null (#799). */
+  readonly profile: string | null;
   /** True when this was a replay of an already-accepted request. */
   readonly duplicate: boolean;
 }
@@ -249,7 +276,14 @@ export class PipelineService {
    * ACCEPTANCE receipt (the frozen matrix: "the same receipt except
    * `duplicate: true`") — live state is the readback endpoint's job, never
    * a mutated receipt. */
-  enqueue(input: PipelineEnqueueInput): PipelineEnqueueReceipt {
+  enqueue(input: PipelineEnqueueInput, internal: { readonly recordedApproval?: true } = {}): PipelineEnqueueReceipt {
+    // The door judges an entry id not accepted yet; an id already accepted
+    // is not judged again, so its replay or changed body gets the ledger's
+    // answer. `recordedApproval` is intake's replay of an approval it has
+    // recorded (the HTTP route never sets it): that record is frozen, so
+    // the door does not judge its entries at all; admission re-checks each
+    // one and fails it loudly if dispatch refuses it.
+    if (internal.recordedApproval !== true && this.opts.ledger.getPipelineEntry(input.id) === null) this.admitProfile(input);
     const { record, created } = this.opts.ledger.enqueuePipelineEntry(input);
     // With the bus wired, the durable pipeline.enqueued event IS the
     // trigger (it fired inside the transaction above); a second explicit
@@ -264,8 +298,36 @@ export class PipelineService {
       enqueueSeq: record.enqueueSeq,
       queuedAt: record.queuedAt,
       held: created ? record.holdReason !== null : (input.holdReason ?? null) !== null,
+      profile: record.profile,
       duplicate: !created,
     };
+  }
+
+  /** #799: refuse at the door what dispatch would refuse at admission, with
+   * the same words: a profile on a software repository, an unknown profile,
+   * a request and briefing naming different ones, and a game-repository
+   * entry that names none (an entry is top-level: no parent, no fallback).
+   * Admission still re-checks, as config may change meanwhile. */
+  checkEnqueue(input: PipelineEnqueueInput): void {
+    this.admitProfile(input);
+  }
+
+  private admitProfile(input: PipelineEnqueueInput): void {
+    const repo = input.repoPath.split('/').filter(Boolean).pop() ?? input.repoPath;
+    const named = namedDispatchProfile(input.id, input.profile, input.briefing);
+    const port = this.opts.taskProfiles;
+    if (port === undefined || !port.isGameRepo(repo)) {
+      if (named !== null) throw profileOutsideGameRepoError(input.id, repo, named);
+      return;
+    }
+    if (named !== null) {
+      port.resolve(named);
+      return;
+    }
+    unnamedGameProfile({
+      jobId: input.id, repo, deliverable: undefined, parentJobId: undefined,
+      parentAssignment: () => null, fallbackProfile: undefined, nameable: port.nameable,
+    });
   }
 
   entry(id: string): PipelineEntryRecord | null {
@@ -767,6 +829,8 @@ export class PipelineService {
           ...(this.opts.ledger.hasPipelineCorrectionSupersession(entry.id)
             ? { pipelineAdmission: { token: protectedToken } }
             : {}),
+          ...(entry.profile === null ? {} : { profile: entry.profile }),
+          ...(entry.profile === null && profileFromBriefing(entry.briefing) === null ? { acceptedWithoutProfile: true as const } : {}),
         });
         settled = outcome.settled;
         // Observe the background settlement IMMEDIATELY (Perkins r2

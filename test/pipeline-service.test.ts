@@ -1,4 +1,4 @@
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -8,12 +8,13 @@ import type { BriefingReviewProvenance } from '../src/briefing-review/gate.js';
 import { BRIEFING_REVIEW_CAP_ROUTE, lensJobId, type BriefingReviewLens, type BriefingReviewStage, type BriefingReviewTier } from '../src/briefing-review/types.js';
 import { DispatchService } from '../src/dispatch/service.js';
 import { EventBus } from '../src/events/bus.js';
-import { LedgerApi } from '../src/ledger/api.js';
-import { LedgerDb } from '../src/ledger/db.js';
+import { LedgerApi, PipelineConflictError } from '../src/ledger/api.js';
+import { LedgerDb, MIGRATIONS } from '../src/ledger/db.js';
+import { TaskProfileError, TaskProfileMissingError, type ResolvedTaskProfile } from '../src/game-dev.js';
 import type { PipelineCapacityView } from '../src/ledger/pipeline.js';
 import { PipelineService, type PipelineDispatchPort, type PipelineServiceOptions } from '../src/dispatch/pipeline.js';
 import { NotificationCenter } from '../src/notifications/center.js';
-import type { AgentHandle } from '../src/runtime/types.js';
+import type { AgentHandle, SpawnOptions } from '../src/runtime/types.js';
 import type { AgentEventEnvelope } from '../src/runtime/registry.js';
 import { makeFixtureRepo, type FixtureRepo } from './helpers/fixture-repo.js';
 import { InMemoryWorktreePort } from './helpers/in-memory-worktrees.js';
@@ -51,6 +52,8 @@ interface Harness {
     readonly title: string;
     readonly briefing: string;
     readonly briefingReview: BriefingReviewProvenance | undefined;
+    readonly profile?: string | undefined;
+    readonly acceptedWithoutProfile?: true | undefined;
   }[];
   capacity: PipelineCapacityView;
   mode: DispatchMode;
@@ -68,6 +71,7 @@ interface BootOverrides {
     readonly ledger: LedgerApi;
     readonly notifications: NotificationCenter;
   }) => PipelineServiceOptions['briefingReview'];
+  readonly taskProfiles?: PipelineServiceOptions['taskProfiles'];
 }
 
 function boot(
@@ -94,6 +98,8 @@ function boot(
         title: input.title,
         briefing: input.briefing,
         briefingReview: input.briefingReview,
+        profile: input.profile,
+        acceptedWithoutProfile: input.acceptedWithoutProfile,
       });
       if (harness.mode === 'throw-before-job') throw new Error('spawn failed before any job');
       if (harness.holdDispatch !== null) await harness.holdDispatch;
@@ -124,6 +130,7 @@ function boot(
     ...(overrides.budget === undefined ? {} : { budget: overrides.budget }),
     ...(overrides.retryBackoffMs === undefined ? {} : { retryBackoffMs: overrides.retryBackoffMs }),
     ...(briefingReview === undefined ? {} : { briefingReview }),
+    ...(overrides.taskProfiles === undefined ? {} : { taskProfiles: overrides.taskProfiles }),
     bus,
     notifications,
   });
@@ -1594,5 +1601,124 @@ describe('pipeline delivery eligibility gate (#363 S06-0-07)', () => {
     const gate = /^restart-recovery-progress = "([^"]*)"$/mu.exec(toml)?.[1];
     expect(gate, 'the restart-recovery-progress scope exists').toBeDefined();
     expect(gate!.split(' ')).toContain('test/pipeline-service.test.ts');
+  });
+});
+
+describe('pipeline task profiles (#799)', () => {
+  /** A game repository set the test can grow, and designer/engineer/quick
+   * resolving as config would (anything else is unknown). */
+  function profilePort(gameRepos: Set<string>): NonNullable<PipelineServiceOptions['taskProfiles']> {
+    const known = new Map<string, ResolvedTaskProfile>([
+      ['designer', { profile: 'designer', runtime: 'pi', model: 'astern/astra', thinkingLevel: 'high' }],
+      ['engineer', { profile: 'engineer', runtime: 'claude-code', model: 'opus', thinkingLevel: 'default' }],
+    ]);
+    return {
+      isGameRepo: (repo) => gameRepos.has(repo),
+      resolve: (name) => {
+        const resolved = known.get(name);
+        if (resolved === undefined) throw new TaskProfileError(`unknown task profile "${name}" (configured profiles: designer, engineer)`, name);
+        return resolved;
+      },
+      nameable: () => [...known.values()].map(({ profile, runtime, model }) => ({ profile, runtime, model })),
+    };
+  }
+
+  it('stores the profile an entry names, passes it to dispatch at admission, and refuses at the door what dispatch would', async () => {
+    const games = new Set(['pp3d']);
+    const h = boot(undefined, { taskProfiles: profilePort(games) });
+    const receipt = h.service.enqueue({ id: 'look-a', repoPath: '/tmp/pp3d', title: 'Look review', briefing: 'Render three looks.', profile: 'designer' });
+    expect(receipt).toMatchObject({ entryId: 'look-a', profile: 'designer', duplicate: false });
+    expect(h.service.entry('look-a')?.profile).toBe('designer');
+    // A replay returns the acceptance receipt, profile included.
+    expect(h.service.enqueue({ id: 'look-a', repoPath: '/tmp/pp3d', title: 'Look review', briefing: 'Render three looks.', profile: 'designer' }))
+      .toMatchObject({ profile: 'designer', duplicate: true });
+    h.service.schedule();
+    await h.service.whenIdle();
+    expect(h.calls).toHaveLength(1);
+    expect(h.calls[0]).toMatchObject({ jobId: 'look-a', profile: 'designer' });
+    expect(h.calls[0]?.acceptedWithoutProfile).toBeUndefined();
+
+    // The door: nothing named on a game repository (listing what can be),
+    // an unknown profile, a profile on a software repository, and a
+    // request and briefing that disagree. None leaves a row or an event.
+    const refusals: [string, Parameters<PipelineService['enqueue']>[0], RegExp][] = [
+      ['unnamed', { id: 'look-b', repoPath: '/tmp/pp3d', title: 'Look', briefing: 'Render.' }, /game-dev repository "pp3d" but names no task profile.*designer \(pi, model astern\/astra\)/u],
+      ['unknown', { id: 'look-c', repoPath: '/tmp/pp3d', title: 'Look', briefing: 'Render.', profile: 'animator' }, /unknown task profile "animator"/u],
+      ['software', { id: 'app-a', repoPath: '/tmp/app', title: 'App', briefing: 'Build.', profile: 'engineer' }, /task profile "engineer", but repository "app" is not in game_dev\.repos/u],
+      ['conflict', { id: 'look-d', repoPath: '/tmp/pp3d', title: 'Look', briefing: JSON.stringify({ heist: { profile: 'designer' } }), profile: 'engineer' }, /names task profile "engineer", but its briefing carries "designer"/u],
+    ];
+    const events = h.ledger.listEvents().length;
+    for (const [label, input, words] of refusals) {
+      expect(() => h.service.enqueue(input), label).toThrow(words);
+      expect(() => h.service.enqueue(input), label).toThrow(TaskProfileError);
+      expect(h.service.entry(input.id), label).toBeNull();
+    }
+    expect(() => h.service.enqueue(refusals[0]![1])).toThrow(TaskProfileMissingError);
+    expect(h.ledger.listEvents()).toHaveLength(events);
+    // A briefing's own profile passes the door; a software entry naming none too.
+    expect(h.service.enqueue({ id: 'look-e', repoPath: '/tmp/pp3d', title: 'Look', briefing: JSON.stringify({ heist: { profile: 'designer' } }) }).profile).toBeNull();
+    expect(h.service.enqueue({ id: 'app-b', repoPath: '/tmp/app', title: 'App', briefing: 'Build.' }).profile).toBeNull();
+  });
+
+  it('admits an entry accepted before its repository needed a profile as accepted, never refused, and marks only that one', async () => {
+    const games = new Set<string>();
+    const h = boot(undefined, { taskProfiles: profilePort(games) });
+    h.capacity = { capacity: 4, occupied: 4, queued: 0, available: 0 };
+    // Accepted while the repository was software.
+    h.service.enqueue({ id: 'old-a', repoPath: '/tmp/pp3d', title: 'Old', briefing: 'Old work.' });
+    // The repository joins [game_dev] repos; new work there must name one.
+    games.add('pp3d');
+    // An id already accepted is not judged again: its replay gets the
+    // acceptance receipt, and a changed body the ledger's conflict.
+    expect(h.service.enqueue({ id: 'old-a', repoPath: '/tmp/pp3d', title: 'Old', briefing: 'Old work.' })).toMatchObject({ entryId: 'old-a', duplicate: true, profile: null });
+    expect(() => h.service.enqueue({ id: 'old-a', repoPath: '/tmp/pp3d', title: 'Old', briefing: 'Changed work.' })).toThrow(PipelineConflictError);
+    expect(() => h.service.enqueue({ id: 'new-a', repoPath: '/tmp/pp3d', title: 'New', briefing: 'New work.' })).toThrow(TaskProfileMissingError);
+    h.service.enqueue({ id: 'new-b', repoPath: '/tmp/pp3d', title: 'New', briefing: 'New work.', profile: 'engineer' });
+    h.capacity = { capacity: 4, occupied: 0, queued: 0, available: 4 };
+    h.service.schedule();
+    await h.service.whenIdle();
+    expect(h.calls.map((call) => [call.jobId, call.profile ?? null, call.acceptedWithoutProfile ?? null]))
+      .toEqual([['old-a', null, true], ['new-b', 'engineer', null]]);
+    expect(h.service.entry('old-a')?.state).toBe('admitted');
+  });
+
+  it('runs a profile-less game entry written before migration 51 on role config through the real dispatcher, with a warning', async () => {
+    const dataDir = mkdtempSync(join(tmpdir(), 'gru-pipeline-799-'));
+    cleanupDirs.push(dataDir);
+    const repoPath = join(dataDir, 'pp3d');
+    mkdirSync(repoPath, { recursive: true });
+    const old = new LedgerDb(dataDir, { migrations: MIGRATIONS.slice(0, 50) });
+    new LedgerApi(old.handle).enqueuePipelineEntry({ id: 'before-51', repoPath, title: 'Old entry', briefing: 'Old work.' });
+    old.close();
+    const db = new LedgerDb(dataDir);
+    const bus = new EventBus({});
+    const ledger = new LedgerApi(db.handle, { bus });
+    expect(ledger.getPipelineEntry('before-51')?.profile).toBeNull();
+    const logs: string[] = [];
+    const spawned: SpawnOptions[] = [];
+    const dispatch = new DispatchService({
+      ledger, bus,
+      worktrees: new InMemoryWorktreePort(join(dataDir, 'lanes'), ledger),
+      isGameRepo: (repo) => repo === 'pp3d',
+      resolveTaskProfile: () => { throw new Error('no profile is resolved for this entry'); },
+      log: (_level, msg) => { logs.push(msg); },
+      spawner: async (_role, options) => {
+        spawned.push(options ?? {});
+        return { id: 'old-minion', role: 'minion', sessionFile: null, prompt: async () => {} } as unknown as AgentHandle;
+      },
+    });
+    const service = new PipelineService({
+      ledger, dispatch, bus, capacity: () => ({ capacity: 2, occupied: 0, queued: 0, available: 2 }),
+      taskProfiles: profilePort(new Set(['pp3d'])),
+    });
+    liveServices.push(service);
+    service.schedule();
+    await service.whenIdle();
+    expect(service.entry('before-51')?.state).toBe('admitted');
+    expect(spawned).toHaveLength(1);
+    expect(spawned[0]?.taskProfile).toBeUndefined();
+    expect(ledger.latestJobEvent('before-51', 'job.task-profile')).toBeNull();
+    expect(logs).toContain('pipeline entry runs on role config: it was accepted before game task profiles were required of it');
+    db.close();
   });
 });

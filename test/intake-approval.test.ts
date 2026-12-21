@@ -1,9 +1,14 @@
 import { execFileSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { IntakeApprovalService, IntakePartialFailure } from '../src/intake/approval.js';
+import { JOB_TASK_PROFILE_EVENT, persistedTaskProfile, profileFromBriefing, TaskProfileError } from '../src/game-dev.js';
+import { DispatchService } from '../src/dispatch/service.js';
+import type { SpawnOptions } from '../src/runtime/types.js';
+import { fakeHandle } from './helpers/creation-continuation.js';
+import { InMemoryWorktreePort } from './helpers/in-memory-worktrees.js';
 import { IntakeService } from '../src/intake/service.js';
 import { createManagedRepoIntakeResolver } from '../src/repos/managed-names.js';
 import { resolvedIntakePlan } from './helpers/intake-plan.js';
@@ -246,6 +251,150 @@ describe('intake exact explicit acceptance', () => {
     recovered.approve(accept); await pipeline.whenIdle();
     expect(dispatch.mock.calls.map(([input]) => input.jobId)).toEqual(frozen.entries.map(({ id }) => id));
     expect(ledger.listJobs()).toHaveLength(2);
+  });
+  it('in a game repository, a new approval whose heist names no profile runs on engineer, named on its entry; one recorded before profiles were required completes as accepted (#799)', async () => {
+    const h = await fixture();
+    const games = new Set<string>();
+    // As GC wires them: intake and the pipeline ask the same lookup.
+    const intake = new IntakeService({ dataDir: join(h.root, 'data'), workspaceRoot: join(h.root, 'workspace'), uploadsDir: join(h.root, 'data', 'uploads'), managedRepos: () => [h.repoPath], isGameRepo: (repoPath) => games.has(basename(repoPath)) });
+    const spawned: SpawnOptions[] = [];
+    const dispatch = new DispatchService({
+      ledger: h.ledger,
+      worktrees: new InMemoryWorktreePort(join(h.root, 'lanes'), h.ledger),
+      isGameRepo: (repo) => games.has(repo),
+      resolveTaskProfile: (profile) => ({ profile, runtime: 'claude-code', model: 'opus', thinkingLevel: 'default' }),
+      spawner: async (_role, options) => { spawned.push(options ?? {}); return fakeHandle(`agent-${String(spawned.length)}`, []); },
+    });
+    const capacity = { capacity: 4, occupied: 4, available: 0, queued: 0 };
+    const pipeline = new PipelineService({
+      ledger: h.ledger, dispatch, capacity: () => capacity,
+      taskProfiles: {
+        isGameRepo: (repo) => games.has(repo),
+        resolve: (profile) => ({ profile, runtime: 'claude-code', model: 'opus', thinkingLevel: 'default' }),
+        nameable: () => [{ profile: 'engineer', runtime: 'claude-code', model: 'opus' }],
+      },
+    });
+    cleanups.unshift(() => pipeline.dispose());
+    const approval = new IntakeApprovalService({ intake, ledger: h.ledger, pipeline });
+    // Recorded while "demo" was software, interrupted before its entries queued.
+    const spy = vi.spyOn(pipeline, 'enqueue').mockImplementationOnce(() => { throw new Error('disk unavailable'); });
+    expect(() => approval.approve(h.accept)).toThrow(IntakePartialFailure);
+    spy.mockRestore();
+    expect(h.ledger.listPipelineEntries()).toEqual([]);
+    const frozen = h.ledger.getApprovedIntakeReview(h.repoPath, 'feature', h.accept.revisionId)!;
+    expect(frozen.entries.length).toBeGreaterThan(0);
+    expect(frozen.entries.every((entry) => !('profile' in entry))).toBe(true);
+    // "demo" joins [game_dev] repos: retrying the identical approval queues
+    // what was accepted, as accepted, with no profile.
+    games.add('demo');
+    const completed = approval.approve(h.accept);
+    expect(completed.review?.token).toBe(frozen.token);
+    expect(completed.remaining).toEqual([]);
+    expect(h.ledger.listPipelineEntries().map((entry) => [entry.id, entry.profile])).toEqual(frozen.entries.map((entry) => [entry.id, null]));
+
+    // A new approval there whose heist names no profile: approved, its entry
+    // names engineer (the briefing is untouched), and its job records it.
+    const heist = h.proposal.plan.heists[0]!;
+    const next = await intake.revise({ repoPath: h.repoPath, intakeId: 'feature', requestId: 'r3', previousRequestId: 'r2', revisionId: h.proposal.revisionId, plan: { ...h.proposal.plan, heists: [{ ...heist, id: 'later' }] } });
+    const decision = { ...h.decision, requestId: next.requestId, revisionId: next.revisionId, expectedToken: completed.review!.token };
+    const reviewed = approval.review(decision).review!;
+    const later = approval.approve({ ...decision, expectedToken: reviewed.token, selected: ['later'] });
+    expect(later.remaining).toEqual([]);
+    const [entry] = later.review!.entries;
+    expect(entry!.profile).toBe('engineer');
+    expect(profileFromBriefing(entry!.briefing)).toBeNull();
+    expect(h.ledger.getPipelineEntry(entry!.id)?.profile).toBe('engineer');
+    // Its readback, recomputed from the frozen entry, still matches the row.
+    expect(approval.read(h.repoPath, 'feature', later.review!.token).accepted).toEqual([{ heistId: 'later', entryId: entry!.id, state: h.ledger.getPipelineEntry(entry!.id)!.state }]);
+    // A lane needs a commit to branch from.
+    execFileSync('git', ['-C', h.repoPath, '-c', 'user.name=Fixture Tests', '-c', 'user.email=tests@example.invalid', 'commit', '-q', '--allow-empty', '-m', 'init']);
+    capacity.available = 4; capacity.occupied = 0;
+    for (let pass = 0; pass < 4; pass += 1) { pipeline.schedule(); await pipeline.whenIdle(); }
+    expect(h.ledger.getPipelineEntry(entry!.id)?.state).toBe('admitted');
+    expect(persistedTaskProfile(h.ledger, entry!.id)?.profile).toBe('engineer');
+    // The spawn follows the admission's lane set-up.
+    await vi.waitFor(() => { expect(spawned.map((options) => options.taskProfile)).toContain('engineer'); });
+    // The entries accepted before run on role config: admitted, spawned
+    // with no task profile, no record.
+    for (const old of frozen.entries) {
+      expect(h.ledger.getPipelineEntry(old.id)?.state).toBe('admitted');
+      await vi.waitFor(() => { expect(spawned.some((options) => options.cwd?.endsWith(`job-${old.id}`) === true)).toBe(true); });
+      const options = spawned.find((candidate) => candidate.cwd?.endsWith(`job-${old.id}`) === true)!;
+      expect([options.taskProfile, options.runtimeId, options.model]).toEqual([undefined, undefined, undefined]);
+      expect(h.ledger.latestJobEvent(old.id, JOB_TASK_PROFILE_EVENT)).toBeNull();
+    }
+  });
+  it('queues a recorded approval\'s entries as recorded on its replay, the door judging none of them, even once the repository left game mode (#799)', async () => {
+    const h = await fixture();
+    const games = new Set<string>(['demo']);
+    const intake = new IntakeService({ dataDir: join(h.root, 'data'), workspaceRoot: join(h.root, 'workspace'), uploadsDir: join(h.root, 'data', 'uploads'), managedRepos: () => [h.repoPath], isGameRepo: (repoPath) => games.has(basename(repoPath)) });
+    const pipeline = new PipelineService({
+      ledger: h.ledger, dispatch: { dispatch: h.dispatch }, capacity: () => h.capacity,
+      taskProfiles: {
+        isGameRepo: (repo) => games.has(repo),
+        resolve: (profile) => ({ profile, runtime: 'claude-code', model: 'opus', thinkingLevel: 'default' }),
+        nameable: () => [],
+      },
+    });
+    cleanups.unshift(() => pipeline.dispose());
+    const approval = new IntakeApprovalService({ intake, ledger: h.ledger, pipeline });
+    // Recorded in the game repository (its entries name engineer), then
+    // interrupted before they queued.
+    const spy = vi.spyOn(pipeline, 'enqueue').mockImplementationOnce(() => { throw new Error('disk unavailable'); });
+    expect(() => approval.approve(h.accept)).toThrow(IntakePartialFailure);
+    spy.mockRestore();
+    const frozen = h.ledger.getApprovedIntakeReview(h.repoPath, 'feature', h.accept.revisionId)!;
+    expect(frozen.entries.map((entry) => entry.profile)).toEqual(frozen.entries.map(() => 'engineer'));
+    expect(h.ledger.listPipelineEntries()).toEqual([]);
+    // The owner removes "demo" from [game_dev] repos. The door would refuse
+    // a profile there, but the approval is recorded: its retry queues it.
+    games.delete('demo');
+    expect(() => pipeline.checkEnqueue(frozen.entries[0]!)).toThrow(TaskProfileError);
+    const completed = approval.approve(h.accept);
+    expect(completed.remaining).toEqual([]);
+    expect(completed.review?.token).toBe(frozen.token);
+    expect(h.ledger.listPipelineEntries().map((entry) => [entry.id, entry.profile])).toEqual(frozen.entries.map((entry) => [entry.id, 'engineer']));
+  });
+  it('in a game repository, a heist that names its profile keeps it in its briefing, and one this service cannot run is refused before recording, saying what to change in the plan (#799)', async () => {
+    const h = await fixture();
+    const intake = new IntakeService({ dataDir: join(h.root, 'data'), workspaceRoot: join(h.root, 'workspace'), uploadsDir: join(h.root, 'data', 'uploads'), managedRepos: () => [h.repoPath], isGameRepo: () => true });
+    const pipeline = new PipelineService({
+      ledger: h.ledger, dispatch: { dispatch: h.dispatch }, capacity: () => h.capacity,
+      taskProfiles: {
+        isGameRepo: (repo) => repo === 'demo',
+        // Config no longer resolves "quick".
+        resolve: (profile) => {
+          if (profile === 'quick') throw new TaskProfileError('unknown task profile "quick" (configured profiles: designer, engineer, reviewer); add [game_dev.profiles.quick] with runtime and model to config.toml', profile);
+          return { profile, runtime: 'claude-code', model: 'opus', thinkingLevel: 'default' };
+        },
+        nameable: () => [],
+      },
+    });
+    cleanups.unshift(() => pipeline.dispose());
+    const approval = new IntakeApprovalService({ intake, ledger: h.ledger, pipeline });
+    const heist = h.proposal.plan.heists[0]!;
+    const revise = (requestId: string, previous: { readonly requestId: string; readonly revisionId: string }, profile: string) => intake.revise({
+      repoPath: h.repoPath, intakeId: 'feature', requestId, previousRequestId: previous.requestId, revisionId: previous.revisionId,
+      plan: { ...h.proposal.plan, heists: [{ ...heist, profile }] },
+    });
+    const designed = await revise('designed', h.proposal, 'designer');
+    const decision = { ...h.decision, requestId: designed.requestId, revisionId: designed.revisionId, expectedToken: h.review.token };
+    const accepted = approval.approve({ ...decision, expectedToken: approval.review(decision).review!.token, selected: [heist.id] });
+    const [entry] = accepted.review!.entries;
+    expect('profile' in entry!).toBe(false);
+    expect(profileFromBriefing(entry!.briefing)).toBe('designer');
+    expect(h.ledger.getPipelineEntry(entry!.id)?.profile).toBeNull();
+
+    const quick = await revise('quick', designed, 'quick');
+    const again = { ...h.decision, requestId: quick.requestId, revisionId: quick.revisionId, expectedToken: accepted.review!.token };
+    const reviewed = approval.review(again).review!;
+    const refusal = (() => { try { approval.approve({ ...again, expectedToken: reviewed.token, selected: [heist.id] }); return null; } catch (error) { return error; } })();
+    expect(refusal).toBeInstanceOf(TaskProfileError);
+    expect((refusal as TaskProfileError).profile).toBe('quick');
+    expect((refusal as Error).message).toBe(`Heist ${heist.id} cannot run on task profile "quick": unknown task profile "quick" (configured profiles: designer, engineer, reviewer); add [game_dev.profiles.quick] with runtime and model to config.toml. Change the heist's "profile" ("designer", "engineer", "quick") in a new revision of the plan, then review and approve that revision, or fix the profile in config.toml`);
+    expect((refusal as Error).message).not.toMatch(/dispatch/u);
+    expect(h.ledger.getApprovedIntakeReview(h.repoPath, 'feature', quick.revisionId)).toBeNull();
+    expect(h.ledger.listPipelineEntries()).toHaveLength(1);
   });
   it('uses GC delivery evidence alone to release selected prerequisites despite imported done status', async () => {
     const h = await fixture('bmad');

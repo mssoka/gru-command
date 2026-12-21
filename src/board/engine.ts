@@ -21,6 +21,7 @@ import type { PlanBoardSummary } from '../plans/board.js';
 import { ownerReadyRow, type OwnerPrView } from './owner-actions.js';
 import type { TestChecklistView } from '../game/checklist-types.js';
 import { JOB_TEST_CHECKLIST_EVENT, checklistEventSetFromLedger, evaluateChecklist } from '../game/checklist.js';
+import { JOB_TASK_PROFILE_EVENT, parseTaskProfileEvent } from '../game-dev.js';
 import { ownerPrMediaView } from '../media/publisher.js';
 import type { PrMediaConfig } from '../config.js';
 import {
@@ -142,7 +143,8 @@ export interface JobView {
   readonly gameDev?: true;
   /** The heist's chosen game-dev task profile, when any. */
   readonly profile?: string;
-  /** The job's recorded resolved profile/runtime/model, once dispatched. */
+  /** The job's recorded resolved profile/runtime/model, once dispatched:
+   * every game job with a `job.task-profile` record, plan or not (#799). */
   readonly taskProfile?: ResolvedTaskProfile;
   /** Issue #746: the game test checklist (planned or frozen), for game jobs. */
   readonly testChecklist?: TestChecklistView;
@@ -674,6 +676,8 @@ export class BoardEngine {
   private readonly repoIsGame: ((repo: string) => boolean) | null;
   /** Malformed checklist records already logged (job id and seq). */
   private readonly badChecklistLogged = new Set<string>();
+  /** Malformed task-profile records already logged (job id and seq). */
+  private readonly badTaskProfileLogged = new Set<string>();
   private readonly ledger: LedgerApi;
   private readonly bus: EventBus;
   private readonly log: Log;
@@ -1367,18 +1371,32 @@ export class BoardEngine {
     const latestChecklists = openGameJobIds.length === 0
       ? new Map<string, EventRecord>()
       : this.ledger.latestJobEventsOfKind(JOB_TEST_CHECKLIST_EVENT, openGameJobIds);
+    // Issue #799: the profile a game job ran on shows on its card whichever
+    // path dispatched it. A game plan's build reader already read its jobs'
+    // records; one batched read finds the rest. Finished jobs are read too,
+    // so a Settled or Cold card keeps the profile it ran on (the read is the
+    // same one query, and a record is a few short strings). Software jobs
+    // add no query at all.
+    const unreadProfileJobIds = jobs
+      .filter((job) => jobPlans.get(job.id)?.gameDev !== true && isGame(job))
+      .map((job) => job.id);
+    const recordedProfiles = unreadProfileJobIds.length === 0
+      ? new Map<string, EventRecord>()
+      : this.ledger.latestJobEventsOfKind(JOB_TASK_PROFILE_EVENT, unreadProfileJobIds);
     for (const job of jobs) {
       const plan = jobPlans.get(job.id);
       const gameDev = isGame(job);
       let testChecklist: TestChecklistView | undefined;
       const latest = latestChecklists.get(job.id);
       if (latest !== undefined) testChecklist = this.checklistView(job.id, latest);
+      const recorded = recordedProfiles.get(job.id);
+      const taskProfile = plan?.taskProfile ?? (recorded === undefined ? undefined : this.taskProfileView(job.id, recorded));
       const view = {
         ...this.jobView(job, activityByJob.get(job.id) ?? null, attemptsByRound, roundsByJob, lanesByJob),
         plan: plan === undefined ? null : { id: plan.planId, name: plan.planName },
         ...(gameDev ? { gameDev: true as const } : {}),
         ...(plan?.profile === undefined ? {} : { profile: plan.profile }),
-        ...(plan?.taskProfile === undefined ? {} : { taskProfile: plan.taskProfile }),
+        ...(taskProfile === undefined ? {} : { taskProfile }),
         ...(testChecklist === undefined ? {} : { testChecklist }),
       };
       const group = byRepo.get(job.repo) ?? [];
@@ -1386,6 +1404,25 @@ export class BoardEngine {
       byRepo.set(job.repo, group);
     }
     return byRepo;
+  }
+
+  /** One game job's recorded task profile, parsed as strictly as dispatch
+   * and the plan build reader parse it. A malformed record costs that row
+   * its profile line (logged once per record, as an error: the job cannot
+   * resume on it either), never the snapshot. */
+  private taskProfileView(jobId: string, recorded: EventRecord): ResolvedTaskProfile | undefined {
+    try {
+      return parseTaskProfileEvent(recorded.payload, jobId);
+    } catch (error) {
+      const key = `${jobId}:${String(recorded.seq)}`;
+      if (!this.badTaskProfileLogged.has(key)) {
+        this.badTaskProfileLogged.add(key);
+        this.log('error', 'board: task-profile record unreadable; the job row shows no profile', {
+          job: jobId, seq: recorded.seq, error: String(error instanceof Error ? error.message : error).slice(0, 300),
+        });
+      }
+      return undefined;
+    }
   }
 
   /** One open game job's checklist view. A malformed record costs that

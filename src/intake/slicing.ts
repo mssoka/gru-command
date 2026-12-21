@@ -105,6 +105,15 @@ export class IntakeSlicingService {
       `3. Submit: POST ${at('/api/intake/slice/result')} with ${JSON.stringify(binding).slice(0, -1)},"breakdown":<your breakdown>}. A 400 intake_invalid_plan says what to fix: fix it and submit again. A 200 returns the new revision.`,
       `4. End with a completion report naming result request ${resultRequestId}, its revisionId, the slice count and every open question.`,
       '',
+      // #799: in a game repository every heist runs on a named task profile.
+      ...(this.options.intake.isGameRepo(proposal.repoPath) ? [
+        `${proposal.repoPath.split('/').filter(Boolean).pop() ?? proposal.repoPath} is a game-dev repository: give every breakdown entry a "profile", the task profile its minion runs on:`,
+        '- "designer": design, look, art and audio work;',
+        '- "engineer": code, systems, tools and tests;',
+        '- "quick": a small mechanical change.',
+        'An entry you leave without one runs on "engineer" once the owner approves it.',
+        '',
+      ] : []),
       `GC slicing helper (${helper.id} ${SLICING_HELPER}, sha256 ${helper.sha256}):`,
       '',
       helper.text,

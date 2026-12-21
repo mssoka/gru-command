@@ -10,6 +10,7 @@ import { EventBus } from '../src/events/bus.js';
 import { LedgerApi } from '../src/ledger/api.js';
 import { LedgerDb } from '../src/ledger/db.js';
 import { loadConfig, DEFAULT_SILAS_CONFIG } from '../src/config.js';
+import { nameableTaskProfiles, resolveTaskProfile, TaskProfileError } from '../src/game-dev.js';
 import { InMemoryWorktreePort } from './helpers/in-memory-worktrees.js';
 import { withNativeDirectiveFixture } from './helpers/directive-native-fixture.js';
 import { inspectDirectiveCheckpoint } from '../src/runtime/directive-checkpoint.js';
@@ -118,6 +119,10 @@ async function boot(opts: {
   /** The actual native fixture path, not a second unrelated fake transcript. */
   minionPromptEffect?: (text: string, sessionFile: string) => void;
   lessons?: LessonsReferencePort;
+  /** #799: game repositories (by name) and their task profiles, resolved
+   * from this harness's config as GC does; `failSpawn` makes a named
+   * profile fail at spawn, after the job exists, as the registry would. */
+  taskProfiles?: { readonly gameRepos: readonly string[]; readonly failSpawn?: (profile: string) => boolean };
 } = {}): Promise<ServerHarness & { wave: WaveRunner }> {
   const dir = mkdtempSync(join(tmpdir(), 'gru-command-dispatch-server-'));
   cleanupDirs.push(dir);
@@ -147,6 +152,10 @@ async function boot(opts: {
   const spawner = async (role: Role, options?: SpawnOptions): Promise<AgentHandle> => {
     spawns.push({ role, options: options ?? {} });
     if (role === 'perkins') return hybrid.spawner(role, options);
+    const failing = options?.taskProfile;
+    if (failing !== undefined && opts.taskProfiles?.failSpawn?.(failing) === true) {
+      throw new TaskProfileError(`task profile "${failing}" could not resolve or spawn on runtime "${String(options?.runtimeId)}": model not found`, failing);
+    }
     const id = options?.resumeFile === undefined ? `agent-${spawns.length}` : options.agentId ?? `agent-${spawns.length}`;
     const nativeFile = options?.resumeFile ?? join(dir, 'native-sessions', `${id}.jsonl`);
     let turnHealth: 'idle' | 'error' = 'idle';
@@ -194,7 +203,15 @@ async function boot(opts: {
       },
     }, nativeFile, (state) => { if (ledger.getAgent(id) !== null) ledger.setAgentState(id, state); }, options?.cwd === undefined ? undefined : () => execFileSync('git', ['-C', options.cwd!, 'rev-parse', 'HEAD'], { encoding: 'utf8' }).trim(), options?.cwd);
   };
-  const dispatch = new DispatchService({ ledger, worktrees, spawner });
+  const games = opts.taskProfiles;
+  const dispatch = new DispatchService({
+    ledger, worktrees, spawner,
+    ...(games === undefined ? {} : {
+      isGameRepo: (repo: string) => games.gameRepos.includes(repo),
+      resolveTaskProfile: (name: string) => resolveTaskProfile(cfg, name, 'minion'),
+      nameableTaskProfiles: () => nameableTaskProfiles(cfg),
+    }),
+  });
   const minionPrompts: string[] = [];
   const minionTurnTexts: string[] = [];
   const liveHandles = new class extends Map<string, AgentHandle> {
@@ -2770,6 +2787,85 @@ if (argv.includes('--method') && argv.includes('POST')) {
       expect(unknown.status).toBe(400);
       const empty = await call(h.port, 'POST', '/api/silas/escalate', { title: '' }, TOKEN);
       expect(empty.status).toBe(400);
+    } finally {
+      await h.close();
+    }
+  });
+});
+
+describe('direct dispatch task profiles in a game repository (#799)', () => {
+  it('runs a dispatch on the profile it names and answers 202 with the assignment; refuses one naming none with 422 and the profiles it can name', async () => {
+    const repo = makeFixtureRepo('pp3d');
+    cleanupRepos.push(repo);
+    const h = await boot({ taskProfiles: { gameRepos: ['pp3d'] } });
+    try {
+      const named = await call(h.port, 'POST', '/api/dispatch', {
+        job_id: 'pp3d-look', repo_path: repo.path, title: 'Look review', briefing: 'Render three looks.', deliverable: 'artifact', profile: 'designer',
+      }, TOKEN);
+      expect(named.status).toBe(202);
+      const resolved = resolveTaskProfile(loadConfig({ GRU_COMMAND_HOME: tmpdir() }, '/home/tester', ''), 'designer', 'minion');
+      expect((named.json as Record<string, unknown>).task_profile).toEqual({
+        profile: 'designer', runtime: resolved.runtime, model: resolved.model, thinking_level: resolved.thinkingLevel,
+      });
+      const minion = h.spawns.find((spawn) => spawn.role === 'minion')!;
+      expect(minion.options).toMatchObject({ taskProfile: 'designer', runtimeId: resolved.runtime, model: resolved.model });
+      expect(h.ledger.latestJobEvent('pp3d-look', 'job.task-profile')?.payload).toMatchObject({ profile: 'designer' });
+
+      const spawnsBefore = h.spawns.length;
+      const unnamed = await call(h.port, 'POST', '/api/dispatch', {
+        job_id: 'pp3d-unnamed', repo_path: repo.path, title: 'Look review', briefing: 'Render three looks.', deliverable: 'artifact',
+      }, TOKEN);
+      expect(unnamed.status).toBe(422);
+      const refusal = unnamed.json as Record<string, unknown>;
+      expect(refusal).toMatchObject({ error: 'task_profile_refused', profile: null, retry_authorized: false });
+      expect(String(refusal.detail)).toContain('game-dev repository "pp3d" but names no task profile');
+      expect((refusal.profiles as { profile: string }[]).map(({ profile }) => profile)).toEqual(['designer', 'engineer', 'quick', 'reviewer']);
+      for (const entry of refusal.profiles as Record<string, unknown>[]) expect(Object.keys(entry).sort()).toEqual(['model', 'profile', 'runtime']);
+      expect(h.ledger.getJob('pp3d-unnamed')).toBeNull();
+      expect(h.spawns).toHaveLength(spawnsBefore);
+
+      // Malformed: 400 before anything else; unknown: 422 by name.
+      for (const [id, profile] of [['pp3d-blank', ' '], ['pp3d-number', 3], ['pp3d-null', null]] as const) {
+        const bad = await call(h.port, 'POST', '/api/dispatch', { job_id: id, repo_path: repo.path, title: 'x', briefing: 'b', profile }, TOKEN);
+        expect(bad.status, id).toBe(400);
+        expect((bad.json as Record<string, unknown>).error).toBe('bad_request');
+        expect(h.ledger.getJob(id)).toBeNull();
+      }
+      const unknown = await call(h.port, 'POST', '/api/dispatch', { job_id: 'pp3d-unknown', repo_path: repo.path, title: 'x', briefing: 'b', profile: 'animator' }, TOKEN);
+      expect(unknown.status).toBe(422);
+      expect(unknown.json).toMatchObject({ error: 'task_profile_refused', profile: 'animator' });
+      expect(h.ledger.getJob('pp3d-unknown')).toBeNull();
+    } finally {
+      await h.close();
+    }
+  });
+
+  it('answers 409 naming the job and its status when a named profile fails at spawn after the job exists', async () => {
+    const repo = makeFixtureRepo('pp3d');
+    cleanupRepos.push(repo);
+    const h = await boot({ taskProfiles: { gameRepos: ['pp3d'], failSpawn: (profile) => profile === 'designer' } });
+    try {
+      const failed = await call(h.port, 'POST', '/api/dispatch', {
+        job_id: 'pp3d-spawn', repo_path: repo.path, title: 'Look review', briefing: 'Render three looks.', deliverable: 'artifact', profile: 'designer',
+      }, TOKEN);
+      expect(failed.status).toBe(409);
+      const job = h.ledger.getJob('pp3d-spawn');
+      expect(job).not.toBeNull();
+      expect(failed.json).toMatchObject({
+        error: 'task_profile_dispatch_failed', job_id: 'pp3d-spawn', job_status: job!.status, profile: 'designer', retry_authorized: false,
+      });
+      expect(String((failed.json as Record<string, unknown>).detail)).toMatch(new RegExp(`^job "pp3d-spawn" was created and is ${job!.status}: task profile "designer" could not resolve or spawn`, 'u'));
+      // The assignment was recorded before the spawn failed: a resume of the
+      // blocked job reuses it as recorded.
+      expect(h.ledger.latestJobEvent('pp3d-spawn', 'job.task-profile')?.payload).toMatchObject({ profile: 'designer' });
+      // A profile refused on an id that already had a job is a refusal, never
+      // "was created": this call created nothing.
+      const again = await call(h.port, 'POST', '/api/dispatch', {
+        job_id: 'pp3d-spawn', repo_path: repo.path, title: 'Look review', briefing: 'Render three looks.', deliverable: 'artifact', profile: 'animator',
+      }, TOKEN);
+      expect(again.status).toBe(422);
+      expect(again.json).toMatchObject({ error: 'task_profile_refused', profile: 'animator', retry_authorized: false });
+      expect(again.json).not.toHaveProperty('job_id');
     } finally {
       await h.close();
     }

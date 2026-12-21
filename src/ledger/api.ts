@@ -13917,6 +13917,7 @@ export class LedgerApi {
     prerequisites?: readonly PipelinePrerequisite[];
     exclusiveScopes?: readonly string[];
     holdReason?: string | null;
+    profile?: string | null;
     by?: string | null;
   }): { readonly record: PipelineEntryRecord; readonly created: boolean } {
     if (input.repoPath.trim() === '' || input.title.trim() === '' || input.briefing.trim() === '') {
@@ -13935,8 +13936,14 @@ export class LedgerApi {
         : input.holdReason.trim().slice(0, 500);
     const requestId = input.requestId === undefined || input.requestId.trim() === '' ? input.id : input.requestId;
     const repo = input.repoPath.split('/').filter(Boolean).pop() ?? input.repoPath;
+    if (input.profile !== undefined && input.profile !== null && input.profile.trim() === '') {
+      throw new Error(`pipeline entry "${input.id}" profile must be a non-empty task profile name when present`);
+    }
+    const profile = input.profile === undefined || input.profile === null ? null : input.profile.trim();
     // Canonical accepted payload: the briefing is immutable; a changed
-    // replay of the same request is a conflict, never an overwrite.
+    // replay of the same request is a conflict, never an overwrite. A
+    // profile joins it only when set (#799), so a request accepted before
+    // entries carried one replays to the same hash.
     const canonical = JSON.stringify({
       id: input.id,
       repo_path: input.repoPath,
@@ -13947,6 +13954,7 @@ export class LedgerApi {
       prerequisites,
       exclusive_scopes: exclusiveScopes,
       hold_reason: holdReason,
+      ...(profile === null ? {} : { profile }),
     });
     const payloadHash = createHash('sha256').update(canonical).digest('hex');
 
@@ -14007,6 +14015,11 @@ export class LedgerApi {
       if (holdReason !== null && this.hasPipelineSupersessionSchema()) {
         this.db.prepare('UPDATE pipeline_entries SET hold_witness = ? WHERE id = ?').run(randomUUID(), input.id);
       }
+      // Written only when named: a ledger frozen before migration 51 still
+      // accepts the entries it always did, and refuses a profile loudly.
+      if (profile !== null) {
+        this.db.prepare('UPDATE pipeline_entries SET profile = ? WHERE id = ?').run(profile, input.id);
+      }
       this.appendEvent({
         kind: 'pipeline.enqueued',
         payload: {
@@ -14016,6 +14029,7 @@ export class LedgerApi {
           enqueue_seq: enqueueSeq,
           hold: holdReason !== null,
           briefing_bytes: Buffer.byteLength(input.briefing, 'utf-8'),
+          ...(profile === null ? {} : { profile }),
           by: input.by ?? null,
         },
       });
@@ -14767,6 +14781,7 @@ export class LedgerApi {
       holdWitness: nstr(row.hold_witness),
       prerequisites: parsePipelinePrerequisites(str(row.prerequisites)),
       exclusiveScopes: parseExclusiveScopes(str(row.exclusive_scopes)),
+      profile: nstr(row.profile),
       requestId: str(row.request_id),
       payloadHash: str(row.payload_hash),
       jobId: nstr(row.job_id),

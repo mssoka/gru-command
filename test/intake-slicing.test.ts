@@ -29,7 +29,7 @@ afterEach(() => {
   for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
 });
 
-function fixture() {
+function fixture(game = false) {
   const root = realpathSync(mkdtempSync(join(tmpdir(), 'gc-slicing-')));
   roots.push(root);
   const repo = join(root, 'workspace', 'shop');
@@ -40,7 +40,7 @@ function fixture() {
   const write = (path: string, text: string): void => { mkdirSync(dirname(join(repo, path)), { recursive: true }); writeFileSync(join(repo, path), text); };
   write('epic-cart/epic-cart.md', EPIC);
   write('architecture-checkout/architecture-checkout.md', ARCHITECTURE);
-  const intake = new IntakeService({ dataDir, workspaceRoot: join(root, 'workspace'), uploadsDir: join(dataDir, 'uploads'), managedRepos: () => [repo] });
+  const intake = new IntakeService({ dataDir, workspaceRoot: join(root, 'workspace'), uploadsDir: join(dataDir, 'uploads'), managedRepos: () => [repo], ...(game ? { isGameRepo: () => true } : {}) });
   const db = new LedgerDb(join(root, 'ledger'));
   const ledger = new LedgerApi(db.handle);
   // The dispatcher records the job row before its first await.
@@ -82,8 +82,8 @@ describe('intake slicing by a commissioned planning minion (#429)', () => {
     const input = h.dispatch.mock.calls[0]![0];
     expect(input).toMatchObject({ jobId: identity.jobId, repoPath: h.repo, deliverable: 'investigation', title: 'Slice intake cart into heists' });
     const runtime = loadBundledWorkflowRuntime();
-    expect(runtime.id).toBe('gru-command-workflows@14');
-    expect(input.briefing).toContain(`GC slicing helper (gru-command-workflows@14 ${SLICING_HELPER}, sha256 ${runtime.manifest.files[SLICING_HELPER]!}):`);
+    expect(runtime.id).toBe('gru-command-workflows@15');
+    expect(input.briefing).toContain(`GC slicing helper (gru-command-workflows@15 ${SLICING_HELPER}, sha256 ${runtime.manifest.files[SLICING_HELPER]!}):`);
     expect(input.briefing).toContain(runtime.files.get(SLICING_HELPER)!.toString('utf-8'));
     expect(input.briefing).toContain(`- revisionId: ${preview.revisionId}`);
     expect(input.briefing).toContain(`- result requestId: ${identity.resultRequestId} (GC assigns it)`);
@@ -93,6 +93,36 @@ describe('intake slicing by a commissioned planning minion (#429)', () => {
     expect(await h.slicing.commission(request)).toEqual({ ...request, ...identity, dispatched: false, jobStatus: 'dispatched' });
     expect(h.dispatch).toHaveBeenCalledTimes(1);
     await expect(h.slicing.commission({ ...request, revisionId: 'f'.repeat(64) })).rejects.toMatchObject({ code: 'intake_stale_revision', status: 409 });
+  });
+
+  it('in a game repository, asks the planning minion for a profile per heist and lands the profiles it gives; a software repository is not asked and refuses one (#799)', async () => {
+    const asked = 'shop is a game-dev repository: give every breakdown entry a "profile", the task profile its minion runs on:';
+    const game = fixture(true);
+    const preview = await game.intake.preview({ repoPath: game.repo, intakeId: 'cart', requestId: 'r1', source: game.source });
+    const request = { repoPath: game.repo, intakeId: 'cart', requestId: 'r1', revisionId: preview.revisionId };
+    await game.slicing.commission(request);
+    const briefing = game.dispatch.mock.calls[0]![0].briefing;
+    expect(briefing).toContain([
+      asked,
+      '- "designer": design, look, art and audio work;',
+      '- "engineer": code, systems, tools and tests;',
+      '- "quick": a small mechanical change.',
+      'An entry you leave without one runs on "engineer" once the owner approves it.',
+    ].join('\n'));
+    const read = game.intake.read(game.repo, 'cart', 'r1');
+    const sliced = await game.slicing.submit({ ...request, breakdown: minionBreakdown(read, { first: { profile: 'designer' } }) });
+    expect(sliced.plan.heists.map(({ id, profile }) => [id, profile ?? null])).toEqual([['entry-1', 'designer'], ['entry-2', null], ['entry-3', null]]);
+    expect(game.intake.read(game.repo, 'cart', sliced.requestId).plan.heists[0]!.profile).toBe('designer');
+
+    const software = fixture();
+    const plain = await software.intake.preview({ repoPath: software.repo, intakeId: 'cart', requestId: 'r1', source: software.source });
+    const plainRequest = { repoPath: software.repo, intakeId: 'cart', requestId: 'r1', revisionId: plain.revisionId };
+    await software.slicing.commission(plainRequest);
+    expect(software.dispatch.mock.calls[0]![0].briefing).not.toContain('"profile"');
+    const plainRead = software.intake.read(software.repo, 'cart', 'r1');
+    await expect(software.slicing.submit({ ...plainRequest, breakdown: minionBreakdown(plainRead, { first: { profile: 'designer' } }) }))
+      .rejects.toMatchObject({ code: 'intake_invalid_plan', message: expect.stringContaining('heist.profile is only for a game-dev repository') });
+    expect(software.post).not.toHaveBeenCalled();
   });
 
   it('refuses to slice sources with gaps, and to accept a breakdown nobody commissioned', async () => {

@@ -7025,6 +7025,24 @@ describe('GAME DEV marker and task profile on the board', () => {
     expect(document.querySelector('.board-job[data-job-id="job-software"] .board-job__game')).toBeNull();
     expect(document.querySelector('.board-job[data-job-id="job-software"] .board-job__profile')).toBeNull();
   });
+
+  it('shows the recorded profile on a game heist no plan made, in flight and settled (#799)', () => {
+    const view = new BoardView(() => {});
+    const direct = baseJob({
+      id: 'job-direct', title: 'Look review', gameDev: true, plan: null,
+      taskProfile: { profile: 'designer', runtime: 'claude-code', model: 'fable', thinkingLevel: 'default' },
+    });
+    const finished = baseJob({
+      id: 'job-finished', title: 'Fix heist', gameDev: true, plan: null, status: 'delivered',
+      taskProfile: { profile: 'engineer', runtime: 'pi', model: 'astern/astra', thinkingLevel: 'high' },
+    });
+    view.render(snapshot({ jobs: [direct, finished] }));
+    expect(document.querySelector('.board-band--in-flight .board-job[data-job-id="job-direct"] .board-job__profile')?.textContent)
+      .toBe('Profile: designer · claude-code/fable');
+    expect(document.querySelector('.board-band--settled .board-job[data-job-id="job-finished"] .board-job__profile')?.textContent)
+      .toBe('Profile: engineer · pi/astern/astra');
+    expect(document.querySelector('.board-job[data-job-id="job-direct"] .board-job__plan')).toBeNull();
+  });
 });
 
 describe('game test checklist board renderer (#746)', () => {

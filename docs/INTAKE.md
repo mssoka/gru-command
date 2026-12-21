@@ -266,7 +266,11 @@ dispatcher left it. Any captured
 source can be sliced; the method is written for epics.
 
 The job's briefing binds that revision and embeds the verified GC slicing
-helper (`skills/gc-build/slice.md`, with its sha256). The minion reads the
+helper (`skills/gc-build/slice.md`, with its sha256). The planning minion runs
+on `engineer` in a repository in game mode, and there its briefing asks it to
+give every heist a `profile`: `designer` for design, look, art and audio,
+`engineer` for code, systems, tools and tests, `quick` for a small mechanical
+change. The minion reads the
 captured proposal with `GET /api/intake/<intakeId>/requests/<requestId>`, then
 submits a breakdown to `POST /api/intake/slice/result` (the same binding plus
 `breakdown`). The breakdown's entries name inventory requirement ids in `covers`,
@@ -427,6 +431,18 @@ immutable historical decision. The response names `review`, `accepted` and
 changed accepted selections/entries return `intake_acceptance_conflict`.
 Incomplete briefings return `intake_incomplete_plan`; missing prerequisite
 selection returns `intake_dependency_selection`.
+
+In a repository in game mode every approved heist runs on a task profile
+([GAME-DEV.md](./GAME-DEV.md#heists-dispatched-outside-a-plan)). Approval is the
+owner's action, as in the Plan room: a heist whose plan names no `profile` goes
+with `engineer`, put on its pipeline entry, and a heist with `heist.profile`
+keeps it. An approval is refused `422 task_profile_refused` (nothing recorded)
+only when a heist's profile does not resolve; save a revision with that heist's
+`profile` changed and approve it. A recorded approval that is approved again
+(a retry) queues its entries as they were recorded, without the enqueue door
+checking their profile again; admission checks them. So an approval recorded
+before GC required a profile, and interrupted before its entries were queued,
+completes as accepted.
 
 Approval freezes exact briefings/provenance and stable pipeline/job/request IDs
 in the configured private ledger **before** enqueue effects. A briefing carries

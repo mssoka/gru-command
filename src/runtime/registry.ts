@@ -942,9 +942,11 @@ export class RuntimeRegistry {
     let profileName = options.taskProfile;
     let modelOverride = options.model;
     let thinkingOverride = options.thinkingLevel;
-    // A game-dev lane carries the playbook regardless of profile. Only a
-    // job with a recorded profile (a plan heist assigned one) overrides role
-    // config; Blueprint-copy/take-out/direct lanes keep the role config.
+    // A game-dev lane carries the playbook regardless of profile. A job with
+    // a recorded profile overrides role config (#799: every game job
+    // dispatched now records one, Blueprint-copy and take-out heists
+    // included); only a job dispatched before profiles were required of it
+    // has none and keeps the role config.
     if (profileName === undefined && workflowSession?.gameDev === true && workflowSession.jobId !== undefined) {
       const resolved = this.opts.taskProfileForJob?.(workflowSession.jobId) ?? null;
       if (resolved !== null) {

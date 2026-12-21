@@ -776,10 +776,12 @@ describe('game test checklist dispatch handoff (#746)', () => {
       ledger,
       worktrees: new InMemoryWorktreePort(join(dir, 'lanes-game'), ledger),
       isGameRepo: (repo) => repo === 'game-fixture',
+      // #799: a game job names its profile.
+      resolveTaskProfile: (profile) => ({ profile, runtime: 'claude-code', model: 'opus', thinkingLevel: 'default' }),
       spawner: async (): Promise<AgentHandle> => handle(`agent-${String(prompts.length)}`, prompts),
     });
     await (await dispatch.dispatch({
-      jobId: 'job-game-plan', repoPath, title: 'Combat tuning',
+      jobId: 'job-game-plan', repoPath, title: 'Combat tuning', profile: 'engineer',
       briefing: JSON.stringify({
         plan: { name: 'Sample Plan', requirements: [{ id: 'R1', text: 'Hit harder' }] },
         heist: { title: 'Combat tuning', goal: { text: 'Fair combos' }, verification: [{ text: 'npm test' }], acceptance: [{ requirementIds: ['R1'] }] },

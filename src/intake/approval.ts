@@ -4,7 +4,9 @@ import type { LedgerApi } from '../ledger/api.js';
 import type { PipelineService } from '../dispatch/pipeline.js';
 import { architectureSnapshots, isBreakdownPlaceholder } from './breakdown.js';
 import { conservativePlan } from './planner.js';
-import { isPlanCapture, planEntryIdentity, planHeistBriefing, planIdOfIntakeId, planIntakeId, planProposalIdentityMatches, takenOutKey } from '../plans/build-slice.js';
+import { profileFromBriefing, TaskProfileError } from '../game-dev.js';
+import { BUILD_HEIST_PROFILES, DEFAULT_BUILD_HEIST_PROFILE } from '../plans/profile-names.js';
+import { gcPlanHeistProfile, isPlanCapture, planEntryIdentity, planHeistBriefing, planIdOfIntakeId, planIntakeId, planProposalIdentityMatches, takenOutKey } from '../plans/build-slice.js';
 import { boundedCanonical, canonical, digest, IntakeError, type Proposal, type Statement, type IntakeReadback, type IntakeReviewRecord, type FrozenIntakeEntry } from './types.js';
 export type { IntakeReadback, IntakeReviewRecord } from './types.js';
 
@@ -103,7 +105,7 @@ function concrete(proposal: Proposal, selected: readonly string[], accepted: Acc
  * and writes nothing, so the Plan page measures an approval before the press
  * with it (#693), and intake records exactly what it returns.
  */
-export function freezeDecision(proposal: Proposal, input: Decision, status: IntakeReviewRecord['status'], accepted: Accepted, builtOn: ReadonlyMap<string, FrozenIntakeEntry> = new Map()): IntakeReviewRecord {
+export function freezeDecision(proposal: Proposal, input: Decision, status: IntakeReviewRecord['status'], accepted: Accepted, builtOn: ReadonlyMap<string, FrozenIntakeEntry> = new Map(), gameDev = false): IntakeReviewRecord {
   const plan = isPlanCapture(proposal);
   // Bound both each standalone briefing and the aggregate retained allocation
   // before constructing the final approval/readback envelope.
@@ -128,7 +130,15 @@ export function freezeDecision(proposal: Proposal, input: Decision, status: Inta
     if (Buffer.byteLength(briefing) > briefingBudget) throw new IntakeError('intake_output_bounds', `intake JSON output exceeds ${INTAKE_MAX_OUTPUT_BYTES} bytes; narrow sources or refine the proposed plan`, 413);
     briefingBudget -= Buffer.byteLength(briefing);
     const prerequisites = heist.dependencies.map(({ id, milestone }) => ({ id: input.selected.includes(id) ? entryId(id) : accepted.get(id)!.entryId, milestone }));
-    return { id: entryId(id), requestId: entryId(id), repoPath: input.repoPath, title: heist.title, briefing, prerequisites: base === undefined ? prerequisites : [...prerequisites, { id: base.id, milestone: 'merged' as const }] };
+    // #799: in a game repository every entry names a task profile. A heist
+    // GC adds to a game plan names its own on the entry; any other heist
+    // whose briefing names none (an intake heist, or a plan's heist handed
+    // over before its repository turned game-dev and handed over again)
+    // gets engineer on the entry, "until you or Margo pick another"
+    // (DEFAULT_BUILD_HEIST_PROFILE). The briefing, and so every identity
+    // and token frozen from it, is untouched.
+    const profile = !gameDev ? null : (plan ? gcPlanHeistProfile(id) : null) ?? (heist.profile === undefined ? DEFAULT_BUILD_HEIST_PROFILE : null);
+    return { id: entryId(id), requestId: entryId(id), repoPath: input.repoPath, title: heist.title, briefing, prerequisites: base === undefined ? prerequisites : [...prerequisites, { id: base.id, milestone: 'merged' as const }], ...(profile === null ? {} : { profile }) };
   });
   const body = { repoPath: input.repoPath, intakeId: input.intakeId, requestId: input.requestId, revisionId: input.revisionId, previousToken: input.expectedToken, status, selected: status === 'approved' ? input.selected : [], entries };
   const record: IntakeReviewRecord = { ...body, token: digest(boundedCanonical(body, INTAKE_MAX_OUTPUT_BYTES)) };
@@ -136,6 +146,19 @@ export function freezeDecision(proposal: Proposal, input: Decision, status: Inta
   // reserving space for both worst-case recovery identity projections.
   boundedCanonical({ review: record, accepted: entries.map((entry, index) => ({ heistId: record.selected[index], entryId: entry.id, state: 'cancelled' })), remaining: entries.map((entry, index) => ({ heistId: record.selected[index], entryId: entry.id })) }, INTAKE_MAX_OUTPUT_BYTES);
   return record;
+}
+
+/** #799: the pipeline's task-profile refusal of an intake heist, in the
+ * intake caller's terms: what to change in a new revision of the plan, never
+ * a dispatch to retry. Still a TaskProfileError, so the route answers 422
+ * task_profile_refused. The one refusal GC's wiring can reach: every entry
+ * in a game repository names a profile (`freezeDecision`), and intake and
+ * the pipeline ask the same game-repository lookup, so what is left is a
+ * profile config cannot run. */
+function intakeProfileRefusal(heistId: string, entry: FrozenIntakeEntry, error: TaskProfileError): TaskProfileError {
+  const named = entry.profile ?? profileFromBriefing(entry.briefing) ?? error.profile ?? '';
+  const choices = BUILD_HEIST_PROFILES.map((name) => `"${name}"`).join(', ');
+  return new TaskProfileError(`Heist ${heistId} cannot run on task profile "${named}": ${error.message}. Change the heist's "profile" (${choices}) in a new revision of the plan, then review and approve that revision, or fix the profile in config.toml`, error.profile, error);
 }
 
 /** Durable acceptance metadata only. PipelineService alone queues/admit work;
@@ -176,8 +199,9 @@ export class IntakeApprovalService {
         const repo = entry.repoPath.split('/').filter(Boolean).pop() ?? entry.repoPath;
         // The original enqueue fingerprint includes a null initial hold. Owner
         // holds and lifecycle fields may subsequently change; they are not frozen.
-        const payloadHash = digest(JSON.stringify({ id: entry.id, repo_path: entry.repoPath, repo, title: entry.title, briefing: entry.briefing, priority: 5, prerequisites: entry.prerequisites, exclusive_scopes: [], hold_reason: null }));
-        if (row.id !== entry.id || row.repo !== repo || row.briefingHash !== digest(entry.briefing) || row.payloadHash !== payloadHash || row.priority !== 5 || row.exclusiveScopes.length !== 0 || row.briefing !== entry.briefing || row.requestId !== entry.requestId || row.repoPath !== entry.repoPath || row.title !== entry.title || canonical(row.prerequisites) !== canonical(entry.prerequisites)) throw new IntakeError('intake_acceptance_conflict', `Pipeline entry ${entry.id} no longer matches frozen acceptance`, 409);
+        // A profile joins it only when the entry names one (#799).
+        const payloadHash = digest(JSON.stringify({ id: entry.id, repo_path: entry.repoPath, repo, title: entry.title, briefing: entry.briefing, priority: 5, prerequisites: entry.prerequisites, exclusive_scopes: [], hold_reason: null, ...(entry.profile === undefined ? {} : { profile: entry.profile }) }));
+        if (row.profile !== (entry.profile ?? null) || row.id !== entry.id || row.repo !== repo || row.briefingHash !== digest(entry.briefing) || row.payloadHash !== payloadHash || row.priority !== 5 || row.exclusiveScopes.length !== 0 || row.briefing !== entry.briefing || row.requestId !== entry.requestId || row.repoPath !== entry.repoPath || row.title !== entry.title || canonical(row.prerequisites) !== canonical(entry.prerequisites)) throw new IntakeError('intake_acceptance_conflict', `Pipeline entry ${entry.id} no longer matches frozen acceptance`, 409);
         accepted.push({ ...identity, state: row.state });
       }
     }
@@ -229,7 +253,18 @@ export class IntakeApprovalService {
   private decide(input: Decision, status: IntakeReviewRecord['status'], request: IntakeRequestScope): IntakeReadback {
     const proposal = this.proposal(input, request, 'intake');
     const accepted: Accepted = status === 'approved' ? acceptedHeists(this.options.ledger, this.options.pipeline, input) : new Map();
-    const record = freezeDecision(proposal, input, status, accepted);
+    const gameDev = this.options.intake.isGameRepo(input.repoPath);
+    const record = freezeDecision(proposal, input, status, accepted, new Map(), gameDev);
+    // #799: an approval whose entries the pipeline would refuse (a task
+    // profile this service cannot run) is refused before it is recorded, so
+    // no recorded approval is left that cannot be queued; the refusal says
+    // what to change in the plan.
+    for (const [index, entry] of record.entries.entries()) {
+      try { this.options.pipeline.checkEnqueue(entry); } catch (error) {
+        if (error instanceof TaskProfileError) throw intakeProfileRefusal(record.selected[index]!, entry, error);
+        throw error;
+      }
+    }
     this.options.ledger.recordIntakeReview(record);
     return this.readWithRequest(input.repoPath, input.intakeId, record.token, request);
   }
@@ -239,7 +274,7 @@ export class IntakeApprovalService {
    * says what the plan's earlier approvals handed over that still counts,
    * by heist (src/plans/build-handoff.ts). `builtOn` names, by selected
    * heist, the started entry whose work it changes (a follow-up or take-out). */
-  preparePlan(value: unknown, accepted: Accepted, builtOn: ReadonlyMap<string, string> = new Map()): PlanApprovalRecords {
+  preparePlan(value: unknown, accepted: Accepted, builtOn: ReadonlyMap<string, string> = new Map(), gameDev = false): PlanApprovalRecords {
     const input = parse(value, true);
     if (input.expectedToken !== null) invalid('a plan\'s build approval has an intake id of its own, with no decision before it');
     for (const heistId of builtOn.keys()) if (!input.selected.includes(heistId)) invalid(`heist ${heistId} changes work built before only when it is selected`);
@@ -249,8 +284,8 @@ export class IntakeApprovalService {
     concrete(proposal, input.selected, accepted);
     const bases = new Map<string, FrozenIntakeEntry>();
     for (const [heistId, entryId] of builtOn) bases.set(heistId, this.builtBefore(input, takenOutKey(heistId) ?? heistId, entryId));
-    const reviewed = freezeDecision(proposal, input, 'reviewed', new Map(), bases);
-    return { reviewed, approved: freezeDecision(proposal, { ...input, expectedToken: reviewed.token }, 'approved', accepted, bases) };
+    const reviewed = freezeDecision(proposal, input, 'reviewed', new Map(), bases, gameDev);
+    return { reviewed, approved: freezeDecision(proposal, { ...input, expectedToken: reviewed.token }, 'approved', accepted, bases, gameDev) };
   }
   /** Record a prepared plan approval and queue its entries: writes only, for
    * the caller's one transaction (PipelineService.atomically). */
@@ -275,8 +310,12 @@ export class IntakeApprovalService {
     const review = (replay ? this.readWithRequest(input.repoPath, input.intakeId, recorded.token, request) : this.decide(input, 'approved', request)).review!;
     try {
       // Identical enqueue replay checks the pipeline's complete immutable
-      // payload, including entries committed before a lost response.
-      for (const entry of review.entries) this.options.pipeline.enqueue(entry);
+      // payload, including entries committed before a lost response. A
+      // replayed approval is a frozen record: its entries are queued as
+      // recorded, the door judging none of them (#799), since the owner
+      // cannot change a recorded approval; admission re-checks each one.
+      // A new approval was checked before it was recorded.
+      for (const entry of review.entries) this.options.pipeline.enqueue(entry, replay ? { recordedApproval: true } : {});
     } catch (error) {
       throw new IntakePartialFailure(this.readWithRequest(input.repoPath, input.intakeId, review.token, request), `Acceptance interrupted: ${error instanceof Error ? error.message : String(error)}. Explicitly retry the identical approval.`);
     }

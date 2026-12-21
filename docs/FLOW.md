@@ -29,7 +29,7 @@ stranger could execute: goal, boundaries, acceptance, verification.
 
 ## 2. Ops handoff (dispatch)
 
-`POST /api/dispatch` `{job_id, repo_path, title, briefing, display_name?, prebootstrap_patch?, correction?}` — the
+`POST /api/dispatch` `{job_id, repo_path, title, briefing, display_name?, profile?, prebootstrap_patch?, correction?}` — the
 mechanical handoff behind the chat surface. `display_name` is an optional
 short heist label authored at handoff; it does not replace the full title or
 worker identity. Older jobs without it use a shortened title on minion cards.
@@ -37,6 +37,22 @@ worker identity. Older jobs without it use a shortened title on minion cards.
 package reference; its authorization, schema and failure/readback contract are
 specified in [WORKTREES.md §1a](./WORKTREES.md#1a-guarded-pre-bootstrap-dependency-patch).
 It is not a setup-skip switch or arbitrary source-write API.
+`profile` (#799) names the game task profile the job runs on (`designer`,
+`engineer`, `quick`, `reviewer` or one configured under
+`[game_dev.profiles.<name>]`). Every job in a repository in game mode needs
+one, from this field or from the rules in
+[GAME-DEV.md](./GAME-DEV.md#heists-dispatched-outside-a-plan) (a Plan-room
+briefing's `heist.profile`, `reviewer` for a review child, the parent's
+for another child); a game job with none, or a `profile` on a software
+repository, is refused `422 task_profile_refused` before anything is
+created. A blank or non-string `profile` is a `400`. The `202` answer adds
+`task_profile: {profile, runtime, model, thinking_level}` when the job has an
+assignment (a review request's early `202`, below, does not: the job's record
+and the board have it), and the job records it as its `job.task-profile`
+event. A profile that fails only when the worker starts, after the job was
+created, answers `409 task_profile_dispatch_failed` with `job_id`,
+`job_status`, `profile`, `detail` and `retry_authorized: false`: the job
+exists, blocked with a note, and is not dispatched again under that id.
 `correction` (`{body, supersedes?, approval: {by, reference}}`, #640) is one
 material amendment that travels with an ordinary implementation dispatch, for
 example the fix for a pushed-back briefing review: it is committed with the job

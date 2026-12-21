@@ -152,6 +152,7 @@ import type { BriefingReviewBoardCounts } from './briefing-review/board.js';
 import { createVectorServer } from './vector/server.js';
 import { createOwnerApprovalService, withdrawUnhostedOwnerApprovals, type OwnerApprovalService } from './dispatch/owner-approvals.js';
 import { OnboardingService, startOnboarding, type OnboardingDispatchInput, type OnboardingProofDirective } from './onboarding/service.js';
+import { DEFAULT_BUILD_HEIST_PROFILE } from './plans/profile-names.js';
 import { onboardingProbesDir } from './onboarding/proof.js';
 import { createOnboardingServer } from './onboarding/server.js';
 import { heistWorkWaiting as raidHeistWorkWaiting, VectorRaidRunner } from './vector/runner.js';
@@ -180,7 +181,7 @@ import type { NativeAgentTool, SpawnOptions } from './runtime/types.js';
 import { serviceWorkflowAuthority } from './workflows/session.js';
 import { loadBundledWorkflowRuntime } from './workflows/runtime.js';
 import { REQUIRED_GAME_PLAN_WORKFLOW_FILE } from './workflows/manifest.js';
-import { gameRepoLookup, heistProfileChoices, isGameRepo, persistedTaskProfile, proveGameLensModels, reportGameDevRuntimes, resolveTaskProfile, taskProfileSpawnOptions } from './game-dev.js';
+import { gameRepoLookup, heistProfileChoices, isGameRepo, nameableTaskProfiles, persistedTaskProfile, proveGameLensModels, reportGameDevRuntimes, resolveTaskProfile, restartTaskProfileSpawnOptions, REVIEWER_PROFILE } from './game-dev.js';
 import { runtimeCliBinary, whichBinary } from './runtime/probe.js';
 
 /** The process LISTENING on the configured instance port when it is not us
@@ -1174,15 +1175,13 @@ async function main(): Promise<number> {
     // #680 M2: a provider policy stop an earlier process left unproven is
     // discharged once OS evidence proves its producer gone (#464 ruling).
     policyProducerExitPass: () => registry.policyProducerExitPass(),
-    // Game-dev jobs keep their resolved task profile across supervision
-    // restarts; software jobs and lanes without a profile stay on role config.
-    taskProfileSpawnOptionsFor: (jobId) => {
-      if (config.gameDev.repos.length === 0) return {};
-      const job = ledger.getJob(jobId);
-      if (job === null || !isGame(job.repo)) return {};
-      const full = ledger.getJobWithBriefing(jobId);
-      return full === null ? {} : taskProfileSpawnOptions(ledger, jobId, full.briefing);
-    },
+    // A job with a recorded task profile keeps it across supervision
+    // restarts (#799: the record is the authority, the briefing need not
+    // name it), as fix directives and directive progress respawn it, even
+    // once its repository leaves game mode; a job with no record (software,
+    // or a game job dispatched before profiles were required) stays on role
+    // config.
+    taskProfileSpawnOptionsFor: (jobId) => restartTaskProfileSpawnOptions(ledger, jobId),
     // A stall must name its cause: a watchdog thread captures what the main
     // thread is doing while its heartbeat is silent, and the supervisor adds
     // it to the stall record. Supervision off = no stall detection, so no
@@ -1598,6 +1597,7 @@ async function main(): Promise<number> {
     worktrees: worktreeManager,
     spawner: (role: Role, spawnOptions?: SpawnOptions) => registry.spawn(role, spawnOptions ?? {}),
     resolveTaskProfile: (profileName) => resolveTaskProfile(config, profileName, 'minion'),
+    nameableTaskProfiles: () => nameableTaskProfiles(config),
     isGameRepo: (repoName) => isGame(repoName),
     workerGate: pacing.gate,
     retrySettlement: (agentId) => supervisorLive.awaitRetrySettlement(agentId),
@@ -1618,9 +1618,16 @@ async function main(): Promise<number> {
     log: (level, msg, fields) => logger.log(level, msg, fields),
   });
   // A Vector break-in's fix heist goes through the same dispatch path as POST /api/dispatch (#351).
-  dispatchFixHeist = (input) => dispatcher.dispatch({ jobId: input.jobId, repoPath: input.repoPath, title: input.title, briefing: input.briefing });
+  // In a game-dev repository it runs on the coding profile (#799).
+  dispatchFixHeist = (input) => dispatcher.dispatch({
+    jobId: input.jobId, repoPath: input.repoPath, title: input.title, briefing: input.briefing,
+    fallbackProfile: DEFAULT_BUILD_HEIST_PROFILE,
+  });
   // So does an onboarding heist (#427).
-  dispatchOnboardingHeist = (input) => dispatcher.dispatch({ jobId: input.jobId, repoPath: input.repoPath, title: input.title, briefing: input.briefing });
+  dispatchOnboardingHeist = (input) => dispatcher.dispatch({
+    jobId: input.jobId, repoPath: input.repoPath, title: input.title, briefing: input.briefing,
+    fallbackProfile: DEFAULT_BUILD_HEIST_PROFILE,
+  });
   // Issue #339: a prohibited read during a resume/re-brief invalidates blind
   // coverage — the same observation the dispatch settle seam runs. One wiring
   // for every resume/re-brief path (boot re-brief, silas re-brief, provider
@@ -1642,7 +1649,8 @@ async function main(): Promise<number> {
     config: config.briefingReview,
     ledger,
     notifications,
-    dispatch: (input) => dispatcher.dispatch(input),
+    // A Nefario lens in a game-dev repository runs on the reviewer profile (#799).
+    dispatch: (input) => dispatcher.dispatch({ ...input, fallbackProfile: REVIEWER_PROFILE }),
     apiBase: () => config.server.port === 0 ? null : `http://${dialHost(config.server.host)}:${String(config.server.port)}`,
     log: (level, msg, fields) => logger.log(level, msg, fields),
   });
@@ -1671,6 +1679,12 @@ async function main(): Promise<number> {
     budget: { acquire: (signal) => registry.residents.acquire(1, signal) },
     bus,
     notifications,
+    // #799: the enqueue door refuses what dispatch would refuse at admission.
+    taskProfiles: {
+      isGameRepo: (repo) => isGame(repo),
+      resolve: (profileName) => resolveTaskProfile(config, profileName, 'minion'),
+      nameable: () => nameableTaskProfiles(config),
+    },
     log: (level, msg, fields) => logger.log(level, msg, fields),
   });
   pipelineView = () => pipeline?.view() ?? null;
@@ -2161,7 +2175,9 @@ async function main(): Promise<number> {
       intake,
       ledger,
       notifications,
-      dispatch: (input) => dispatcher.dispatch(input),
+      // A planning-only minion: in a game-dev repository it runs on the
+      // coding profile, as the heists it slices default to (#799).
+      dispatch: (input) => dispatcher.dispatch({ ...input, fallbackProfile: DEFAULT_BUILD_HEIST_PROFILE }),
       apiBase: () => config.server.port === 0 ? null : `http://${dialHost(config.server.host)}:${String(config.server.port)}`,
       log: (level, msg, fields) => logger.log(level, msg, fields),
     }),

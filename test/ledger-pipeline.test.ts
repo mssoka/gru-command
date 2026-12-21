@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -104,6 +105,56 @@ describe('pipeline ledger — enqueue identity and immutability', () => {
     ledger.addJob({ id: 'pipe-job', repo: 'demo', title: 'Existing job' });
     expect(() => enqueue(ledger, 'pipe-job')).toThrow(PipelineConflictError);
     expect(entryOf(ledger, 'pipe-a').briefing).toBe('Briefing for pipe-a');
+    db.close();
+  });
+
+  it('keeps a profile-less request\'s payload hash as it was, and makes a named profile part of the accepted payload (#799)', () => {
+    const { db, ledger } = boot();
+    // The canonical payload a request was accepted with before entries
+    // carried a profile: a replay accepted then must keep this hash.
+    const before = createHash('sha256').update(JSON.stringify({
+      id: 'pipe-old', repo_path: '/tmp/demo', repo: 'demo', title: 'Entry pipe-old', briefing: 'Briefing for pipe-old',
+      priority: 5, prerequisites: [], exclusive_scopes: [], hold_reason: null,
+    })).digest('hex');
+    const old = enqueue(ledger, 'pipe-old');
+    expect(old.payloadHash).toBe(before);
+    expect(old.profile).toBeNull();
+    expect(enqueue(ledger, 'pipe-old', { profile: null }).payloadHash).toBe(before);
+
+    const named = enqueue(ledger, 'pipe-look', { profile: 'designer' });
+    expect(named.profile).toBe('designer');
+    expect(named.payloadHash).not.toBe(createHash('sha256').update(JSON.stringify({
+      id: 'pipe-look', repo_path: '/tmp/demo', repo: 'demo', title: 'Entry pipe-look', briefing: 'Briefing for pipe-look',
+      priority: 5, prerequisites: [], exclusive_scopes: [], hold_reason: null,
+    })).digest('hex'));
+    expect(ledger.latestEventOfKind('pipeline.enqueued')?.payload).toMatchObject({ entry_id: 'pipe-look', profile: 'designer' });
+    // The same profile replays; another profile, or none, is changed content.
+    expect(ledger.enqueuePipelineEntry({ id: 'pipe-look', repoPath: '/tmp/demo', title: 'Entry pipe-look', briefing: 'Briefing for pipe-look', profile: 'designer' }).created).toBe(false);
+    expect(() => enqueue(ledger, 'pipe-look', { profile: 'engineer' })).toThrow(PipelineConflictError);
+    expect(() => enqueue(ledger, 'pipe-look')).toThrow(PipelineConflictError);
+    expect(() => enqueue(ledger, 'pipe-blank', { profile: '  ' })).toThrow(/profile must be a non-empty task profile name/u);
+    expect(ledger.getPipelineEntry('pipe-blank')).toBeNull();
+    db.close();
+  });
+
+  it('migrates a ledger from before migration 51: its entries keep their hash and read no profile, and new ones can name one (#799)', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'gru-pipeline-ledger-'));
+    cleanupDirs.push(dir);
+    const old = new LedgerDb(dir, { migrations: MIGRATIONS.slice(0, 50) });
+    const oldLedger = new LedgerApi(old.handle);
+    const accepted = enqueue(oldLedger, 'pipe-before');
+    // Before the column exists, a profile cannot be stored: refused loudly.
+    expect(() => enqueue(oldLedger, 'pipe-named-early', { profile: 'designer' })).toThrow(/profile/u);
+    expect(oldLedger.getPipelineEntry('pipe-named-early')).toBeNull();
+    old.close();
+    const db = new LedgerDb(dir);
+    expect(MIGRATIONS.at(-1)).toMatchObject({ id: 51, name: 'pipeline-entry-profile' });
+    const ledger = new LedgerApi(db.handle, { bus: new EventBus({}) });
+    const migrated = entryOf(ledger, 'pipe-before');
+    expect(migrated.profile).toBeNull();
+    expect(migrated.payloadHash).toBe(accepted.payloadHash);
+    expect(ledger.enqueuePipelineEntry({ id: 'pipe-before', repoPath: '/tmp/demo', title: 'Entry pipe-before', briefing: 'Briefing for pipe-before' }).created).toBe(false);
+    expect(enqueue(ledger, 'pipe-after', { profile: 'quick' }).profile).toBe('quick');
     db.close();
   });
 

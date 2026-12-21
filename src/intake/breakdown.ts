@@ -59,8 +59,11 @@ interface BreakdownEntry {
   readonly clarification: boolean;
   readonly lane: string;
   readonly rationale: string;
+  /** #799: the task profile a planning minion gave the entry (slicing
+   * output only); validatePlan admits it only in a game-dev repository. */
+  readonly profile?: string;
 }
-interface TomlEntry extends Omit<BreakdownEntry, 'table' | 'covered' | 'missing' | 'clarification' | 'lane' | 'rationale'> {
+interface TomlEntry extends Omit<BreakdownEntry, 'table' | 'covered' | 'missing' | 'clarification' | 'lane' | 'rationale' | 'profile'> {
   readonly covers: readonly string[];
   readonly span: { readonly start: number; readonly end: number };
 }
@@ -368,6 +371,7 @@ function toPlan(entries: readonly BreakdownEntry[], context: ReadonlySet<string>
       splitMergeRationale: origin === 'tickets'
         ? { text: `One heist per entry of the captured ${BREAKDOWN_FILE}, in its table order; its slicing is kept as written.`, traces: own, clarification: false }
         : asked(`${entry.lane === '' ? '' : `Lane ${entry.lane}. `}${entry.rationale === '' ? 'One implementation step toward the epic, sized for one minion session.' : entry.rationale}`),
+      ...(entry.profile === undefined ? {} : { profile: entry.profile }),
     };
   });
   const mapped = new Set(heists.flatMap(({ acceptance }) => acceptance.flatMap(({ requirementIds }) => requirementIds)));
@@ -466,7 +470,7 @@ export function slicingPlan(value: unknown, capture: Capture): Plan {
   const listed = items(raw['entries'], 'breakdown.entries');
   if (listed.length === 0) invalid('breakdown.entries must list at least one entry');
   const drafts = listed.map((value, index) => {
-    const entry = fields(value, `breakdown.entries[${index}]`, ['id', 'type', 'title', 'description', 'verify', 'covers', 'after', 'hitl', 'unknown', 'risk', 'lane', 'rationale', 'clarification']);
+    const entry = fields(value, `breakdown.entries[${index}]`, ['id', 'type', 'title', 'description', 'verify', 'covers', 'after', 'hitl', 'unknown', 'risk', 'lane', 'rationale', 'clarification', 'profile']);
     const key = typeof entry['id'] === 'number' && Number.isSafeInteger(entry['id']) && entry['id'] >= 0 ? String(entry['id']) : entry['id'];
     if (typeof key !== 'string' || !ENTRY_ID.test(key)) invalid(`breakdown.entries[${index}].id must be letters and digits`);
     const label = `breakdown entry ${key}`;
@@ -482,6 +486,7 @@ export function slicingPlan(value: unknown, capture: Capture): Plan {
       after: items(entry['after'], `${label} after`).map((ref) => typeof ref === 'number' ? String(ref) : ref),
       covered: covers.map((id) => requirements.get(id)!), clarification: entry['clarification'] === true,
       lane: words(entry['lane'], `${label} lane`, true), rationale: words(entry['rationale'], `${label} rationale`, true),
+      ...(entry['profile'] === undefined ? {} : { profile: words(entry['profile'], `${label} profile`) }),
     };
   });
   const keys = new Set(drafts.map(({ key }) => key));

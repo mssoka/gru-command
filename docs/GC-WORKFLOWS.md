@@ -156,6 +156,11 @@ this is routing compatibility, not an external BMAD dependency.
   for a game plan and named in later turns). Software repositories receive
   none of them. All three are covered by the same integrity manifest as the
   rest of this package.
+- Since `gru-command-workflows@15`, the game-dev playbook tells a minion that
+  its dispatch header names its task profile (`Task profile: …`), whether the
+  plan, the dispatch, its parent job or GC chose it, and that only a job
+  dispatched before GC required a profile runs on the role configuration
+  (#799).
 - Intake helpers, read by intake rather than rendered into a lane:
   `skills/gc-build/intake.md` (the planning contract) and, since
   `gru-command-workflows@3`, `skills/gc-build/slice.md` (#429).

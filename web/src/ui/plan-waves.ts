@@ -1222,8 +1222,9 @@ class WavesView implements BlueprintPartHandle {
     const heist = doc?.build.heists.find((entry) => entry.key === card.key);
     const savedProfile = heist === undefined ? card.profile : this.effectiveProfileOf(doc!, heist);
     // A game heist still to hand over with no profile in the Blueprint goes
-    // as GC's default until the owner picks one; one handed over before
-    // game mode keeps what it was given.
+    // as GC's default until the owner picks one. One handed over before game
+    // mode shows no choice here, but if it is handed over again it goes with
+    // the profile it ran on, else `engineer` (#799).
     const effectiveProfile = savedProfile ?? (heist !== undefined && handover === 'new' && this.isGameDev() ? DEFAULT_BUILD_HEIST_PROFILE : undefined);
     if (effectiveProfile !== undefined && heist !== undefined) {
       const choices = this.view?.build?.profiles ?? [];
