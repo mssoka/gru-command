@@ -309,7 +309,11 @@ describe('the route\'s words', () => {
     };
     expect(refused({ ...body, surface: 'board' })).toBe('403 build_owner_only: Only the owner approves a build plan, on the Plan page. Tell them it is ready.');
     expect(refused({ ...body, extra: 1 })).toBe('400 plan_invalid: the body has an unknown field "extra" (allowed: surface, revision, sha256, selected, blueprintFile, repository, profiles, decision)');
-    expect(refused({ ...body, repository: { name: 'pantry-pal' } })).toBe('400 plan_invalid: repository names the one GC creates for a plan without one: {"name": "pantry-pal", "host": "github.com"}');
+    const shape = '400 plan_invalid: repository names the one GC creates for a plan without one: {"name": "pantry-pal", "host": "github.com"}, with "owner": "octo-org" to put it in one of your organisations';
+    expect(refused({ ...body, repository: { name: 'pantry-pal' } })).toBe(shape);
+    // #805: where it lives, as sent; absent, the signed-in account.
+    expect(readApproveBody({ ...body, repository: { name: 'pantry-pal', host: 'github.com', owner: 'Octo-Org' } })).toMatchObject({ repository: { name: 'pantry-pal', host: 'github.com', owner: 'Octo-Org' } });
+    for (const owner of ['', 5, null, 'o'.repeat(201)]) expect(refused({ ...body, repository: { name: 'pantry-pal', host: 'github.com', owner } }), String(owner)).toBe(shape);
     expect(refused({ ...body, revision: 0 })).toBe('400 plan_invalid: revision is the Blueprint version you read, a whole number from 1');
     expect(refused({ ...body, sha256: 'A'.repeat(64) })).toMatch(/^400 plan_invalid: sha256 is/u);
     expect(refused({ ...body, selected: ['shared-list', 'shared-list'] })).toBe('400 plan_invalid: selected lists the heists you ticked, by key, each once');
