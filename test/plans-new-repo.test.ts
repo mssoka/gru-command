@@ -1442,7 +1442,7 @@ describe('#805: the owner chooses where the new repository lives', () => {
     expect((await f.call('GET', `/api/plans/${f.planId}/build/repository?name=pantry-pal&owner=${'o'.repeat(201)}`)).status).toBe(400);
     // A body whose owner is no name is refused before the plan is read.
     const shaped = await f.call('POST', `/api/plans/${f.planId}/build/approve`, f.bodyOf(['set-up'], { name: 'pantry-pal', host: 'github.com', owner: 5 }));
-    expect([shaped.status, shaped.body['code']]).toEqual([400, 'plan_invalid']);
+    expect([shaped.status, shaped.body['error']]).toEqual([400, 'plan_invalid']);
     // An owner not offered: refused at the press, nothing made, recorded as a failure.
     const stray = await handoffRefusal(f.approve(['set-up'], { name: 'pantry-pal', host: 'github.com', owner: 'evil-org' }));
     expect([stray.code, stray.message]).toEqual(['build_repository', 'GC doesn\'t create repositories under evil-org on GitHub: choose one of the owners it offers.']);
