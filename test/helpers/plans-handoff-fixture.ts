@@ -124,7 +124,11 @@ export async function handoffFixture(options: {
   });
   const jobTokens = createJobTokenAuthority();
   const status = options.status === true
-    ? createBuildStatusReader({ ledger, bus, repoPath: (name) => repos.pathOf(name), workflow: () => intake.workflow() })
+    ? createBuildStatusReader({
+      ledger, bus, repoPath: (name) => repos.pathOf(name), workflow: () => intake.workflow(),
+      // As the service wires it: the same game-dev repositories as the hand-off's.
+      ...(gameRepos.length > 0 ? { isGameRepo: (repo: string) => gameRepos.includes(repo) } : {}),
+    })
     : null;
   const plans = createPlanServer({
     config: { auth: { token: TOKEN }, managedRepos: [REPO], dataDir, ...(gameRepos.length > 0 ? { gameDev: { repos: [...gameRepos] } } : {}) },

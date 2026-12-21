@@ -449,10 +449,14 @@ model = "astern/astra"
   });
 
   it('agrees a game plan\'s draft on the Plan page: its heists keep their profiles, the view says ready, and the approval takes it (#808)', async () => {
-    const game = await handoffFixture({ gameDev: { repos: ['pantry'], profileChoices: heistProfileChoices(configWith('')) } });
+    const game = await handoffFixture({ status: true, gameDev: { repos: ['pantry'], profileChoices: heistProfileChoices(configWith('')) } });
     const planId = game.agreedPlan('pantry', { ...(gameBuildDocument('designer') as unknown as Record<string, unknown>), shape: 'drafting' });
     const read = await game.buildView(planId);
     expect([read.shape, read.agree]).toEqual(['drafting', { ready: true, words: null }]);
+    // GC's status reader reads it as a game plan too: the summary says what
+    // the view says, on the plans list as on the view (#808 A3).
+    const listed = ((await game.call('GET', '/api/plans')).body['plans'] as { id: string; build: { agreeable?: boolean } | null }[]).find((item) => item.id === planId)?.build?.agreeable;
+    expect([read.status?.summary.agreeable, listed]).toEqual([true, true]);
     expect(await game.agree(planId)).toEqual({ status: 200, body: { revision: 2 } });
     const agreed = game.ledger.getPlanBlueprint(planId, 2);
     if (agreed.format !== 2) throw new Error('a document revision was expected');
