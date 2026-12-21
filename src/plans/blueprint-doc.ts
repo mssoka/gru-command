@@ -837,24 +837,41 @@ function checkReferences(p: Problems, doc: BlueprintDocument, context: Blueprint
     }
   });
   if (doc.shape === 'agreed') {
-    // A heist's conflict with the plan holds only the heists whose part it
-    // is about (#693 phase 6): with two open, the answer to the first must
-    // still reach a version that can be agreed and approved.
-    // A heist's conflict card (§6) and a decision board (#745) are settled
-    // outside the flow: a board may wait on an agreed plan.
-    const open = context.cards.filter((card) => card.status === 'open' && card.card?.kind !== 'conflict' && card.card?.board === undefined).map((card) => card.key);
-    if (open.length > 0) {
-      p.add('document.shape', `cannot be "agreed" while cards wait for the owner (${open.join(', ')}); a Blueprint is settled only when no card is waiting`);
+    const blocks = agreeBlocks(doc, context);
+    if (blocks.cards.length > 0) {
+      p.add('document.shape', `cannot be "agreed" while cards wait for the owner (${blocks.cards.join(', ')}); a Blueprint is settled only when no card is waiting`);
     }
-    const notes = context.openNotes ?? [];
-    if (notes.length > 0) {
-      p.add('document.shape', `cannot be "agreed" while notes the owner sent wait for you to close them (${notes.join(', ')}); close each one first`);
+    if (blocks.notes.length > 0) {
+      p.add('document.shape', `cannot be "agreed" while notes the owner sent wait for you to close them (${blocks.notes.join(', ')}); close each one first`);
     }
-    if (doc.build === null) {
+    if (blocks.noBuildPlan) {
       const live = doc.requirements.some((requirement) => !requirement.dropped);
       p.add('document.build', `is missing: an "agreed" Blueprint is built from, so it carries its build plan. ${live ? '' : 'Write the requirements first, then '}${live ? 'Add' : 'add'} "build": {"heists": [...]}, each heist with key, title, goal, verify and covers, so every requirement that still applies is built (roles/margo.md, "The build plan")`);
     }
   }
+}
+
+/** What keeps a version from being agreed: the cards that wait for the
+ * owner, the notes the owner sent that wait for the planner, and a missing
+ * build plan. One set of rules for the planner's agreed write (the parse
+ * above), the owner's press on the Plan page and the build view that says
+ * before it whether the press goes through (#808). */
+export interface AgreeBlocks {
+  /** The waiting cards' keys, in the deck's order. */
+  readonly cards: readonly string[];
+  /** The waiting notes' ids. */
+  readonly notes: readonly string[];
+  readonly noBuildPlan: boolean;
+}
+
+export function agreeBlocks(doc: Pick<BlueprintDocument, 'build'>, context: Pick<BlueprintParseContext, 'cards' | 'openNotes'>): AgreeBlocks {
+  // A heist's conflict with the plan holds only the heists whose part it
+  // is about (#693 phase 6): with two open, the answer to the first must
+  // still reach a version that can be agreed and approved.
+  // A heist's conflict card (§6) and a decision board (#745) are settled
+  // outside the flow: a board may wait on an agreed plan.
+  const cards = context.cards.filter((card) => card.status === 'open' && card.card?.kind !== 'conflict' && card.card?.board === undefined).map((card) => card.key);
+  return { cards, notes: context.openNotes ?? [], noBuildPlan: doc.build === null };
 }
 
 /** The Blueprint's flow: the flow's own rules, and each step's plan fields
