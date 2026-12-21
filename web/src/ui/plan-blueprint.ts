@@ -124,9 +124,10 @@ export interface BlueprintActions {
    * `PlanClientError`. A page that hands nothing over leaves it out. */
   approveBuild?(input: PlanBuildApproveInput): Promise<PlanBuildApprovedJson>;
   /** Before the press, only reading: whether GC can create the plan's
-   * repository as `name` (on `host`, or the one GC would choose). A page or
-   * a GC that does not create repositories leaves it out. */
-  checkRepository?(name: string, host: string | null): Promise<PlanRepoCheckJson>;
+   * repository as `name` (on `host`, or the one GC would choose; under
+   * `owner`, or the one GC would choose). A page or a GC that does not
+   * create repositories leaves it out. */
+  checkRepository?(name: string, host: string | null, owner: string | null): Promise<PlanRepoCheckJson>;
   /** Read the plan and its build view again, after a read of the build view
    * failed. */
   readBuildAgain?(): void;

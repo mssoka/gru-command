@@ -4,7 +4,7 @@ import { parseBlueprintDocument, type BlueprintDocument } from '../../../src/pla
 import { PANTRY_AGREED, pantryPalNewRepoDocument } from '../../mock/plan-examples.js';
 import { approveWait } from '../lib/plan-waves.js';
 import { blockedTicks, buildFactsOf, heldHeists } from '../../../src/plans/build-rules.js';
-import { hostLabel, newRepoWait, repoChoice, stepStates } from '../lib/plan-new-repo.js';
+import { hostLabel, newRepoWait, ownerLabel, repoChoice, stepStates } from '../lib/plan-new-repo.js';
 import {
   PlanClientError,
   type PlanBuildApprovedJson,
@@ -57,7 +57,23 @@ function check(name: string, ready = true, words = `GC will create a private rep
   return { name, host: 'github.com', kind: 'github', account: 'mona', hosts: [{ host: 'github.com', kind: 'github', account: 'mona', problem: null }], ready, words };
 }
 
-function rig(checks: (name: string, host: string | null) => Promise<PlanRepoCheckJson> = async (name) => check(name)) {
+/** The choices on GitHub for an owner with two organisations (#805). */
+const OWNERS = [
+  { owner: 'mona', kind: 'account' as const }, { owner: 'octo-org', kind: 'organisation' as const }, { owner: 'solarity-services', kind: 'organisation' as const },
+];
+
+/** GC's check as a GC with #805 answers it: under `owner` or the account,
+ * with the choices on the host and its note. */
+function owned(name: string, owner: string | null, owners: PlanRepoCheckJson['owners'] = OWNERS, ownersNote: string | null = null): PlanRepoCheckJson {
+  const under = owner ?? 'mona';
+  const listed = owners!.some((choice) => choice.owner === under);
+  const words = !listed
+    ? `GC can't create repositories under ${under} on GitHub: choose who it belongs to from the list.`
+    : under === 'mona' ? `GC will create a private repository, ${name}, on GitHub as mona, when you approve.` : `GC will create a private repository, ${name}, on GitHub under ${under}, as mona, when you approve.`;
+  return { ...check(name, listed, words), owner: under, owners, ownersNote };
+}
+
+function rig(checks: (name: string, host: string | null, owner: string | null) => Promise<PlanRepoCheckJson> = async (name) => check(name)) {
   const mount = document.createElement('section');
   document.body.append(mount);
   const actions = {
@@ -93,7 +109,7 @@ describe('the repository GC creates, before the press', () => {
     const r = rig();
     r.draw();
     await r.settle();
-    expect(r.actions.checkRepository).toHaveBeenCalledWith('pantry-pal', null);
+    expect(r.actions.checkRepository).toHaveBeenCalledWith('pantry-pal', null, null);
     expect(r.$<HTMLInputElement>('#plan-new-repo-name').value).toBe('pantry-pal');
     expect(r.$('#plan-new-repo-sentence').textContent).toBe('GC will create a private repository, pantry-pal, on GitHub as mona, when you approve.');
     // One host: nothing to pick. No steps before the press.
@@ -123,7 +139,7 @@ describe('the repository GC creates, before the press', () => {
     expect(r.$('.plan-waves__go').getAttribute('aria-disabled')).toBe('true');
     expect(r.actions.checkRepository).toHaveBeenCalledTimes(1);
     await vi.advanceTimersByTimeAsync(400);
-    expect(r.actions.checkRepository).toHaveBeenLastCalledWith('taken', 'github.com');
+    expect(r.actions.checkRepository).toHaveBeenLastCalledWith('taken', 'github.com', null);
     // GC's words once, under the name; Approve points there.
     expect(r.$('#plan-new-repo-sentence').textContent).toBe('taken is taken on GitHub (mona/taken). Choose another name.');
     expect(r.$('.plan-waves__why-wait').textContent).toBe('Waiting for a name GC can use: see under the name.');
@@ -149,8 +165,157 @@ describe('the repository GC creates, before the press', () => {
     pick.value = 'gitlab.com';
     pick.dispatchEvent(new Event('change'));
     await r.settle();
-    expect(r.actions.checkRepository).toHaveBeenLastCalledWith('pantry-pal', 'gitlab.com');
+    expect(r.actions.checkRepository).toHaveBeenLastCalledWith('pantry-pal', 'gitlab.com', null);
     expect(r.$('#plan-new-repo-sentence').textContent).toBe('GC will create a private repository, pantry-pal, on GitLab as mona-lab, when you approve.');
+  });
+});
+
+describe('who the repository belongs to (#805)', () => {
+  it('offers no choice to an owner with no organisations: the row and the words are as before', async () => {
+    const r = rig(async (name, _host, owner) => owned(name, owner, [OWNERS[0]!]));
+    r.draw();
+    await r.settle();
+    expect(r.$('.plan-new-repo__owner-field').hidden).toBe(true);
+    expect(r.$<HTMLSelectElement>('#plan-new-repo-owner').options).toHaveLength(0);
+    expect(r.$('#plan-new-repo-sentence').textContent).toBe('GC will create a private repository, pantry-pal, on GitHub as mona, when you approve.');
+    expect(r.$('#plan-new-repo-owners-note').hidden).toBe(true);
+    r.$('.plan-waves__go').click();
+    await r.settle();
+    // The press names the owner GC's check named: the account.
+    expect(r.actions.approveBuild).toHaveBeenCalledWith(expect.objectContaining({ repository: { name: 'pantry-pal', host: 'github.com', owner: 'mona' } }));
+  });
+
+  it('offers the account and its organisations, in GC\'s order, labelled for the owner; choosing one checks again under it and the press carries it', async () => {
+    const r = rig(async (name, _host, owner) => owned(name, owner));
+    r.draw();
+    await r.settle();
+    const field = r.$('.plan-new-repo__owner-field');
+    const pick = r.$<HTMLSelectElement>('#plan-new-repo-owner');
+    expect(field.hidden).toBe(false);
+    expect(field.textContent).toContain('Belongs to');
+    expect(pick.getAttribute('aria-label')).toBe('Who the new repository belongs to');
+    expect([...pick.options].map((option) => [option.value, option.textContent])).toEqual([
+      ['mona', 'mona (your own account)'], ['octo-org', 'octo-org'], ['solarity-services', 'solarity-services'],
+    ]);
+    // GC's answer picks: the account, until the owner chooses.
+    expect(pick.value).toBe('mona');
+    expect(r.actions.checkRepository).toHaveBeenLastCalledWith('pantry-pal', null, null);
+    pick.focus();
+    pick.value = 'octo-org';
+    pick.dispatchEvent(new Event('change'));
+    // While GC checks, Approve waits and the picker stays where it was.
+    expect(r.$('.plan-waves__why-wait').textContent).toBe('Waiting for GC to check the name.');
+    expect(field.hidden).toBe(false);
+    await r.settle();
+    expect(r.actions.checkRepository).toHaveBeenLastCalledWith('pantry-pal', 'github.com', 'octo-org');
+    expect(r.$('#plan-new-repo-sentence').textContent).toBe('GC will create a private repository, pantry-pal, on GitHub under octo-org, as mona, when you approve.');
+    expect(pick.value).toBe('octo-org');
+    // The picker kept the focus through Approve's redraw.
+    expect(document.activeElement).toBe(pick);
+    // A name typed after is checked under the same owner.
+    vi.useFakeTimers();
+    const input = r.$<HTMLInputElement>('#plan-new-repo-name');
+    input.value = 'cattery';
+    input.dispatchEvent(new Event('input'));
+    await vi.advanceTimersByTimeAsync(400);
+    expect(r.actions.checkRepository).toHaveBeenLastCalledWith('cattery', 'github.com', 'octo-org');
+    vi.useRealTimers();
+    r.$('.plan-waves__go').click();
+    await r.settle();
+    expect(r.actions.approveBuild).toHaveBeenCalledWith(expect.objectContaining({ repository: { name: 'cattery', host: 'github.com', owner: 'octo-org' } }));
+  });
+
+  it('another host forgets the owner: GC answers with that host\'s own choices', async () => {
+    const hosts = [{ host: 'github.com', kind: 'github' as const, account: 'mona', problem: null }, { host: 'gitlab.com', kind: 'gitlab' as const, account: 'mona-lab', problem: null }];
+    const lab = [{ owner: 'mona-lab', kind: 'account' as const }, { owner: 'kitchen/apps', kind: 'organisation' as const }];
+    const r = rig(async (name, host, owner) => (host === 'gitlab.com'
+      ? { ...owned(name, owner ?? 'mona-lab', lab), hosts, host: 'gitlab.com', account: 'mona-lab' }
+      : { ...owned(name, owner), hosts }));
+    r.draw();
+    await r.settle();
+    const pick = r.$<HTMLSelectElement>('#plan-new-repo-owner');
+    pick.value = 'octo-org';
+    pick.dispatchEvent(new Event('change'));
+    await r.settle();
+    const hostPick = r.$<HTMLSelectElement>('#plan-new-repo-host');
+    hostPick.value = 'gitlab.com';
+    hostPick.dispatchEvent(new Event('change'));
+    // Until GitLab answers, GitHub's organisations are not offered.
+    expect(r.$('.plan-new-repo__owner-field').hidden).toBe(true);
+    await r.settle();
+    expect(r.actions.checkRepository).toHaveBeenLastCalledWith('pantry-pal', 'gitlab.com', null);
+    expect([...pick.options].map((option) => option.textContent)).toEqual(['mona-lab (your own account)', 'kitchen/apps']);
+    expect(pick.value).toBe('mona-lab');
+  });
+
+  it('GC\'s note on a list that may be short shows under its sentence, also when the name is ready, and never holds Approve', async () => {
+    let note: string | null = 'GC can\'t read your organisations on GitHub, so it offers only your own account: run `gh auth refresh -h github.com -s read:org`, then check again.';
+    const r = rig(async (name, _host, owner) => owned(name, owner, note === null ? OWNERS : [OWNERS[0]!], note));
+    r.draw();
+    await r.settle();
+    const box = r.$('#plan-new-repo-owners-note');
+    expect(box.hidden).toBe(false);
+    expect(box.querySelector('.plan-new-repo__owners-note-words')?.textContent).toBe('GC can\'t read your organisations on GitHub, so it offers only your own account: run the line below, then check again.');
+    expect(box.querySelector('.plan-new-repo__terminal-line')?.textContent).toBe('gh auth refresh -h github.com -s read:org');
+    // It stands right under GC's sentence.
+    expect(r.$('#plan-new-repo-sentence').nextElementSibling).toBe(box);
+    expect(r.$('#plan-new-repo-sentence').dataset['tone']).toBe('ready');
+    expect(r.$('.plan-new-repo__owner-field').hidden).toBe(true);
+    // Approve goes all the same.
+    expect(r.$('.plan-waves__why-wait').textContent).toBe('');
+    expect(r.$('.plan-waves__go').getAttribute('aria-disabled')).toBeNull();
+    // Once the line is run: Check again reads the list whole.
+    const recheck = r.$<HTMLButtonElement>('.plan-new-repo__recheck');
+    expect(recheck.hidden).toBe(false);
+    note = null;
+    recheck.click();
+    await r.settle();
+    expect(box.hidden).toBe(true);
+    expect(recheck.hidden).toBe(true);
+    expect(r.$('.plan-new-repo__owner-field').hidden).toBe(false);
+  });
+
+  it('an owner GC no longer offers: its words, and the picker stays with it greyed so another can be chosen', async () => {
+    vi.useFakeTimers();
+    let owners: PlanRepoCheckJson['owners'] = OWNERS;
+    const r = rig(async (name, _host, owner) => owned(name, owner, owners));
+    r.draw();
+    await vi.runAllTimersAsync();
+    const pick = r.$<HTMLSelectElement>('#plan-new-repo-owner');
+    pick.value = 'octo-org';
+    pick.dispatchEvent(new Event('change'));
+    await vi.runAllTimersAsync();
+    // GC no longer lists octo-org (the owner left it): only the account is
+    // left when the name is checked again.
+    owners = [OWNERS[0]!];
+    r.$('#plan-new-repo-name').dispatchEvent(new Event('input'));
+    await vi.advanceTimersByTimeAsync(400);
+    expect(r.actions.checkRepository).toHaveBeenLastCalledWith('pantry-pal', 'github.com', 'octo-org');
+    expect(r.$('#plan-new-repo-sentence').textContent).toBe('GC can\'t create repositories under octo-org on GitHub: choose who it belongs to from the list.');
+    expect(r.$('.plan-waves__go').getAttribute('aria-disabled')).toBe('true');
+    expect(r.$('.plan-new-repo__owner-field').hidden).toBe(false);
+    expect([...pick.options].map((option) => [option.value, option.disabled])).toEqual([['octo-org', true], ['mona', false]]);
+    expect(pick.value).toBe('octo-org');
+    pick.value = 'mona';
+    pick.dispatchEvent(new Event('change'));
+    await vi.runAllTimersAsync();
+    expect(r.$('#plan-new-repo-sentence').textContent).toBe('GC will create a private repository, pantry-pal, on GitHub as mona, when you approve.');
+    expect(r.$('.plan-new-repo__owner-field').hidden).toBe(true);
+  });
+
+  it('a GC from before #805 sends no owner, no list and no note: the page reads as before and the press names no owner', async () => {
+    const r = rig();
+    r.draw();
+    await r.settle();
+    expect(r.$('.plan-new-repo__owner-field').hidden).toBe(true);
+    expect(r.$('#plan-new-repo-owners-note').hidden).toBe(true);
+    expect(r.$('#plan-new-repo-sentence').textContent).toBe('GC will create a private repository, pantry-pal, on GitHub as mona, when you approve.');
+    expect(r.$('.plan-new-repo__recheck').hidden).toBe(true);
+    r.$('.plan-waves__go').click();
+    await r.settle();
+    const sent = r.actions.approveBuild.mock.calls[0]![0].repository;
+    expect(sent).toEqual({ name: 'pantry-pal', host: 'github.com' });
+    expect(Object.keys(sent!)).toEqual(['name', 'host']);
   });
 });
 
@@ -308,6 +473,11 @@ describe('the words around it', () => {
     expect(stepStates('remote', 'git.example.org')[3]).toEqual({ step: 'remote', words: 'Putting it on git.example.org', state: 'now' });
     expect(stepStates('push', 'gitlab.com')[5]?.words).toBe('Sending its first page to GitLab');
     expect(hostLabel({ host: 'git.example.org', kind: 'gitlab', account: null, problem: 'signed out' })).toBe('git.example.org (not signed in)');
+    // Who it belongs to (#805): the owner the check named goes with the choice.
+    expect(repoChoice('pantry-pal', { kind: 'checked', check: owned('pantry-pal', 'octo-org') })).toEqual({ name: 'pantry-pal', host: 'github.com', owner: 'octo-org' });
+    expect(repoChoice('pantry-pal', { kind: 'checked', check: { ...owned('pantry-pal', null), owner: null } })).toEqual({ name: 'pantry-pal', host: 'github.com' });
+    expect(ownerLabel({ owner: 'mona', kind: 'account' })).toBe('mona (your own account)');
+    expect(ownerLabel({ owner: 'kitchen/apps', kind: 'organisation' })).toBe('kitchen/apps');
   });
 
   it('a plan whose build plan does not start with its set-up: every heist waits for Margo to redraw it', () => {

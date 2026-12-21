@@ -85,6 +85,7 @@ import type {
   PlanQuestionJson,
   PlanRecordJson,
   PlanRepoCheckJson,
+  PlanRepoOwnerJson,
   PlanRepoStep,
   PlanStreamEventJson,
   PlanSummaryJson,
@@ -373,8 +374,14 @@ let refuseNext: string | null = null;
 /** New-repository mode (POST /__plan-new-repo): a plan without a repository
  * starts with a set-up heist, and its approval creates one, a step each
  * `slowMs`; `fail` makes the next try fail at its step, `taken` names what
- * the host has already. Off, a plan without a repository can't be built. */
-let newRepo: { slowMs: number; fail: { step: PlanRepoStep; words: string } | null; readonly taken: Set<string>; readonly ciOff: boolean; noWorkflow: boolean } | null = null;
+ * the host has already. `orgs` are the account's organisations (#805), none
+ * by default, and `ownersNote` GC's note on why that list may be short
+ * (POST /__plan-new-repo-owners). Off, a plan without a repository can't be
+ * built. */
+let newRepo: {
+  slowMs: number; fail: { step: PlanRepoStep; words: string } | null; readonly taken: Set<string>; readonly ciOff: boolean; noWorkflow: boolean;
+  orgs: readonly string[]; ownersNote: string | null;
+} | null = null;
 /** Who merges the pull requests in the build's repository, as the test sets it. */
 let buildMergedBy: 'owner' | 'gc' = 'owner';
 /** The host reason a set-up CI job never started, as `/__plan-build-ci` sets it. */
@@ -2143,7 +2150,7 @@ async function handle(req: IncomingMessage, res: ServerResponse, url: URL): Prom
     return;
   }
   if (method === 'GET' && part === 'build' && key === 'repository') {
-    json(res, 200, { check: repoCheck(entry, url.searchParams.get('name') ?? '', url.searchParams.get('host')) });
+    json(res, 200, { check: repoCheck(entry, url.searchParams.get('name') ?? '', url.searchParams.get('host'), url.searchParams.get('owner')) });
     return;
   }
   if (method === 'POST' && part === 'build' && key === 'approve') {
@@ -3002,23 +3009,43 @@ function repositoryOf(entry: MockPlan): NonNullable<MockPlan['repository']> {
   return entry.repository;
 }
 
-function repoCheck(entry: MockPlan, name: string, host: string | null): PlanRepoCheckJson {
-  const base = { name, host: 'github.com', kind: 'github' as const, account: MOCK_ACCOUNT, hosts: [{ host: 'github.com', kind: 'github' as const, account: MOCK_ACCOUNT, problem: null }] };
-  if (host !== null && host !== 'github.com') return { ...base, host: null, kind: null, account: null, ready: false, words: `GC doesn't create repositories on ${host}: choose one of the hosts it offers.` };
+/** Who a new repository can belong to on GitHub, as GC lists them (#805):
+ * the account first, then its organisations by name. */
+function mockOwners(): PlanRepoOwnerJson[] {
+  return [{ owner: MOCK_ACCOUNT, kind: 'account' }, ...[...(newRepo?.orgs ?? [])].sort().map((owner) => ({ owner, kind: 'organisation' as const }))];
+}
+
+/** Why GC won't create the repository under `owner`; null when it will. */
+function mockOwnerRefusal(owner: string): string | null {
+  return mockOwners().some((choice) => choice.owner === owner) ? null : `GC can't create repositories under ${owner} on GitHub: choose who it belongs to from the list.`;
+}
+
+function repoCheck(entry: MockPlan, name: string, host: string | null, wanted: string | null): PlanRepoCheckJson {
+  const owner = wanted ?? MOCK_ACCOUNT;
+  const base = {
+    name, host: 'github.com', kind: 'github' as const, account: MOCK_ACCOUNT, hosts: [{ host: 'github.com', kind: 'github' as const, account: MOCK_ACCOUNT, problem: null }],
+    owner, owners: mockOwners(), ownersNote: newRepo?.ownersNote ?? null,
+  };
+  if (host !== null && host !== 'github.com') return { ...base, host: null, kind: null, account: null, owner: null, owners: [], ownersNote: null, ready: false, words: `GC doesn't create repositories on ${host}: choose one of the hosts it offers.` };
+  const refused = mockOwnerRefusal(owner);
+  if (refused !== null) return { ...base, ready: false, words: refused };
   if (!/^[a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?$/u.test(name)) return { ...base, ready: false, words: 'A repository name is lowercase letters, digits and dashes, at most 64, starting and ending with a letter or digit: change the name to fit.' };
   if (MANAGED_REPOS.includes(name)) return { ...base, ready: false, words: `${name} is one of GC's repositories already. Choose another name.` };
   if (newRepo?.noWorkflow === true) return { ...base, ready: false, words: "gh's sign-in can't push the CI file a new repository needs: run `gh auth refresh -h github.com -s workflow`, then check again." };
-  if (newRepo?.taken.has(name) === true) return { ...base, ready: false, words: `${name} is taken on GitHub (${MOCK_ACCOUNT}/${name}). Choose another name.` };
-  return { ...base, ready: true, words: `GC will create a private repository, ${name}, on GitHub as ${MOCK_ACCOUNT}, when you approve.` };
+  if (newRepo?.taken.has(name) === true) return { ...base, ready: false, words: `${name} is taken on GitHub (${owner}/${name}). Choose another name.` };
+  const under = owner === MOCK_ACCOUNT ? '' : ` under ${owner},`;
+  return { ...base, ready: true, words: `GC will create a private repository, ${name}, on GitHub${under} as ${MOCK_ACCOUNT}, when you approve.` };
 }
 
 /** Each step in turn, a pause apart; a failure the test asked for at its
  * step, recorded for the page and FOR YOU, nothing handed over. */
 async function createRepo(entry: MockPlan, sent: unknown): Promise<void> {
   if (newRepo === null || repoOf(entry) !== null) throw new Refusal(400, 'plan_invalid', 'this plan takes no repository');
-  const wanted = sent as { name?: unknown; host?: unknown };
-  if (typeof wanted?.name !== 'string' || typeof wanted.host !== 'string') throw new Refusal(400, 'plan_invalid', 'repository is { name, host }');
+  const wanted = sent as { name?: unknown; host?: unknown; owner?: unknown };
+  if (typeof wanted?.name !== 'string' || typeof wanted.host !== 'string' || (wanted.owner !== undefined && typeof wanted.owner !== 'string')) throw new Refusal(400, 'plan_invalid', 'repository is { name, host, owner? }');
   const { name, host } = wanted as { name: string; host: string };
+  // No owner: the signed-in account (#805).
+  const owner = typeof wanted.owner === 'string' ? wanted.owner : MOCK_ACCOUNT;
   const repository = repositoryOf(entry);
   const startedAt = now();
   const mode = newRepo;
@@ -3028,13 +3055,15 @@ async function createRepo(entry: MockPlan, sent: unknown): Promise<void> {
       await wait(mode.slowMs);
       const failing = mode.fail;
       const takenNow = step === 'remote' && mode.taken.has(name);
-      if (failing?.step === step || takenNow) {
-        mode.fail = null;
-        const words = takenNow ? `${name} is taken on GitHub (${MOCK_ACCOUNT}/${name}). Choose another name.` : failing!.words;
+      // An owner GC does not offer: refused at the check, nothing made.
+      const refused = step === 'check' ? mockOwnerRefusal(owner) : null;
+      if (failing?.step === step || takenNow || refused !== null) {
+        if (refused === null) mode.fail = null;
+        const words = refused ?? (takenNow ? `${name} is taken on GitHub (${owner}/${name}). Choose another name.` : failing!.words);
         // Past the remote step the repository is on GitHub: it stays.
         const past = ['private', 'push', 'config', 'manage'].indexOf(step);
         const finish = step === 'private' ? 'make it private there, then Try again finishes it.' : 'Try again finishes it.';
-        const stays = takenNow || past < 0
+        const stays = takenNow || refused !== null || past < 0
           ? null
           : `${name} is on GitHub now, ${step === 'private' ? 'public' : 'private'} and ${past >= 2 ? 'with only its first page' : 'empty'}: ${finish} With another name it stays there as it is, since GC never deletes a repository; you can delete it on GitHub, in its Settings, under Danger Zone.`;
         repository.failure = { approvalId: 'v-mock', name, host, step, words, stays, failedAt: now() };
@@ -3047,9 +3076,9 @@ async function createRepo(entry: MockPlan, sent: unknown): Promise<void> {
   }
   repository.failure = null;
   const ci = mode.ciOff
-    ? `GitHub Actions is off for ${MOCK_ACCOUNT}/${name}, so its CI can't run and the set-up heist can't pass: turn Actions on in ${MOCK_ACCOUNT}/${name}'s Settings, under Actions → General.`
+    ? `GitHub Actions is off for ${owner}/${name}, so its CI can't run and the set-up heist can't pass: turn Actions on in ${owner}/${name}'s Settings, under Actions → General.`
     : null;
-  repository.created = { approvalId: 'v-mock', name, host, account: MOCK_ACCOUNT, url: `https://github.com/${MOCK_ACCOUNT}/${name}.git`, createdAt: now(), ci };
+  repository.created = { approvalId: 'v-mock', name, host, account: MOCK_ACCOUNT, owner, url: `https://github.com/${owner}/${name}.git`, createdAt: now(), ci };
   entry.record = { ...entry.record, repo: name };
   touch(entry);
 }
@@ -3685,7 +3714,14 @@ export function planControl(path: string, query: URLSearchParams = new URLSearch
   // `/__plan-new-repo-fail?step=&words=` fails the next try at that step;
   // `/__plan-new-repo-taken?name=` says the host has that name already.
   if (path === '/__plan-new-repo') {
-    newRepo = { slowMs: Number(query.get('slow') ?? '0') || 0, fail: null, taken: new Set(), ciOff: query.get('ci') === 'off', noWorkflow: false };
+    newRepo = { slowMs: Number(query.get('slow') ?? '0') || 0, fail: null, taken: new Set(), ciOff: query.get('ci') === 'off', noWorkflow: false, orgs: [], ownersNote: null };
+    return true;
+  }
+  // `/__plan-new-repo-owners?orgs=a,b&note=` (#805): the account's
+  // organisations, and GC's note on why that list may be short.
+  if (path === '/__plan-new-repo-owners' && newRepo !== null) {
+    newRepo.orgs = (query.get('orgs') ?? '').split(',').filter((org) => org !== '');
+    newRepo.ownersNote = query.get('note');
     return true;
   }
   if (path === '/__plan-new-repo-scope' && newRepo !== null) {

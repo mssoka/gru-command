@@ -1,12 +1,15 @@
 /* The repository GC creates for a plan that has none (#693 phase 3), in
-   the Approve box: the name, the host when there is a choice, GC's
-   sentence, the steps while GC works and, after a try that failed, its
+   the Approve box: the name, the host when there is a choice, who it
+   belongs to when there is a choice (#805), GC's sentence and its note on
+   the list of owners, the steps while GC works and, after a try that failed, its
    one line in coral with what to do. */
-.plan-new-repo { display: grid; gap: 6px; justify-items: start; }
+/* One column no wider than the box: a picker's widest choice shrinks into it, never past it. */
+.plan-new-repo { display: grid; grid-template-columns: minmax(0, 1fr); gap: 6px; justify-items: start; }
 .plan-new-repo__label { font-size: 13.5px; font-weight: 800; }
 .plan-new-repo__row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; max-width: 100%; }
 .plan-new-repo__name,
-.plan-new-repo__host {
+.plan-new-repo__host,
+.plan-new-repo__owner {
   min-height: 36px;
   padding: 6px 10px;
   border: var(--outline-thin);
@@ -18,8 +21,18 @@
 }
 .plan-new-repo__name { width: 22ch; max-width: 100%; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
 .plan-new-repo__name:disabled,
-.plan-new-repo__host:disabled { background: var(--soft); color: var(--muted); cursor: not-allowed; }
+.plan-new-repo__host:disabled,
+.plan-new-repo__owner:disabled { background: var(--soft); color: var(--muted); cursor: not-allowed; }
 .plan-new-repo__host[hidden] { display: none; }
+/* Who it belongs to: its words beside the picker, kept together. */
+.plan-new-repo__owner-field { display: inline-flex; align-items: center; gap: 6px; max-width: 100%; min-width: 0; }
+.plan-new-repo__owner-field[hidden] { display: none; }
+.plan-new-repo__owner-words { font-size: 13px; font-weight: 700; white-space: nowrap; }
+.plan-new-repo__owner { min-width: 0; max-width: 100%; text-overflow: ellipsis; }
+/* GC's note on why the list may be short: plain, beside its sentence; it never holds Approve. */
+.plan-new-repo__owners-note { display: grid; gap: 4px; justify-items: start; max-width: 100%; }
+.plan-new-repo__owners-note[hidden] { display: none; }
+.plan-new-repo__owners-note-words { margin: 0; font-size: 13px; font-weight: 600; overflow-wrap: anywhere; }
 .plan-new-repo__sentence { margin: 0; font-size: 13.5px; font-weight: 700; }
 .plan-new-repo__sentence[data-tone='quiet'] { color: var(--muted); font-weight: 600; }
 .plan-new-repo__sentence[data-tone='stop'] { padding-left: 10px; border-left: 4px solid var(--band-needs-you); }
@@ -48,6 +61,9 @@
 @media (max-width: 640px) {
   .plan-new-repo__row { flex-direction: column; align-items: stretch; width: 100%; }
   .plan-new-repo__name, .plan-new-repo__host { width: 100%; min-height: 44px; }
+  .plan-new-repo__owner-field { display: flex; width: 100%; }
+  .plan-new-repo__owner-field[hidden] { display: none; }
+  .plan-new-repo__owner { flex: 1; min-height: 44px; }
   .plan-new-repo__failure-row .plan-flow__btn { min-height: 44px; }
 }
 
