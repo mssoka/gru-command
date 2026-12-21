@@ -404,7 +404,7 @@ import {
   type PlanConflictReport,
   type PlanConflictReporter,
 } from '../plans/plan-conflict.js';
-import { agreeBlocks, BlueprintDocumentError, echo, parseBlueprintDocument, type AgreeRead, type BlueprintDocument, type BlueprintParseContext } from '../plans/blueprint-doc.js';
+import { agreeBlockProblems, agreeBlocks, BlueprintDocumentError, echo, parseBlueprintDocument, type AgreeRead, type BlueprintDocument, type BlueprintParseContext } from '../plans/blueprint-doc.js';
 import { EXPLAINER_ID_PATTERN, explainerShownSteps, parseExplainerBody, type ExplainerDocument } from '../explainers/explainer-doc.js';
 import {
   challengeReaders,
@@ -15735,11 +15735,15 @@ export class LedgerApi {
 
   /** The newest version as the owner's agree on the Plan page reads it
    * (#808, `AgreeRead`), only reading: what keeps a draft back by an
-   * agreed Blueprint's rules (`agreeBlocks`), and whether its document
-   * still reads against the plan as it stands now (`redraw` when not: a
-   * step dashed on a card answered since). Null without a Blueprint
-   * document. `agreeStanding` (src/plans/build-rules.ts) turns it into the
-   * one answer the build view and the plans' summary give. */
+   * agreed Blueprint's rules (`agreeBlocks`), and whether the agreed copy
+   * GC's press would write passes the planner's own parse for every other
+   * rule (`redraw` when not: a step dashed on a card answered since). The
+   * draft is parsed as that copy, `"shape": "agreed"`, so the view says
+   * what the write would, whatever rule an agreed Blueprint gains. An
+   * agreed version is not parsed: nothing reads it but the agree. Null
+   * without a Blueprint document. `agreeStanding`
+   * (src/plans/build-rules.ts) turns it into the one answer the build view
+   * and the plans' summary give. */
   planBlueprintAgreeable(id: string, context: { readonly gameDev?: boolean } = {}): AgreeRead | null {
     const plan = this.requirePlan(id);
     if (plan.blueprintRevision === 0) return null;
@@ -15748,14 +15752,16 @@ export class LedgerApi {
     const archived = plan.status === 'archived';
     if (current.document.shape === 'agreed') return { revision: current.revision, archived, shape: 'agreed' };
     const parse = this.blueprintParseContext(id, current.document, context);
-    // The rules an agreed version adds are exactly `agreeBlocks`; the
-    // document as it is answers the rest.
+    const copy = { ...current.document, shape: 'agreed' as const };
+    // Every problem of the copy's parse but `agreeBlocks`' own is one only
+    // a new version clears.
     let redraw = false;
     try {
-      parseBlueprintDocument(current.document, parse);
+      parseBlueprintDocument(copy, parse);
     } catch (error) {
       if (!(error instanceof BlueprintDocumentError)) throw error;
-      redraw = true;
+      const blocks = new Set(agreeBlockProblems(copy, parse).map((problem) => `${problem.path}\u0000${problem.detail}`));
+      redraw = error.more > 0 || error.problems.some((problem) => !blocks.has(`${problem.path}\u0000${problem.detail}`));
     }
     return { revision: current.revision, archived, shape: 'drafting', ...agreeBlocks(current.document, parse), redraw };
   }

@@ -836,19 +836,26 @@ function checkReferences(p: Problems, doc: BlueprintDocument, context: Blueprint
         `"${echo(assumption.quote)}" is not in ${assumption.on} as the page shows it (Markdown marks such as ** taken out): quote its exact words, so the page can mark them`);
     }
   });
-  if (doc.shape === 'agreed') {
-    const blocks = agreeBlocks(doc, context);
-    if (blocks.cards.length > 0) {
-      p.add('document.shape', `cannot be "agreed" while cards wait for the owner (${blocks.cards.join(', ')}); a Blueprint is settled only when no card is waiting`);
-    }
-    if (blocks.notes.length > 0) {
-      p.add('document.shape', `cannot be "agreed" while notes the owner sent wait for you to close them (${blocks.notes.join(', ')}); close each one first`);
-    }
-    if (blocks.noBuildPlan) {
-      const live = doc.requirements.some((requirement) => !requirement.dropped);
-      p.add('document.build', `is missing: an "agreed" Blueprint is built from, so it carries its build plan. ${live ? '' : 'Write the requirements first, then '}${live ? 'Add' : 'add'} "build": {"heists": [...]}, each heist with key, title, goal, verify and covers, so every requirement that still applies is built (roles/margo.md, "The build plan")`);
-    }
+  if (doc.shape === 'agreed') for (const problem of agreeBlockProblems(doc, context)) p.add(problem.path, problem.detail);
+}
+
+/** The problems `agreeBlocks` gives an agreed document, in the planner's
+ * words: the parse says them, and the owner's agree on the Plan page tells
+ * them from every other problem of the same parse (`agree_redraw`). */
+export function agreeBlockProblems(doc: Pick<BlueprintDocument, 'build' | 'requirements'>, context: Pick<BlueprintParseContext, 'cards' | 'openNotes'>): readonly BlueprintProblem[] {
+  const blocks = agreeBlocks(doc, context);
+  const out: BlueprintProblem[] = [];
+  if (blocks.cards.length > 0) {
+    out.push({ path: 'document.shape', detail: `cannot be "agreed" while cards wait for the owner (${blocks.cards.join(', ')}); a Blueprint is settled only when no card is waiting` });
   }
+  if (blocks.notes.length > 0) {
+    out.push({ path: 'document.shape', detail: `cannot be "agreed" while notes the owner sent wait for you to close them (${blocks.notes.join(', ')}); close each one first` });
+  }
+  if (blocks.noBuildPlan) {
+    const live = doc.requirements.some((requirement) => !requirement.dropped);
+    out.push({ path: 'document.build', detail: `is missing: an "agreed" Blueprint is built from, so it carries its build plan. ${live ? '' : 'Write the requirements first, then '}${live ? 'Add' : 'add'} "build": {"heists": [...]}, each heist with key, title, goal, verify and covers, so every requirement that still applies is built (roles/margo.md, "The build plan")` });
+  }
+  return out;
 }
 
 /** What keeps a version from being agreed: the cards that wait for the
@@ -875,8 +882,9 @@ export type AgreeRead =
   | AgreeDraft;
 
 /** A draft as the agree rules read it: `agreeBlocks`, and `redraw` when
- * the draft no longer parses as an agreed Blueprint against the plan as it
- * stands now for any other reason (a step dashed on a card answered since). */
+ * the draft, as the agreed copy GC would write, fails the planner's own
+ * parse against the plan as it stands now for any other reason (a step
+ * dashed on a card answered since). */
 export interface AgreeDraft extends AgreeBlocks {
   readonly revision: number;
   readonly archived: boolean;

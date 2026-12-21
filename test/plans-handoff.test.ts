@@ -2057,6 +2057,50 @@ describe('the owner agrees the Blueprint on the Plan page (#808)', () => {
     expect(h.agreedFeed).toEqual([]);
   });
 
+  it('reads a draft as the agreed copy the press would write: ready exactly when the planner\'s own agreed write of that copy goes through; an agreed version is not parsed', async () => {
+    const h = await fixture();
+    const current = (planId: string): Record<string, unknown> => {
+      const blueprint = h.ledger.getPlanBlueprint(planId, h.ledger.getPlanView(planId).plan.blueprintRevision);
+      if (blueprint.format !== 2) throw new Error('a document revision was expected');
+      return blueprint.document as unknown as Record<string, unknown>;
+    };
+    /** The view's answer, then whether Margo's agreed write of the same document goes through. */
+    const both = async (planId: string): Promise<readonly boolean[]> => {
+      const ready = (await h.buildView(planId)).agree?.ready === true;
+      let written = true;
+      try { h.ledger.recordPlanBlueprint(planId, { document: { ...current(planId), shape: 'agreed' } }); } catch { written = false; }
+      return [ready, written];
+    };
+    expect(await both(draftPlan(h))).toEqual([true, true]);
+    const carded = draftPlan(h);
+    h.ledger.askPlanQuestions(carded, [COLOURS]);
+    expect(await both(carded)).toEqual([false, false]);
+    const noted = draftPlan(h);
+    h.ledger.addPlanNote(noted, { text: 'Call it Basket.', on: { revision: 1, part: 'heist', key: 'shared-list' } });
+    h.ledger.sendPlanNotes(noted, {});
+    expect(await both(noted)).toEqual([false, false]);
+    expect(await both(draftPlan(h, ({ build: _build, ...doc }) => doc))).toEqual([false, false]);
+    // A step dashed on a card answered since: the copy fails the planner's
+    // parse for a rule that is not the agree's own.
+    const dashed = draftPlan(h);
+    h.ledger.askPlanQuestions(dashed, [COLOURS]);
+    writeVersion(h, dashed, dashedOn);
+    h.ledger.answerPlanQuestion(dashed, COLOURS.key, { answer: { kind: 'text', text: 'Green' }, cardRevision: 1 });
+    expect(await both(dashed)).toEqual([false, false]);
+    // An agreed version is not parsed: its build view stands even when the
+    // parse could not run, as a draft's can't.
+    const agreed = h.agreedPlan();
+    const draft = draftPlan(h);
+    const parse = vi.spyOn(h.ledger as never, 'blueprintParseContext' as never).mockImplementation((() => { throw new Error('the parse ran'); }) as never);
+    try {
+      expect((await h.call('GET', `/api/plans/${agreed}/build`)).status).toBe(200);
+      expect((await h.call('GET', `/api/plans/${draft}/build`)).status).toBe(500);
+    } finally {
+      parse.mockRestore();
+    }
+    expect((await h.buildView(agreed)).agree).toBeNull();
+  });
+
   it('says nothing of agreeing a plan with no Blueprint yet, and refuses the press by name', async () => {
     const h = await fixture();
     const planId = h.ledger.createPlan({ name: 'Pantry Pal', repo: REPO }, (name) => name === REPO).id;
