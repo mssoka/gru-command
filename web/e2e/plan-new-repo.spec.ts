@@ -132,7 +132,24 @@ function contrast(target: Locator): Promise<number> {
 }
 
 /** GC's note when it can't read the organisations (#805): only the account. */
-const OWNERS_NOTE = "GC can't read your organisations on GitHub, so it offers only your own account. To see them, run `gh auth refresh -h github.com -s read:org`, then check again.";
+/** GC's notes as the page shows them (src/plans/new-repo.ts,
+ * `organisationsOf`; the mock's `note=` serves them word for word): the
+ * sign-in can't read the organisations, its command on a line below; and
+ * GitHub didn't list them just now, with no command. */
+const NOTE_HIDDEN = "GC can't see your organisations on GitHub: gh's sign-in may not read them. To create the repository in one of them, run the line below, then check again.";
+const NOTE_UNLISTED = "GitHub didn't list your organisations just now, so GC offers only mona's own account: check again to see them.";
+
+/** GitHub's 403 at the press for an organisation, in GC's words (`organisationRefusal`). */
+const ORG_REFUSED = "GitHub refused to create pantry-pal in octo-org: gh's sign-in may not create repositories there. An owner of octo-org can allow members to create private repositories, in octo-org's Settings under Member privileges; if octo-org restricts apps or requires single sign-on, grant gh access to it, in your GitHub Settings under Applications → Authorized OAuth Apps → GitHub CLI. Then try again.";
+
+/** The owner each check of the repository asked for: null when it named none. */
+function checkedOwners(page: Page): (string | null)[] {
+  const owners: (string | null)[] = [];
+  page.on('request', (request) => {
+    if (request.url().includes('/build/repository?')) owners.push(new URL(request.url()).searchParams.get('owner'));
+  });
+  return owners;
+}
 
 test.beforeEach(async ({ page }) => {
   await control(page, '/__reset');
@@ -342,23 +359,34 @@ test('on a phone the repository\'s name, its words, the line to run and Try agai
 
 test('who the repository belongs to: the owner picks an organisation, GC checks under it, the focus stays on the picker, and the press carries it (#805)', async ({ page }, info) => {
   await control(page, '/__plan-new-repo?slow=0&ci=off');
-  await control(page, '/__plan-new-repo-owners?orgs=solarity-services,octo-org');
+  await control(page, '/__plan-new-repo-owners?orgs=solarity-services,Zeta-Labs,octo-org');
+  const asked = checkedOwners(page);
   await agreedPlan(page);
   const approve = page.locator('#plan-build .plan-waves__approve');
   const block = approve.locator('.plan-new-repo');
   const pick = block.getByRole('combobox', { name: 'Who the new repository belongs to' });
-  // The account first, then its organisations by name; GC's answer picks the account.
+  // The account first, then its organisations by name, case aside, as GC
+  // sorts them; GC's answer picks the account.
   await expect(pick).toBeVisible();
-  await expect(pick.locator('option')).toHaveText(['mona (your own account)', 'octo-org', 'solarity-services']);
+  await expect(pick.locator('option')).toHaveText(['mona (your own account)', 'octo-org', 'solarity-services', 'Zeta-Labs']);
   await expect(pick).toHaveValue('mona');
+  // Until the owner picks, no check names an owner, a name typed included:
+  // GC's answer is never sent back.
+  const sentence = block.locator('#plan-new-repo-sentence');
+  await block.locator('#plan-new-repo-name').fill('pantry-pal-2');
+  await expect(sentence).toHaveText('GC will create a private repository, pantry-pal-2, on GitHub as mona, when you approve.');
+  await block.locator('#plan-new-repo-name').fill('pantry-pal');
+  await expect(sentence).toHaveText('GC will create a private repository, pantry-pal, on GitHub as mona, when you approve.');
+  expect(asked.length).toBeGreaterThan(2);
+  expect(asked.every((owner) => owner === null)).toBe(true);
   await expect(block.locator('.plan-new-repo__owner-field')).toContainText('Belongs to');
   await expect(block.locator('#plan-new-repo-sentence')).toHaveText('GC will create a private repository, pantry-pal, on GitHub as mona, when you approve.');
   // Chosen from the keyboard: Approve's redraw moves the block, and a real
   // browser drops the focus of a node it moves; the page gives it back.
   await pick.focus();
-  const asked = page.waitForRequest((request) => request.url().includes('/build/repository?') && new URL(request.url()).searchParams.get('owner') === 'octo-org');
+  const picked = page.waitForRequest((request) => request.url().includes('/build/repository?') && new URL(request.url()).searchParams.get('owner') === 'octo-org');
   await pick.selectOption('octo-org');
-  expect(new URL((await asked).url()).searchParams.get('name')).toBe('pantry-pal');
+  expect(new URL((await picked).url()).searchParams.get('name')).toBe('pantry-pal');
   await expect(block.locator('#plan-new-repo-sentence')).toHaveText('GC will create a private repository, pantry-pal, on GitHub under octo-org, as mona, when you approve.');
   await expect(approve.locator('.plan-waves__why-wait')).toHaveText('');
   await expect(pick).toBeFocused();
@@ -414,12 +442,12 @@ for (const [width, height, name] of [[1440, 900, 'desktop'], [390, 844, 'phone']
     }
     // GC can't read the organisations: the account only, no picker, and GC's
     // note with the line to run; Approve goes all the same.
-    await control(page, `/__plan-new-repo-owners?orgs=&note=${encodeURIComponent(OWNERS_NOTE)}`);
+    await control(page, '/__plan-new-repo-owners?orgs=octo-org&note=hidden');
     for (const theme of ['dark', 'light'] as const) {
       if (theme === 'light') await page.evaluate(() => { localStorage.removeItem('gru-theme'); });
       await page.reload();
       await openBuild(page);
-      await expect(block.locator('#plan-new-repo-owners-note .plan-new-repo__owners-note-words')).toHaveText("GC can't read your organisations on GitHub, so it offers only your own account. To see them, run the line below, then check again.");
+      await expect(block.locator('#plan-new-repo-owners-note .plan-new-repo__owners-note-words')).toHaveText(NOTE_HIDDEN);
       await expect(block.locator('#plan-new-repo-owners-note .plan-new-repo__terminal-line')).toHaveText('gh auth refresh -h github.com -s read:org');
       await expect(block.locator('.plan-new-repo__owner-field')).toBeHidden();
       await expect(block.locator('#plan-new-repo-sentence')).toHaveText('GC will create a private repository, pantry-pal, on GitHub as mona, when you approve.');
@@ -430,5 +458,84 @@ for (const [width, height, name] of [[1440, 900, 'desktop'], [390, 844, 'phone']
       await shot(page, info, `owner-note-${name}-${theme}`);
       await block.screenshot({ path: info.outputPath('new-repo', `owner-note-${name}-${theme}-block.png`) });
     }
+    // GitHub didn't list them just now: GC's note names no command, and
+    // Check again stands under it (A4); pressed, GC reads the list again.
+    await control(page, '/__plan-new-repo-owners?orgs=octo-org&note=unlisted');
+    for (const theme of ['light', 'dark'] as const) {
+      if (theme === 'dark') await page.evaluate(() => { localStorage.setItem('gru-theme', 'dark'); });
+      await page.reload();
+      await openBuild(page);
+      await expect(block.locator('#plan-new-repo-owners-note')).toHaveText(NOTE_UNLISTED);
+      await expect(block.locator('#plan-new-repo-owners-note .plan-new-repo__terminal')).toHaveCount(0);
+      await expect(block.locator('.plan-new-repo__owner-field')).toBeHidden();
+      await expect(approve.locator('.plan-waves__why-wait')).toHaveText('');
+      await expect(block.getByRole('button', { name: 'Check again' })).toBeVisible();
+      if (width === 390) expect((await block.getByRole('button', { name: 'Check again' }).boundingBox())!.height).toBeGreaterThanOrEqual(44);
+      expect(await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)).toBeLessThanOrEqual(0);
+      await shot(page, info, `owner-note-unlisted-${name}-${theme}`);
+      await block.screenshot({ path: info.outputPath('new-repo', `owner-note-unlisted-${name}-${theme}-block.png`) });
+    }
+    await control(page, '/__plan-new-repo-owners?orgs=octo-org');
+    await block.getByRole('button', { name: 'Check again' }).click();
+    await expect(block.locator('#plan-new-repo-owners-note')).toBeHidden();
+    await expect(block.getByRole('button', { name: 'Check again' })).toBeHidden();
+    await expect(block.locator('.plan-new-repo__owner-field')).toBeVisible();
+    await expect(pick.locator('option')).toHaveText(['mona (your own account)', 'octo-org']);
+    await page.evaluate(() => { localStorage.removeItem('gru-theme'); });
   });
 }
+
+test('a press GitHub refused in an organisation, then a reload: GC remembers the organisation, the page shows it without sending it back, and Try again goes there (#805, A2)', async ({ page }) => {
+  await control(page, '/__plan-new-repo?slow=0');
+  await control(page, '/__plan-new-repo-owners?orgs=octo-org,solarity-services');
+  await agreedPlan(page);
+  const approve = page.locator('#plan-build .plan-waves__approve');
+  const block = approve.locator('.plan-new-repo');
+  const pick = block.locator('#plan-new-repo-owner');
+  await pick.selectOption('octo-org');
+  await expect(block.locator('#plan-new-repo-sentence')).toHaveText('GC will create a private repository, pantry-pal, on GitHub under octo-org, as mona, when you approve.');
+  // GitHub answers 403: nothing made, GC's words, Approve says Try again.
+  await control(page, `/__plan-new-repo-fail?step=remote&words=${encodeURIComponent(ORG_REFUSED)}`);
+  await approve.locator('.plan-waves__go').click();
+  await expect(block.locator('.plan-new-repo__failure-words')).toHaveText(ORG_REFUSED);
+  await expect(approve.locator('.plan-waves__go')).toHaveText('Try again');
+  // The owner fixes octo-org's settings and comes back to a fresh page.
+  const asked = checkedOwners(page);
+  await page.reload();
+  await openBuild(page);
+  await expect(block.locator('#plan-new-repo-sentence')).toHaveText('GC will create a private repository, pantry-pal, on GitHub under octo-org, as mona, when you approve.');
+  await expect(pick).toHaveValue('octo-org');
+  expect(asked.length).toBeGreaterThan(0);
+  expect(asked.every((owner) => owner === null)).toBe(true);
+  await expect(approve.locator('.plan-waves__go')).toHaveText('Try again');
+  const press = page.waitForRequest((request) => request.method() === 'POST' && request.url().endsWith('/build/approve'));
+  await approve.locator('.plan-waves__go').click();
+  expect((await press).postDataJSON().repository).toEqual({ name: 'pantry-pal', host: 'github.com', owner: 'octo-org' });
+  await expect(page.locator('#plan-build .plan-waves__approved')).toContainText('The build plan for Pantry Pal was approved.');
+});
+
+test('a repository GC started in an organisation is pinned there: after a reload no choice and no note, GC finishes it there (#805, A1)', async ({ page }) => {
+  await control(page, '/__plan-new-repo?slow=0');
+  await control(page, '/__plan-new-repo-owners?orgs=octo-org,solarity-services');
+  await agreedPlan(page);
+  const approve = page.locator('#plan-build .plan-waves__approve');
+  const block = approve.locator('.plan-new-repo');
+  await block.locator('#plan-new-repo-owner').selectOption('octo-org');
+  await expect(block.locator('#plan-new-repo-sentence')).toHaveText('GC will create a private repository, pantry-pal, on GitHub under octo-org, as mona, when you approve.');
+  // The push fails once GitHub has it: it stays there, under octo-org.
+  await control(page, `/__plan-new-repo-fail?step=push&words=${encodeURIComponent('git took too long to push to the new repository on GitHub: Try again.')}`);
+  await approve.locator('.plan-waves__go').click();
+  await expect(block.locator('.plan-new-repo__stays')).toBeVisible();
+  // GitHub doesn't list the organisations just now: under a pin, GC offers
+  // the pinned owner alone and says nothing about the list.
+  await control(page, '/__plan-new-repo-owners?orgs=octo-org,solarity-services&note=unlisted');
+  await page.reload();
+  await openBuild(page);
+  await expect(block.locator('#plan-new-repo-sentence')).toHaveText('GC will finish the private repository pantry-pal it started on GitHub under octo-org, as mona, when you approve.');
+  await expect(block.locator('.plan-new-repo__owner-field')).toBeHidden();
+  await expect(block.locator('#plan-new-repo-owners-note')).toBeHidden();
+  const press = page.waitForRequest((request) => request.method() === 'POST' && request.url().endsWith('/build/approve'));
+  await approve.locator('.plan-waves__go').click();
+  expect((await press).postDataJSON().repository).toEqual({ name: 'pantry-pal', host: 'github.com', owner: 'octo-org' });
+  await expect(page.locator('#plan-build .plan-waves__approved')).toContainText('The build plan for Pantry Pal was approved.');
+});

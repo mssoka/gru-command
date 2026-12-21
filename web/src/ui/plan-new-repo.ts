@@ -44,9 +44,14 @@ export class NewRepoBlock {
   /** The owner changed the name: GC's suggestion no longer replaces it. */
   private typed = false;
   private host: string | null = null;
-  /** Who it belongs to: the owner's pick, or GC's answer once it gave one;
-   * null on a host not checked yet, and with a GC from before #805. */
+  /** Who it belongs to, as the owner picked it in the picker; null until
+   * they pick, and on another host. Only a pick is sent: GC's own answer is
+   * never sent back, so GC keeps choosing its remembered owner (#805, A2). */
   private owner: string | null = null;
+  /** The owner GC's last answer named: its remembered owner, the account,
+   * or the pick; null when it refused the owner asked (A1), and from a GC
+   * before #805. */
+  private answered: string | null = null;
   /** The pickers' choices as GC last gave them: they stay while a name is
    * checked, so a picker keeps its place and the focus. Another host
    * forgets the owners, which are that host's. */
@@ -91,6 +96,7 @@ export class NewRepoBlock {
       this.host = this.hostPick.value;
       // Each host has its own owners: GC answers with that host's.
       this.owner = null;
+      this.answered = null;
       this.owners = [];
       this.note = null;
       this.checkNow();
@@ -136,8 +142,8 @@ export class NewRepoBlock {
     this.draw();
   }
 
-  /** The repository the press creates, under the owner GC's last check
-   * named; null while the name can't be used. */
+  /** The repository the press creates, under the owner GC's last ready
+   * check named; null while the name can't be used. */
   choice(): { readonly name: string; readonly host: string; readonly owner?: string } | null {
     return repoChoice(this.input.value, this.state);
   }
@@ -193,8 +199,7 @@ export class NewRepoBlock {
         if (this.disposed || asked !== this.asked) return;
         this.state = { kind: 'checked', check };
         if (this.host === null && check.host !== null) this.host = check.host;
-        const owner = check.owner ?? null;
-        if (this.owner === null && owner !== null) this.owner = owner;
+        this.answered = check.owner ?? null;
         this.hosts = check.hosts;
         this.owners = ownersOf(check);
         this.note = ownersNoteOf(check);
@@ -227,20 +232,24 @@ export class NewRepoBlock {
 
   private drawOwners(): void {
     const owners = this.owners;
-    const { shown, listed } = ownerPicked(owners, this.owner);
+    // The owner's pick while GC checks it, else the owner GC named.
+    const named = this.owner ?? this.answered;
+    const { shown, listed } = ownerPicked(owners, named);
     this.ownerField.hidden = !shown;
-    const key = shown ? JSON.stringify([owners, this.owner]) : null;
+    const key = shown ? JSON.stringify([owners, named]) : null;
     if (key === this.ownersDrawn) return;
     this.ownersDrawn = key;
     const options = shown ? owners.map((choice) => {
       const option = el('option', '', ownerLabel(choice));
       option.value = choice.owner;
-      option.selected = choice.owner === this.owner;
+      option.selected = choice.owner === named;
       return option;
     }) : [];
-    if (shown && !listed && this.owner !== null) {
-      const gone = el('option', '', this.owner);
-      gone.value = this.owner;
+    if (shown && !listed) {
+      // Refused: the owner picked stays, greyed; GC's own refused choice,
+      // which its answer doesn't name, is a blank to choose from.
+      const gone = el('option', '', named ?? 'Choose who it belongs to');
+      gone.value = named ?? '';
       gone.disabled = true;
       gone.selected = true;
       options.unshift(gone);
@@ -288,8 +297,8 @@ export class NewRepoBlock {
       this.noteSaid = note;
       this.ownersNote.replaceChildren(...(note === null ? [] : commandWords(note, 'plan-new-repo__owners-note-words')));
     }
-    // Once the owner did what GC asked: check again.
-    const asks = (state.kind === 'checked' && !state.check.ready && commandsIn(state.check.words).length > 0) || commandsIn(note ?? '').length > 0;
+    // Once the owner did what GC asked: check again (#805, A4).
+    const asks = (state.kind === 'checked' && !state.check.ready && asksToCheckAgain(state.check.words)) || (note !== null && asksToCheckAgain(note));
     this.recheck.hidden = busy || !(state.kind === 'unchecked' || asks);
     // While GC creates it: the step it is on.
     const step = creating?.step ?? (this.approving ? 'check' : null);
@@ -326,11 +335,17 @@ export class NewRepoBlock {
 }
 
 /** The owner picker: shown when there is a choice (#805), and when GC
- * refused the owner picked, so another can be chosen. An owner GC no longer
- * offers stays picked, greyed, so any choice is a change. */
+ * refused the owner (its answer then names none, A1), so another can be
+ * chosen. A refused owner stays picked, greyed, so any choice is a change. */
 function ownerPicked(owners: readonly { readonly owner: string }[], owner: string | null): { readonly shown: boolean; readonly listed: boolean } {
   const listed = owner !== null && owners.some((choice) => choice.owner === owner);
-  return { shown: owners.length >= 2 || (owners.length > 0 && owner !== null && !listed), listed };
+  return { shown: owners.length >= 2 || (owners.length > 0 && !listed), listed };
+}
+
+/** GC's words ask the owner to check again once they did something: they
+ * say so (#805, A4), or name a command to run. */
+function asksToCheckAgain(words: string): boolean {
+  return commandsIn(words).length > 0 || /\bcheck again\b/iu.test(words);
 }
 
 /** GC's words, a command it names between backticks shown as code. */
