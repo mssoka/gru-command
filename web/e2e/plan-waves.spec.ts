@@ -33,6 +33,15 @@ async function say(page: Page, text: string, version: number): Promise<void> {
 
 /** Pantry Pal agreed with Margo, its build plan ready: version 4. */
 async function agreedPlan(page: Page): Promise<string> {
+  await draftPlan(page);
+  await say(page, 'Yes, I agree with all of it.', 4);
+  await buildChapter(page);
+  return new URL(page.url()).pathname;
+}
+
+/** Pantry Pal at version 3: a draft with its build plan and no card
+ * waiting, which the owner can agree on the page (#808). */
+async function draftPlan(page: Page): Promise<void> {
   await page.goto('/');
   await page.locator('#pair-token').fill(MOCK_TOKEN);
   await page.locator('#pair-submit').click();
@@ -54,9 +63,6 @@ async function agreedPlan(page: Page): Promise<string> {
   // The last answer wakes Margo on her own: version 3 is drawn from it.
   await expect(page.locator('#plan-doc-title')).toHaveText('Blueprint · version 3');
   await expect(page.locator('#plan-turn')).toHaveText('ready');
-  await say(page, 'Yes, I agree with all of it.', 4);
-  await buildChapter(page);
-  return new URL(page.url()).pathname;
 }
 
 /** The Blueprint at its Build plan chapter, where the waves are (owner
@@ -163,6 +169,46 @@ test('FOR YOU says the build plan is ready; Approve says what GC does, ticks hol
   await page.goto('/');
   await expect(page.locator('#board-owner .board-band__head')).toBeVisible();
   await expect(page.locator('#board-owner .board-owner__row--plan-build')).toHaveCount(1);
+});
+
+test('a draft the owner can agree: FOR YOU and the end card say it waits for them, Agree the Blueprint in the Approve box, then Approve live in the same box and the approval goes through (#808)', async ({ page }) => {
+  await control(page, '/__plan-build-repo?name=pantry-pal');
+  await draftPlan(page);
+  // FOR YOU says the Blueprint waits for the owner to agree it, counted as
+  // the build plan to approve is.
+  const row = forYouRow(page, 'agree');
+  await expect(row.locator('.plan-fy__title')).toHaveText('The Blueprint for Pantry Pal waits for you to agree it');
+  await expect(row).toHaveAttribute('data-tone', 'ready');
+  await expect(page.locator('#plan-fy-headline')).toHaveText('1 thing waits on you in Pantry Pal');
+  await expect(page.locator('#plan-picker option:checked')).toHaveText('Pantry Pal · 1 for you');
+
+  // The end card says it too, in place of "Nothing waits on you", with the
+  // way there.
+  await buildChapter(page);
+  await page.locator('#plan-chapter-next').click();
+  const waiting = page.locator('#plan-end-waiting');
+  await expect(waiting).toHaveText('The Blueprint waits for you to agree it.Go to Agree');
+  await waiting.getByRole('button', { name: 'Go to Agree' }).click();
+  const approve = page.locator('#plan-build .plan-waves__approve');
+  const agree = approve.getByRole('button', { name: 'Agree the Blueprint' });
+  await expect(agree).toBeFocused();
+  await expect(approve.locator('.plan-waves__why-wait')).toHaveText('This is a draft: agree the Blueprint first, then approve its build plan.');
+  const go = approve.locator('[data-focus="approve"]');
+  await expect(go).toHaveAttribute('aria-disabled', 'true');
+
+  // Agreed from the keyboard: GC writes version 4 and starts no turn of
+  // Margo's; Approve, live in the same box, takes the focus.
+  await page.keyboard.press('Enter');
+  await expect(page.locator('#plan-doc-title')).toHaveText('Blueprint · version 4');
+  await expect(approve.getByRole('button', { name: 'Agree the Blueprint' })).toHaveCount(0);
+  await expect(go).not.toHaveAttribute('aria-disabled', 'true');
+  await expect(go).toBeFocused();
+  await expect(approve).toHaveClass(/is-ready/u);
+  await expect(page.locator('#plan-build .plan-waves__state')).toHaveCount(0);
+  await expect(page.locator('#plan-turn')).toHaveText('ready');
+  await expect(forYouRow(page, 'agree')).toHaveCount(0);
+  await go.click();
+  await expect(page.locator('#plan-build .plan-waves__approved')).toHaveText(APPROVED_ALL);
 });
 
 test('once approved the standing band says so and folds the Blueprint to the build plan; a heist begun is Being built, nothing moving under the pointer; Read the Blueprint has no Finish; a new draft opens the walk (owner 2026-12-20)', async ({ page }) => {
