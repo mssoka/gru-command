@@ -292,7 +292,7 @@ const PINS: Record<string, number> = {
   'interrupted-dispatch.test.ts': 28,
   'job-amendments.test.ts': 13,
   'job-verify-scopes.test.ts': 47,
-  'job-stop.test.ts': 57,
+  'job-stop.test.ts': 58,
   'job-token.test.ts': 10,
   'lan-phone-raw-client.test.ts': 6,
   'lane-lifecycle.test.ts': 112,

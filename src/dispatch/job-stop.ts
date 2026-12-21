@@ -113,6 +113,9 @@ export interface JobStopDeps {
   /** Called when a later pass proves the stop (or the owner resumed):
    * the producer-side incident is settled, never left ringing. */
   readonly notifyResolved?: (jobId: string) => void;
+  /** Called when a pass this service started itself (a re-proof) failed
+   * outright: no caller awaits it, so nobody else would tell the owner. */
+  readonly notifyFailed?: (jobId: string, error: unknown) => void;
   /** Test seam; {@link JOB_STOP_ADMISSION_WAIT_MS} otherwise. */
   readonly admissionWaitMs?: number;
   readonly log: Log;
@@ -249,13 +252,13 @@ export class JobExecutionStop {
    * still-parked lane's stop again. While a pass runs, its own cancels settle
    * things too, so only what it has already read counts, and is read again
    * after it. During shutdown nothing starts; the next boot re-proves. */
-  async residueSettled(jobId: string, kind: ResidueKind): Promise<void> {
+  residueSettled(jobId: string, kind: ResidueKind): void {
     const reads = this.passReads.get(jobId);
     if (reads !== undefined) {
       if (reads.done.has(kind)) reads.missed = true;
       return;
     }
-    await this.recheck(jobId, `${kind} work the last stop pass may have named settled`);
+    this.recheckLogged(jobId, `${kind} work the last stop pass may have named settled`);
   }
 
   private async recheck(jobId: string, reason: string): Promise<void> {
@@ -269,6 +272,11 @@ export class JobExecutionStop {
   private recheckLogged(jobId: string, reason: string): void {
     void this.recheck(jobId, reason).catch((error: unknown) => {
       this.deps.log('error', 'job execution stop re-proof failed', { job: jobId, error: describe(error) });
+      try {
+        this.deps.notifyFailed?.(jobId, error);
+      } catch (notifyError) {
+        this.deps.log('error', 'job stop: re-proof failure notice failed', { job: jobId, error: describe(notifyError) });
+      }
     });
   }
 
@@ -712,9 +720,7 @@ export function watchParkedJobs(deps: JobStopWatcherDeps): () => void {
     if (jobId === null) return;
     const settled = RESIDUE_SETTLING_KINDS.get(event.kind);
     if (settled !== undefined) {
-      void deps.stop.residueSettled(jobId, settled).catch((error: unknown) => {
-        deps.log('error', 'job execution stop re-proof failed', { job: jobId, error: describe(error) });
-      });
+      deps.stop.residueSettled(jobId, settled);
       return;
     }
     if (event.kind !== 'job.status') return;

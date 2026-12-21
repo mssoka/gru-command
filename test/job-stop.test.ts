@@ -101,6 +101,7 @@ function fixture(opts: {
     ...(opts.wired !== true ? {} : {
       notifyUnproven: (outcome) => incidents.open(outcome.jobId, jobStopUnprovenNotice(outcome)),
       notifyResolved: incidents.resolve,
+      notifyFailed: (jobId, error) => incidents.open(jobId, jobStopFailedNotice(jobId, error)),
     }),
     ...(opts.admissionWaitMs === undefined ? {} : { admissionWaitMs: opts.admissionWaitMs }),
     ...(opts.notifyUnproven === undefined ? {} : { notifyUnproven: opts.notifyUnproven }),
@@ -537,7 +538,7 @@ describe('job execution stop (issue #455)', () => {
 
   it('watches park transitions and escalates a failed pass', async () => {
     const bus = new EventBus({});
-    const stop = { stop: vi.fn(async () => { throw new Error('ledger unavailable'); }), residueSettled: vi.fn(async () => {}) };
+    const stop = { stop: vi.fn(async () => { throw new Error('ledger unavailable'); }), residueSettled: vi.fn() };
     const notifyFailed = vi.fn();
     const log = vi.fn();
     const unsubscribe = watchParkedJobs({ bus, stop, notifyFailed, log });
@@ -1223,6 +1224,32 @@ describe('job stop residue that settles without a restart (issue #810)', () => {
       // The pass over the ended hold never rang the owner.
       expect(f.ledger.listJobEventsByKinds(JOB, ['job.status'])).toHaveLength(4);
       expect(f.db.handle.prepare("SELECT COUNT(*) AS n FROM notifications WHERE kind LIKE 'job-stop-unproven%'").get()).toEqual({ n: 0 });
+    } finally {
+      f.close();
+    }
+  });
+
+  it('tells the owner when the fresh pass after a re-park fails outright', async () => {
+    const handle = fakeHandle('minion-f', 'ceased');
+    // The registry fails for the second pass only: the one after the re-park.
+    const live = { values: () => {
+      if (eventStates(f.ledger).filter((state) => state === 'requested').length > 1) throw new Error('registry unavailable');
+      return new Map([['f', handle]]).values();
+    } };
+    const f: Fixture = fixture({
+      wired: true,
+      agents: [{ id: 'minion-f', state: 'idle' }],
+      liveHandles: live as unknown as ReadonlyMap<string, AgentHandle>,
+    });
+    try {
+      const release = f.ledger.beginJobAdmission(JOB, REQUEST);
+      const pass = f.stop.stop(REASON);
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      f.ledger.setJobStatus(JOB, 'working');
+      f.ledger.setJobStatus(JOB, 'parked');
+      release();
+      expect((await pass).state).toBe('unproven');
+      await vi.waitFor(() => expect(f.cards()[0]?.detail).toContain('registry unavailable'));
     } finally {
       f.close();
     }

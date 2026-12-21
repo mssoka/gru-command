@@ -1816,6 +1816,7 @@ async function main(): Promise<number> {
   // from the hold: a producer whose cessation cannot be proven stays
   // `unproven` rather than being reported stopped.
   const stopIncidents = jobStopIncidents({ ledger, notifications });
+  const notifyStopFailed = (jobId: string, error: unknown): void => stopIncidents.open(jobId, jobStopFailedNotice(jobId, error));
   const jobExecutionStop = new JobExecutionStop({
     ledger,
     handles: { list: () => registry.listHandles() },
@@ -1823,6 +1824,7 @@ async function main(): Promise<number> {
     reviews: wave,
     notifyUnproven: (outcome) => stopIncidents.open(outcome.jobId, jobStopUnprovenNotice(outcome)),
     notifyResolved: stopIncidents.resolve,
+    notifyFailed: notifyStopFailed,
     // Issue #559: the stop pass cancels the job's scheduled verification
     // through the verification service. `state.verify` is read lazily and is
     // safe to: the service is assigned far below, before this stop pass can
@@ -1843,7 +1845,7 @@ async function main(): Promise<number> {
   watchParkedJobs({
     bus,
     stop: jobExecutionStop,
-    notifyFailed: (jobId, error) => stopIncidents.open(jobId, jobStopFailedNotice(jobId, error)),
+    notifyFailed: notifyStopFailed,
     log: (level, msg, fields) => logger.log(level, msg, fields),
   });
   // Notification-driven re-arms share Perkins' current-candidate writer
