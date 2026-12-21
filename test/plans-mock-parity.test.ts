@@ -754,9 +754,9 @@ describe('the mock agree press against GC (#808)', () => {
     const mockView = (await call<{ build: Record<string, unknown> }>('GET', `/api/plans/${mockId}/build`)).build;
     const realView = await h.buildView(realId) as unknown as Record<string, unknown>;
     expect([mockView['revision'], realView['revision']]).toEqual([drawn['revision'], drawn['revision']]);
-    // Its steps still wait on those cards, so it must be drawn again too.
-    const version = `Version ${String(drawn['revision'])} of Pantry Pal`;
-    expect(realView['agree']).toEqual({ ready: false, words: `${version} was drawn before your answers to “Where does the list live?” and “How do you two sign in?”: agree the next version Margo writes from them. ${version} does not fit the plan as it stands now, so it can't be agreed as it is: ask Margo to write it again, then agree that.` });
+    // Its steps still wait on those cards, so it must be drawn again too,
+    // but the owner is told only to agree the version Margo writes next.
+    expect(realView['agree']).toEqual({ ready: false, words: `Version ${String(drawn['revision'])} of Pantry Pal was drawn before your answers to “Where does the list live?” and “How do you two sign in?”: agree the next version Margo writes from them.` });
     expect(mockView['agree']).toEqual(realView['agree']);
     const mockRefusal = await attempt('POST', `/api/plans/${mockId}/blueprint/agree`, press(mockView));
     const realRefusal = await h.call('POST', `/api/plans/${realId}/blueprint/agree`, press(realView));

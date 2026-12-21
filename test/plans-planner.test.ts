@@ -10,6 +10,7 @@ import { LedgerApi } from '../src/ledger/api.js';
 import { LedgerDb } from '../src/ledger/db.js';
 import { PlanError, type PlanQuestion, type PlanRecord } from '../src/ledger/plans.js';
 import { buildPlannerPrompt, createPlanner, PLANNER_ANSWER_QUIET_MS, PLANNER_IMAGES_TURN_MAX_BYTES, PLAN_ROOM_OWNER, staleAnswers, type PlannerLedger, type PlanStreamEvent } from '../src/plans/planner.js';
+import { agreeStanding } from '../src/plans/build-rules.js';
 import type { AgentHandle, PromptOptions, PromptTurnVerdict, RuntimeEvent, RuntimeEventListener } from '../src/runtime/types.js';
 import { planOwnerMediaDir, writeOwnerMediaFile, writePictureFile } from '../src/plans/picture-store.js';
 import { filmLabel, filmPictureDescription, filmPictures } from '../src/plans/film.js';
@@ -1854,6 +1855,118 @@ describe('the planner wakes on owner answers', () => {
     await f.planner.idle();
     expect(f.session().prompts).toHaveLength(3);
     expect(f.talk(id).at(-1)).toEqual(['notice', 'Margo has not drawn your latest answer into the plan yet. Try again when you are ready.']);
+  });
+
+  // #808 A6: answers that alone hold a draft's agreement are owed to her.
+  const buildDraft = (what = 'A list.'): Record<string, unknown> => doc(what, {
+    requirements: [{ id: 'R1', text: 'Both people see the same list.' }],
+    build: { heists: [{ key: 'shared-list', title: 'Shared list', goal: 'Both phones show one list.', verify: 'Add milk on one phone and see it on the other.', covers: ['R1'] }] },
+  });
+  const standing = (f: ReturnType<typeof fixture>, id: string): string => agreeStanding(f.ledger.planBlueprintAgreeable(id)).kind;
+  const onlyYou = (revision: number, key: string): string => `Revision ${revision} of the Blueprint was drawn before the answer to "${key}". The owner cannot agree it on the Plan page until you write the Blueprint again from it: redrawn, or sent again unchanged if it already says what was decided. Ending your turn without writing it leaves the owner nothing to agree.`;
+
+  it('owes her the answers that alone hold a draft\'s agreement: turns that follow by themselves after one that wrote nothing, the retry row after the limit, until she writes the Blueprint again, unchanged or redrawn (#808 A6)', async () => {
+    const f = fixture();
+    const id = f.start('Pantry Pal', 'pantry');
+    f.ledger.recordPlanBlueprint(id, { document: buildDraft() }, at(0));
+    f.ledger.askPlanQuestions(id, [openCard('one')]);
+    let write: (() => void) | null = null;
+    f.session().script = (session) => {
+      if (write !== null) {
+        f.ledger.plannerReadsPlan(id);
+        write();
+      }
+      session.say('Noted.');
+      return OK;
+    };
+    choose(f, id, 'one');
+    await f.planner.idle();
+    // The answer's turn and the two that follow by themselves: none wrote it.
+    expect(f.session().prompts).toHaveLength(3);
+    for (const prompt of f.session().prompts) expect(prompt).toContain(onlyYou(1, 'one'));
+    expect(f.talk(id).at(-1)).toEqual(['notice', 'Margo has not drawn your latest answer into the plan yet. Try again when you are ready.']);
+    // Read, and still owed: the count the page's retry row shows.
+    expect(f.ledger.plannerUnreadOwnerAnswers(id)).toEqual([]);
+    expect(f.ledger.plannerOwedAnswers(id).map((question) => question.key)).toEqual(['one']);
+    expect(standing(f, id)).toBe('held');
+    // Sent again unchanged: the same version, drawn from the answer now.
+    write = () => { f.ledger.recordPlanBlueprint(id, { document: buildDraft() }); };
+    f.planner.retry(id);
+    await f.planner.idle();
+    expect(f.session().prompts).toHaveLength(4);
+    expect(f.ledger.getPlanView(id).blueprint?.revision).toBe(1);
+    expect(f.ledger.plannerOwedAnswers(id)).toEqual([]);
+    expect(standing(f, id)).toBe('ready');
+    expect(refusal(() => { f.planner.retry(id); }).code).toBe('nothing_owed');
+    // A changed answer, redrawn by the turn it wakes: nothing follows.
+    write = () => { f.ledger.recordPlanBlueprint(id, { document: buildDraft('A list on both phones.') }); };
+    f.ledger.answerPlanQuestion(id, 'one', { answer: { kind: 'text', text: 'On both phones.' }, cardRevision: 1 }, 'owner', at(2));
+    await f.planner.idle();
+    expect(f.session().prompts).toHaveLength(5);
+    expect(f.session().prompts[4]).toContain(onlyYou(1, 'one'));
+    expect(f.ledger.getPlanView(id).blueprint?.revision).toBe(2);
+    expect(f.ledger.plannerOwedAnswers(id)).toEqual([]);
+    expect(standing(f, id)).toBe('ready');
+  });
+
+  it('owes her a card she settled herself after writing the draft, which only the owner\'s wait could clear (#808 A6)', async () => {
+    const f = fixture();
+    const id = f.start('Pantry Pal', 'pantry');
+    f.ledger.recordPlanBlueprint(id, { document: buildDraft() }, at(0));
+    f.ledger.askPlanQuestions(id, [openCard('one')]);
+    let turn = 0;
+    f.session().script = (session) => {
+      turn += 1;
+      f.ledger.plannerReadsPlan(id);
+      f.ledger.recordPlanBlueprint(id, { document: buildDraft('A list for two.') });
+      // The owner said it in the conversation: she records it after writing.
+      if (turn === 1) f.ledger.answerPlanQuestion(id, 'one', { answer: { kind: 'your-call' }, note: 'both of us use it', cardRevision: 1 }, 'planner', at(2));
+      session.say('Noted.');
+      return OK;
+    };
+    f.planner.say(id, { text: 'Go on: both of us use it.' });
+    await f.planner.idle();
+    // The follow-up turn sends version 2 again unchanged, drawn from it now.
+    expect(f.session().prompts).toHaveLength(2);
+    expect(f.session().prompts[0]).not.toContain('cannot agree it on the Plan page');
+    expect(f.session().prompts[1]).toContain(onlyYou(2, 'one'));
+    expect(f.ledger.getPlanView(id).blueprint?.revision).toBe(2);
+    expect(f.ledger.plannerOwedAnswers(id)).toEqual([]);
+    expect(standing(f, id)).toBe('ready');
+  });
+
+  it('owes her nothing new for an answer since the newest version when a card still waits, the version is agreed, or it has no build plan (#808 A6)', async () => {
+    const f = fixture();
+    const plans = [
+      { name: 'Card open', document: buildDraft(), cards: ['one', 'two'] },
+      { name: 'Agreed', document: buildDraft(), cards: ['one'], agreed: true },
+      { name: 'No build plan', document: doc('A list.'), cards: ['one'] },
+    ].map((plan) => {
+      const id = f.start(plan.name, 'pantry');
+      f.ledger.recordPlanBlueprint(id, { document: plan.document }, at(0));
+      f.ledger.askPlanQuestions(id, plan.cards.map(openCard));
+      f.ledger.answerPlanQuestion(id, 'one', { answer: { kind: 'your-call' }, cardRevision: 1 }, 'owner', at(1), { wake: false });
+      if (plan.agreed === true) {
+        f.ledger.recordPlanBlueprint(id, { document: { ...plan.document, shape: 'agreed' } }, at(2));
+        f.ledger.answerPlanQuestion(id, 'one', { answer: { kind: 'text', text: 'On both phones.' }, cardRevision: 1 }, 'owner', at(3), { wake: false });
+      }
+      return id;
+    });
+    f.session().script = (session) => {
+      session.say('Noted.');
+      return OK;
+    };
+    for (const id of plans) {
+      expect(f.ledger.getPlanView(id).questions.find((question) => question.key === 'one')?.changedSinceBlueprint).toBe(true);
+      f.planner.say(id, { text: 'Go on.' });
+      await f.planner.idle();
+    }
+    // One turn each, read and ended well with nothing written: none follows.
+    expect(f.session().prompts).toHaveLength(3);
+    for (const [at, id] of plans.entries()) {
+      expect(f.session().prompts[at]).not.toContain('cannot agree it on the Plan page');
+      expect(f.ledger.plannerOwedAnswers(id)).toEqual([]);
+    }
   });
 });
 

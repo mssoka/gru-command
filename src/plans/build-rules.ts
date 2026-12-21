@@ -710,6 +710,27 @@ export function agreeStanding(read: AgreeRead | null): AgreeStanding {
   return held ? { kind: 'held', draft: read } : { kind: 'ready', draft: read };
 }
 
+/** What `answersOnlyMargoDraws` reads of a draft: its holds, all but
+ * `redraw` (#808 A6). An `AgreeRead` is one; GC's ledger makes one from
+ * the plan's view without parsing the draft (`agreeWaitOf`). */
+export type AgreeWait = Pick<AgreeDraft, 'shape' | 'archived' | 'cards' | 'notes' | 'noBuildPlan' | 'answersSince'>;
+
+/** The answers owed to Margo because they alone hold the agreement (#808
+ * A6): ordinary cards answered since the newest version, that version a
+ * draft with its build plan, and no card or note holding it. The owner can
+ * do nothing but wait for her: only a version she writes, redrawn or sent
+ * again unchanged, can be agreed. A draft that must be redrawn as well
+ * stays in it: the owner is told to wait for that same version. The keys,
+ * in the plan's card order; none when anything else holds or nothing
+ * does. GC owes her a turn for them (`plannerOwedAnswers`), and the page's
+ * retry row counts them. */
+export function answersOnlyMargoDraws(read: AgreeWait | Pick<AgreeRead, 'shape'> | null): readonly string[] {
+  if (read === null || read.shape !== 'drafting') return [];
+  const draft = read as AgreeWait;
+  if (draft.archived || draft.noBuildPlan || draft.cards.length > 0 || draft.notes.length > 0) return [];
+  return draft.answersSince;
+}
+
 /** Why the owner can't agree version `revision` yet: the code of the first
  * rule that holds, the one the owner can act on first, and the words of
  * every rule that holds, so no second refusal comes as a surprise. Null
@@ -735,7 +756,9 @@ export function agreeRefusal(planName: string, revision: number, holds: AgreeHol
   if (holds.noBuildPlan) {
     said.push({ code: 'agree_no_build_plan', words: `Version ${revision} of ${planName} has no build plan yet: ask ${PLANNER} to write one, then agree it.` });
   }
-  if (holds.redraw) {
+  // The version she writes from the answers since is the one to agree:
+  // one instruction, not "ask her" beside "wait for her" (#808 A2).
+  if (holds.redraw && holds.answersSince.length === 0) {
     said.push({ code: 'agree_redraw', words: `Version ${revision} of ${planName} does not fit the plan as it stands now, so it can't be agreed as it is: ask ${PLANNER} to write it again, then agree that.` });
   }
   const first = said[0];

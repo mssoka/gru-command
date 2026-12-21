@@ -916,6 +916,32 @@ export function agreeBlocks(doc: Pick<BlueprintDocument, 'build'>, context: Pick
   return { cards, notes: context.openNotes ?? [], noBuildPlan: doc.build === null };
 }
 
+/** A plan view's draft as `answersOnlyMargoDraws` (src/plans/build-rules.ts)
+ * reads it, without parsing it: the same holds as `planBlueprintAgreeable`'s
+ * but `redraw`, with each card's `changedSinceBlueprint` (the same notion,
+ * against the same knowledge) as `answersSince`. Null without a format-2
+ * version. */
+export function agreeWaitOf(view: {
+  readonly plan: { readonly status: string };
+  readonly blueprint: BlueprintRevision | null;
+  readonly questions: readonly (BlueprintCardRef & { readonly changedSinceBlueprint: boolean })[];
+  readonly notes: readonly { readonly id: string; readonly status: string }[];
+}): AgreeWaitRead | null {
+  if (view.blueprint?.format !== 2) return null;
+  const { document } = view.blueprint;
+  if (document.shape === 'agreed') return { shape: 'agreed' };
+  const openNotes = view.notes.filter((note) => note.status === 'sent').map((note) => note.id);
+  return {
+    shape: 'drafting',
+    archived: view.plan.status === 'archived',
+    ...agreeBlocks(document, { cards: view.questions, openNotes }),
+    answersSince: view.questions.filter((question) => drawnInTheFlow(question) && question.changedSinceBlueprint).map((question) => question.key),
+  };
+}
+
+/** `agreeWaitOf`'s answer: an agreed version, or a draft's holds but `redraw`. */
+export type AgreeWaitRead = { readonly shape: 'agreed' } | (AgreeBlocks & { readonly shape: 'drafting'; readonly archived: boolean; readonly answersSince: readonly string[] });
+
 /** The Blueprint's flow: the flow's own rules, and each step's plan fields
  * against the plan's cards, assumptions and requirements, checked in the
  * step's turn so the problems keep their order. */
