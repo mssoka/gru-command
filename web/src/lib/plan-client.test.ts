@@ -175,6 +175,19 @@ describe('PlanClient routes', () => {
     ]);
   });
 
+  it('agrees the version read as the owner, on the Plan page, and refuses an answer without the version GC wrote (#808)', async () => {
+    const replies: unknown[] = [{ revision: 4 }, {}, { revision: 0 }];
+    const { client: c, calls } = client(() => ok(replies.shift()));
+    expect(await c.agreeBlueprint(plan.id, { revision: 3, sha256: 'a'.repeat(64) })).toEqual({ revision: 4 });
+    for (let i = 0; i < 2; i += 1) {
+      await expect(c.agreeBlueprint(plan.id, { revision: 3, sha256: 'a'.repeat(64) })).rejects.toMatchObject({ code: 'plan_failed', message: 'GC answered the agreement without the version it wrote.' });
+    }
+    expect(calls[0] && [calls[0].method, calls[0].url, calls[0].body]).toEqual(['POST', `https://gc.local:7777/api/plans/${plan.id}/blueprint/agree`, { surface: 'plan-room', revision: 3, sha256: 'a'.repeat(64) }]);
+    // A refusal carries GC's code and words.
+    const refused = client(() => ok({ error: 'agree_cards_waiting', detail: '“Where does the list live?” waits for your answer: answer it, then agree the Blueprint.' }, 409));
+    await expect(refused.client.agreeBlueprint(plan.id, { revision: 3, sha256: 'a'.repeat(64) })).rejects.toMatchObject({ code: 'agree_cards_waiting', status: 409, message: '“Where does the list live?” waits for your answer: answer it, then agree the Blueprint.' });
+  });
+
   it('defaults to https and speaks http only when told the page is not secure', async () => {
     const secure = client(() => ok({ plans: [] }));
     await secure.client.list();

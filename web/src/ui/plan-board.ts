@@ -34,7 +34,7 @@ import type { PlanBuildApproveInput, PlanBuildApprovedJson, PlanBuildJson } from
 import type { PlanCardJson, PlanCardOptionJson, PlanQuestionJson } from '../lib/plan-deck.js';
 import { approvalEffect, blockedTicks, buildFactsOf, tickKind } from '../../../src/plans/build-rules.js';
 import { DEFAULT_BUILD_HEIST_PROFILE } from '../../../src/plans/profile-names.js';
-import { approveBoardLabel, boardReleases, boardOptionOrder, boardWait } from '../lib/plan-board.js';
+import { BOARD_AGREE_FIRST_WORDS, approveBoardLabel, boardReleases, boardOptionOrder, boardWait } from '../lib/plan-board.js';
 import { el } from './dom.js';
 import { openModal, type ModalHandle } from './modal.js';
 import type { PictureTile } from './plan-pictures.js';
@@ -505,7 +505,8 @@ export function mountPlanBoard(root: HTMLElement, options: PlanBoardOptions): Pl
     if (build === null || build.sha256 === null || buildPlan === null || current.document === null) return empty('Reading the newest build plan…');
     if (build.revision !== current.revision) return empty('Reading the newest version…');
     if (build.status?.summary.unreadable === true) return empty('GC can\'t tell how this build stands: ask Gru to look into it.');
-    if (build.shape !== 'agreed') return empty('This is a draft: agree the Blueprint with Margo first, then approve its build plan.');
+    // A GC that offers the press (#808) has the owner agree on the build plan.
+    if (build.shape !== 'agreed') return empty(build.agree !== undefined && build.agree !== null ? BOARD_AGREE_FIRST_WORDS : 'This is a draft: agree the Blueprint with Margo first, then approve its build plan.');
     if (build.repo === null) return empty(`${current.planName} has no repository yet: name it on the build plan's waves view, then approve the board.`);
     if ((build.notesWaiting ?? []).length > 0) {
       const notes = build.notesWaiting;

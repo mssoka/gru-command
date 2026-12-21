@@ -262,7 +262,34 @@ export type PlanBuildDroppedJson = BuildDropped;
  * hand it over, typed by the one shape the server exports. `status` is what
  * each heist is now; a GC from before the status function sends none, and
  * the page then knows only what was approved. */
-export type PlanBuildJson = Omit<BuildView, 'newRepository'> & { readonly newRepository?: PlanNewRepositoryJson | null };
+export type PlanBuildJson = Omit<BuildView, 'newRepository' | 'agree'> & {
+  readonly newRepository?: PlanNewRepositoryJson | null;
+  /** Whether the owner can agree the latest version on the page (#808).
+   * Null when there is no Blueprint document, or the latest version is
+   * agreed; absent from a GC from before the press, and the page then
+   * looks and behaves as it did. */
+  readonly agree?: PlanBuildAgreeJson | null;
+};
+
+/** The build view's `agree` (#808): `ready` with no words, or GC's sentence
+ * saying why not and what to do. The page never works the rules out. */
+export interface PlanBuildAgreeJson {
+  readonly ready: boolean;
+  readonly words: string | null;
+}
+
+/** What the owner agrees (`POST /api/plans/:id/blueprint/agree`): the
+ * version they read, named as the approval names it. */
+export interface PlanBlueprintAgreeInput {
+  readonly revision: number;
+  readonly sha256: string;
+}
+
+/** GC's answer to the press: the agreed version it wrote, or had written
+ * for that version already. */
+export interface PlanBlueprintAgreedJson {
+  readonly revision: number;
+}
 
 /** The step GC is on while it creates a plan's repository. */
 export type PlanRepoStep = 'check' | 'folder' | 'commit' | 'remote' | 'private' | 'push' | 'config' | 'manage';
@@ -585,6 +612,24 @@ export class PlanClient {
       ...(input.profiles === undefined ? {} : { profiles: input.profiles }),
       ...(input.decision === undefined ? {} : { decision: { key: input.decision.key, optionId: input.decision.optionId, note: input.decision.note, cardRevision: input.decision.cardRevision } }),
     });
+  }
+
+  /** The owner agrees the version they read on the Plan page (#808): GC
+   * writes the next version itself, that document unchanged with `shape:
+   * "agreed"`, and starts no planner turn. Refusals carry GC's words
+   * (`build_stale`, `planner_working`, `agree_cards_waiting`,
+   * `agree_notes_waiting`, `agree_no_build_plan`, …). */
+  async agreeBlueprint(planId: string, input: PlanBlueprintAgreeInput): Promise<PlanBlueprintAgreedJson> {
+    const reply = await this.request<unknown>('POST', `/${encodeURIComponent(planId)}/blueprint/agree`, {
+      surface: 'plan-room',
+      revision: input.revision,
+      sha256: input.sha256,
+    });
+    const revision = typeof reply === 'object' && reply !== null ? (reply as { readonly revision?: unknown }).revision : undefined;
+    if (typeof revision !== 'number' || !Number.isSafeInteger(revision) || revision < 1) {
+      throw new PlanClientError('plan_failed', 'GC answered the agreement without the version it wrote.', 502);
+    }
+    return { revision };
   }
 
   /** One board's published snapshots, answers and approvals, newest 20

@@ -627,6 +627,8 @@
   font-weight: 800;
   line-height: 1.3;
 }
+.plan-standing__head:focus { outline: none; }
+.plan-standing__head:focus-visible { outline: 3px solid var(--ink); outline-offset: 2px; }
 .plan-standing__version { color: var(--muted); font-size: 14px; font-weight: 700; }
 .plan-standing__stopped.pp-chip {
   border: var(--outline-thin);
@@ -1006,6 +1008,11 @@
 .plan-chapter__end-row[data-tone='calm'] { border-left-color: var(--done); }
 /* Each thing the build waits on, named on a line of its own with its way there. */
 .plan-chapter__end-item { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; flex: 1 1 100%; }
+/* On a phone the way there wraps under its words at the left, as "Answer
+   the deck" does in the same box, never pushed to the right. */
+@media (max-width: 640px) {
+  .plan-chapter__end-item > .plan-chapter__spacer { display: none; }
+}
 .plan-chapter__end-go { display: flex; flex-wrap: wrap; gap: 10px; }
 .plan-page .pp-btn.plan-chapter__again { background: var(--work); color: var(--on-state); }
 

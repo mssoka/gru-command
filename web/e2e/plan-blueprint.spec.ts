@@ -195,8 +195,11 @@ test('the build plan says what runs first and why the others wait, which questio
     'Waits on your answer.', 'Waits on your answer.', 'Waits on your answer.',
     'Waits for Shared list, which waits on your answer.', 'Waits for Shared list, which waits on your answer.',
   ]);
-  // Approve waits, saying why in the order GC refuses: this plan has no repository yet.
-  await expect(build.locator('.plan-waves__why-wait')).toHaveText("Pantry Pal has no repository yet, so its build can't start.");
+  // The draft can't be agreed while its cards wait (#808): Agree the
+  // Blueprint is off with GC's words under it, and Approve beside it waits.
+  await expect(build.locator('.plan-waves__why-wait')).toHaveText('“Where does the list live?” and “How do you two sign in?” wait for your answers: answer them, then agree the Blueprint.');
+  await expect(build.locator('[data-focus="agree"]')).toHaveAttribute('aria-disabled', 'true');
+  await expect(build.locator('[data-focus="approve"]')).toHaveAttribute('aria-disabled', 'true');
 
   // Her picks locked in: the last answer leaves no card waiting, so Margo
   // wakes on her own and redraws version 3 from them.
@@ -212,8 +215,12 @@ test('the build plan says what runs first and why the others wait, which questio
   await expect(build.locator('.plan-waves__card')).toHaveCount(5);
   await expect(holds).toHaveCount(0);
   await expect(build.locator('.plan-waves__state')).toHaveText('A draft: Margo can still change it until you agree the Blueprint.');
+  // Nothing waits now: Agree the Blueprint can be pressed (#808).
+  await expect(build.locator('.plan-waves__why-wait')).toHaveText('This is a draft: agree the Blueprint first, then approve its build plan.');
+  await expect(build.locator('[data-focus="agree"]')).not.toHaveAttribute('aria-disabled', 'true');
 
-  // She redraws from the answers, and the owner agrees: nothing holds it.
+  // She redraws from the answers, and the owner agrees in the chat, which
+  // still works: nothing holds it.
   await page.locator('#plan-input').fill('Yes, I agree with all of it.');
   await page.locator('#plan-send').click();
   await expect(page.locator('#plan-doc-title')).toHaveText('Blueprint · version 4');

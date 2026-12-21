@@ -14,6 +14,7 @@ import type { Heist } from '../../src/intake/types.js';
 import { createJobTokenAuthority, jobTokenRouteGate } from '../../src/job-token.js';
 import { LedgerApi } from '../../src/ledger/api.js';
 import { LedgerDb } from '../../src/ledger/db.js';
+import { createBuildStatusReader } from '../../src/plans/build-status-reader.js';
 import { createBuildHandoff, type BuildView } from '../../src/plans/build-handoff.js';
 import { planBuildCapture } from '../../src/plans/build-slice.js';
 import { createPlanServer } from '../../src/plans/server.js';
@@ -46,6 +47,9 @@ export function git(cwd: string, ...args: string[]): string {
 
 export async function handoffFixture(options: {
   readonly previewTimeoutMs?: number;
+  /** Serve the plans' build status (`GET /api/plans`' `build`, the build
+   * view's `status`) from GC's reader, as the service wires it. */
+  readonly status?: true;
   readonly gameDev?: { readonly repos: readonly string[]; readonly profileChoices: readonly TaskProfileChoice[] };
 } = {}) {
   const gameRepos = options.gameDev?.repos ?? [];
@@ -94,8 +98,9 @@ export async function handoffFixture(options: {
   const turn = { busy: null as string | null, thinking: null as string | null };
   // The FEED as main.ts posts to it: a row in the ledger, heard on the bus.
   const notifications = new NotificationCenter({ ledger, bus });
-  const feed = (): readonly { id: string; title: string }[] =>
-    ledger.listNotifications({}).filter((row) => row.kind === 'plan-build-approved').map((row) => ({ id: row.id, title: row.title }));
+  const feedOf = (kind: string): readonly { id: string; title: string }[] =>
+    ledger.listNotifications({}).filter((row) => row.kind === kind).map((row) => ({ id: row.id, title: row.title }));
+  const feed = (): readonly { id: string; title: string }[] => feedOf('plan-build-approved');
   const failures = { feed: false };
   const logs: { readonly level: string; readonly msg: string; readonly fields: Record<string, unknown> | undefined }[] = [];
   // GC's managed repositories, as a config reload may change them.
@@ -106,7 +111,7 @@ export async function handoffFixture(options: {
     busy: () => turn.busy,
     notify: (row) => {
       if (failures.feed) throw new Error('the FEED row could not be written');
-      notifications.post({ id: row.id, kind: 'plan-build-approved', routing: 'fyi', severity: 'info', title: row.title });
+      notifications.post({ id: row.id, kind: row.kind, routing: 'fyi', severity: 'info', title: row.title });
     },
     previewTimeoutMs: options.previewTimeoutMs ?? 30_000,
     ...(options.gameDev === undefined ? {} : {
@@ -118,6 +123,13 @@ export async function handoffFixture(options: {
     log: (level, msg, fields) => { logs.push({ level, msg, fields }); },
   });
   const jobTokens = createJobTokenAuthority();
+  const status = options.status === true
+    ? createBuildStatusReader({
+      ledger, bus, repoPath: (name) => repos.pathOf(name), workflow: () => intake.workflow(),
+      // As the service wires it: the same game-dev repositories as the hand-off's.
+      ...(gameRepos.length > 0 ? { isGameRepo: (repo: string) => gameRepos.includes(repo) } : {}),
+    })
+    : null;
   const plans = createPlanServer({
     config: { auth: { token: TOKEN }, managedRepos: [REPO], dataDir, ...(gameRepos.length > 0 ? { gameDev: { repos: [...gameRepos] } } : {}) },
     ledger,
@@ -130,6 +142,7 @@ export async function handoffFixture(options: {
       subscribe: () => () => {},
     },
     build,
+    ...(status === null ? {} : { status }),
     jobTokens,
     helpers: {
       searchAvailable: false,
@@ -153,7 +166,7 @@ export async function handoffFixture(options: {
     res.end('{}');
   });
   await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
-  cleanups.push(() => { plans.dispose(); server.close(); pipeline.dispose(); db.close(); rmSync(root, { recursive: true, force: true }); });
+  cleanups.push(() => { plans.dispose(); status?.dispose(); server.close(); pipeline.dispose(); db.close(); rmSync(root, { recursive: true, force: true }); });
   const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
   const call = async (method: string, path: string, body?: unknown, auth: string | null = TOKEN): Promise<Reply> => {
     const response = await fetch(`${base}${path}`, {
@@ -198,7 +211,17 @@ export async function handoffFixture(options: {
     const view = await buildView(planId);
     return call('POST', `/api/plans/${planId}/build/approve`, { surface: 'plan-room', revision: view.revision, sha256: view.sha256, selected, blueprintFile: true, ...overrides }, auth);
   };
-  return { root, repoPath, base, db, bus, ledger, pipeline, room, intake, approval, dispatch, turn, repos, logs, get feed() { return feed(); }, failures, build, jobTokens, call, raw, agreedPlan, buildView, approve, gameRepos };
+  /** The owner presses Agree the Blueprint on the version the build view
+   * shows (#808). */
+  const agree = async (planId: string, overrides: Record<string, unknown> = {}, auth: string | null = TOKEN): Promise<Reply> => {
+    const view = await buildView(planId);
+    return call('POST', `/api/plans/${planId}/blueprint/agree`, { surface: 'plan-room', revision: view.revision, sha256: view.sha256, ...overrides }, auth);
+  };
+  return {
+    root, repoPath, base, db, bus, ledger, pipeline, room, intake, approval, dispatch, turn, repos, logs,
+    get feed() { return feed(); }, get agreedFeed() { return feedOf('plan-blueprint-agreed'); },
+    failures, build, jobTokens, call, raw, agreedPlan, buildView, approve, agree, gameRepos,
+  };
 }
 
 

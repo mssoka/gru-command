@@ -43,6 +43,9 @@ export interface PlanStandingFacts {
   readonly heists: readonly { readonly state: HeistState }[];
   /** The versions approvals handed over (`approvals`). */
   readonly approvals: readonly { readonly revision: number }[];
+  /** GC says the newest version, a draft, can be agreed on the page now
+   * (#808): it waits for the owner, not for Margo. */
+  readonly agreeable?: boolean;
 }
 
 export interface PlanStandingView {
@@ -53,11 +56,14 @@ export interface PlanStandingView {
   /** The newest version is newer than the newest approval's and not agreed:
    * Margo is drafting a change. */
   readonly changing: boolean;
+  /** Changing, and the draft can be agreed now: it waits for the owner to
+   * agree it (#808). */
+  readonly toAgree: boolean;
   /** The newest version an approval handed over; null in `open`. */
   readonly approvedVersion: number | null;
 }
 
-const OPEN: PlanStandingView = { standing: 'open', moreToApprove: false, changing: false, approvedVersion: null };
+const OPEN: PlanStandingView = { standing: 'open', moreToApprove: false, changing: false, toAgree: false, approvedVersion: null };
 
 /** States in which a handed-over heist has not begun: it waits for others,
  * or for a minion. */
@@ -70,10 +76,12 @@ export function planStanding(facts: PlanStandingFacts): PlanStandingView {
   const handed = facts.heists.filter((heist) => heist.state !== 'planned');
   const standing: PlanStanding = allMerged(build) ? 'built' : handed.every((heist) => NOT_BEGUN.has(heist.state)) ? 'approved' : 'building';
   const approvedVersion = facts.approvals.length === 0 ? null : Math.max(...facts.approvals.map((approval) => approval.revision));
+  const changing = approvedVersion !== null && facts.blueprintRevision > approvedVersion && facts.shape !== 'agreed';
   return {
     standing,
     moreToApprove: build.approvable === true,
-    changing: approvedVersion !== null && facts.blueprintRevision > approvedVersion && facts.shape !== 'agreed',
+    changing,
+    toAgree: changing && facts.agreeable === true,
     approvedVersion,
   };
 }
@@ -144,8 +152,12 @@ export interface StandingWords {
    * approval." (Partly approved: "3 of 5 heists are with the minions;
    * nothing has started yet. 2 wait for your approval."). */
   readonly approve: string | null;
-  /** "Margo is drafting version 4. The minions keep building what you approved." */
+  /** "Margo is drafting version 4. The minions keep building what you
+   * approved."; or, once that draft can be agreed, "Version 4 is a draft
+   * that waits for you to agree it. …" (#808). */
   readonly changing: string | null;
+  /** The changing line is about the owner's agreement: Go to Agree beside it. */
+  readonly toAgree: boolean;
   /** "1 stopped, 2 held" (coral): FOR YOU lists what waits, not the band. */
   readonly stopped: string | null;
 }
@@ -179,9 +191,12 @@ export function standingWords(facts: StandingWordsFacts): StandingWords {
       : left === 0
         ? waits
         : `${build.total - left} of ${heists(build.total)} ${build.total - left === 1 ? 'is' : 'are'} approved. ${waits}`;
+  const meanwhile = view.standing === 'built' ? 'What you approved stays built.' : 'The minions keep building what you approved.';
   const changing = !view.changing
     ? null
-    : `${PLANNER_NAME} is drafting version ${facts.blueprintRevision}. ${view.standing === 'built' ? 'What you approved stays built.' : 'The minions keep building what you approved.'}`;
+    : view.toAgree
+      ? `Version ${facts.blueprintRevision} is a draft that waits for you to agree it. ${meanwhile}`
+      : `${PLANNER_NAME} is drafting version ${facts.blueprintRevision}. ${meanwhile}`;
   return {
     tone: view.standing === 'building' ? 'work' : 'done',
     headline: partly ? 'Partly approved' : view.standing === 'approved' ? 'Plan approved' : view.standing === 'building' ? 'Being built' : 'Built',
@@ -190,6 +205,7 @@ export function standingWords(facts: StandingWordsFacts): StandingWords {
     done: offer !== null,
     approve,
     changing,
+    toAgree: view.toAgree,
     stopped: buildStoppedWords(build),
   };
 }

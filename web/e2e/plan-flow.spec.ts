@@ -54,17 +54,23 @@ async function blueprintPane(page: Page): Promise<void> {
   if (await page.locator('#plan-show-doc').isVisible()) await page.locator('#plan-show-doc').click();
 }
 
-/** Margo's two cards answered and her turn over: nothing waits in the
- * plan, and FOR YOU above the room is its one thin dashed line. Back at How
- * it works after her new version. */
+/** Margo's two cards answered, her turn over, and the draft she drew from
+ * them agreed on the page (#808): with no repository yet, nothing waits in
+ * the plan, and FOR YOU above the room is its one thin dashed line. Back at
+ * How it works after her new version. */
 async function nothingWaits(page: Page): Promise<void> {
   await answerQuestions(page);
   const layer = page.locator('#plan-deck-layer');
   await layer.getByRole('button', { name: 'Lock it in' }).click();
   await layer.getByRole('button', { name: 'Lock it in' }).click();
   await layer.locator('.plan-deck__card--end').getByRole('button', { name: 'Done' }).click();
-  await expect(page.locator('#plan-for-you')).toHaveAttribute('data-state', 'clear');
   await expect(page.locator('#plan-turn')).toHaveText('ready');
+  // The one thing left is the draft to agree.
+  await expect(forYouRow(page, 'agree')).toHaveCount(1);
+  await page.locator('#plan-tab-build').click();
+  await page.locator('#plan-build').getByRole('button', { name: 'Agree the Blueprint' }).click();
+  await expect(page.locator('#plan-build .plan-waves__state')).toHaveCount(0);
+  await expect(page.locator('#plan-for-you')).toHaveAttribute('data-state', 'clear');
   await page.locator('#plan-tab-flow').click();
   await expect(page.locator('#plan-flow')).toBeVisible();
 }
@@ -452,6 +458,9 @@ test('in its chapter the drawing fills the free height, keeping its shape, so it
   // At 1440 by 900 it was drawn a little over half size (7px words) with
   // half the chapter empty under it: now it fills that height, words at
   // their own size or near it, and the whole diagram is in the chapter.
+  // The drawing fits the chapter again once FOR YOU has folded to its thin
+  // line after the agreement (#808): a frame or two under load.
+  await expect.poll(async () => (await chapterDrawing(page)).freeUnder, 'no half-empty chapter under it').toBeLessThanOrEqual(8);
   const at1440 = await chapterDrawing(page);
   expect(at1440.scale, 'drawn near full size').toBeGreaterThanOrEqual(0.95);
   expect(at1440.scale).toBeLessThanOrEqual(1.1);

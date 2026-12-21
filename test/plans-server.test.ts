@@ -657,6 +657,7 @@ describe('plan routes', () => {
   const failingBuild = (limits: { fail: boolean }): PlanServerOptions['build'] => ({
     view: () => { throw new IntakeError('intake_invalid_plan', DASHED, 409); },
     approve: () => { throw new IntakeError('intake_storage_error', 'the plan\'s capture has no part step-hold', 500); },
+    agree: () => { throw new Error('no agreeing in this test'); },
     limits: () => { if (limits.fail) throw new Error('the limits could not be measured'); return []; },
     repository: () => { throw new Error('no repository in this test'); },
   });
@@ -1111,7 +1112,7 @@ describe('plan routes', () => {
       '    pipeline,',
       '    repoPath: live.repoPath,',
       '    busy: () => plannerBusy(),',
-      "    notify: (row) => { notifications.post({ id: row.id, kind: 'plan-build-approved', routing: 'fyi', severity: 'info', title: row.title }); },",
+      "    notify: (row) => { notifications.post({ id: row.id, kind: row.kind, routing: 'fyi', severity: 'info', title: row.title }); },",
       '    log: (level, msg, fields) => logger.log(level, msg, fields),',
       '    newRepo,',
       '    gameDev: {',
@@ -1171,6 +1172,7 @@ describe('plan routes', () => {
       '      return { baseUrl: `http://${dialHost(state.handle.host)}:${state.handle.port}`, configPath: configPathFor(config.instanceDir) };',
       '    },',
       '    buildLimits: (planId) => buildHandoff.limits(planId),',
+      '    approvable: (plan) => buildStatus.status(plan)?.summary.approvable === true,',
       '    pendingTurnPlans: () => ledger.plansWithPendingPlannerTurns(),',
       '    dataDir: config.dataDir,',
       '    log: (level, msg, fields) => logger.log(level, msg, fields),',

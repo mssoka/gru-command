@@ -51,6 +51,8 @@ import {
 } from '../lib/plan-blueprint.js';
 import {
   PlanClientError,
+  type PlanBlueprintAgreedJson,
+  type PlanBlueprintAgreeInput,
   type PlanBlueprintJson,
   type PlanBlueprintRevisionJson,
   type PlanBuildApprovedJson,
@@ -88,6 +90,9 @@ export interface BlueprintResearchTarget {
  * in and the plan was read again, and rejects with the route's refusal (a
  * `PlanClientError`, e.g. `blueprint_changed`) after reading it again. */
 export interface BlueprintActions {
+  /** The way to Ask her again under Margo's conversation, while the page
+   * offers it for answers she owes (#808 A6); on a phone her pane first. */
+  goAskAgain?(): void;
   /** Keep an assumption as it reads in `revision`; no turn. */
   keep(key: string, revision: number): Promise<void>;
   /** Star a parked idea, or take the star off; no turn. */
@@ -123,6 +128,12 @@ export interface BlueprintActions {
    * again after it, approved or refused; a refusal rejects with the route's
    * `PlanClientError`. A page that hands nothing over leaves it out. */
   approveBuild?(input: PlanBuildApproveInput): Promise<PlanBuildApprovedJson>;
+  /** Agree the draft the owner read (`revision`, `sha256`, as Approve names
+   * it, #808): GC writes the next version agreed, and starts no turn of
+   * Margo's. The plan and its build view are read again after it, agreed
+   * or refused; a refusal rejects with the route's `PlanClientError`. A
+   * page or a GC that does not offer it leaves it out. */
+  agreeBlueprint?(input: PlanBlueprintAgreeInput): Promise<PlanBlueprintAgreedJson>;
   /** Before the press, only reading: whether GC can create the plan's
    * repository as `name` (on `host`, or the one GC would choose; under
    * `owner`, or the one GC would choose). A page or a GC that does not
@@ -183,6 +194,13 @@ export interface BlueprintView {
   readonly buildError?: string | null;
   /** Margo's turn of this plan: Approve waits while she works. */
   readonly turn?: BlueprintTurn;
+  /** Margo wakes soon to read answers the owner gave: Agree the Blueprint
+   * waits for the version she draws from them (#808 A1). */
+  readonly answersWake?: boolean;
+  /** The retry row's words while the page offers Ask her again for answers
+   * Margo owes and is not drawing (#808 A6): Agree says them too, with the
+   * way there. Null or absent otherwise. */
+  readonly askAgain?: string | null;
   /** Set by the host for the build part when How it works is drawn: it
    * opens this step's panel in the diagram, puts it in view with the focus
    * in it, and says whether it could. */
@@ -300,8 +318,10 @@ export interface PlanBlueprintHost {
   /** Back to the latest version, an earlier one or What changed? put away;
    * the focus is left where it is (the standing band folds the walk). */
   showLatest(): void;
-  /** Margo's turn changed: the build part says whether Approve waits. */
-  setTurn(turn: BlueprintTurn): void;
+  /** Margo's turn changed, an answer wake was armed or went, or the page
+   * offers Ask her again for answers she owes (`askAgain`, the retry row's
+   * words): the build part says whether Approve and Agree wait. */
+  setTurn(turn: BlueprintTurn, answersWake?: boolean, askAgain?: string | null): void;
   /** The way to Approve, at the latest version: false when there is
    * nothing to approve. */
   showApprove(): boolean;
@@ -596,9 +616,9 @@ export function mountPlanBlueprint(root: HTMLElement, parts: PlanBlueprintParts 
       if (reading.kind !== 'latest') sectionsPart?.showLatest?.();
       return sectionsPart?.showAssumption?.(key) ?? false;
     },
-    setTurn(turn): void {
-      if (last === null || last.turn === turn) return;
-      last = { ...last, turn };
+    setTurn(turn, answersWake = false, askAgain = null): void {
+      if (last === null || (last.turn === turn && (last.answersWake === true) === answersWake && (last.askAgain ?? null) === askAgain)) return;
+      last = { ...last, turn, answersWake, askAgain };
       drawBuild();
     },
   };

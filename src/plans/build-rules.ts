@@ -1,4 +1,4 @@
-import type { BlueprintDocument, BuildHeistProfileName, BuildPlan } from './blueprint-doc.js';
+import type { AgreeDraft, AgreeRead, BlueprintDocument, BuildHeistProfileName, BuildPlan } from './blueprint-doc.js';
 import { BUILD_HEIST_PROFILES } from './profile-names.js';
 import { holdWords, joinNames, type BuildHold } from './build-plan.js';
 import { parseBoardDecision, type PlanBoardDecisionChoice } from './board.js';
@@ -605,7 +605,7 @@ export const BUILD_REFUSAL_WORDS = {
   /** A newer version written while the approval was being made. */
   newVersion: (latest: number): string => `Margo wrote version ${latest} a moment ago: read it, then approve it.`,
   newerApproved: (): string => 'You approved a newer version of this plan since. Open it again.',
-  draft: (planName: string, latest: number): string => `Version ${latest} of ${planName} is still a draft: agree the Blueprint with Margo first, then approve its build plan.`,
+  draft: (planName: string, latest: number): string => `Version ${latest} of ${planName} is still a draft: agree the Blueprint first, on the Plan page or with Margo, then approve its build plan.`,
   noBuildPlan: (planName: string, latest: number): string => `Version ${latest} of ${planName} was agreed before Blueprints carried a build plan: ask Margo to write it again with one, then approve that.`,
   /** While a note the owner sent waits for Margo (`build_not_ready`, `notes`). */
   notesWaiting: (notes: readonly { readonly id: string; readonly on: string }[]): string => {
@@ -640,6 +640,145 @@ export const BUILD_REFUSAL_WORDS = {
   /** GC's record of the plan's build names an entry its queue doesn't have. */
   entryMissing: (entryId: string): string => `GC's record of this plan's build names an entry its queue does not have (${entryId.slice(0, 80)}), so it hands nothing over from this plan. Tell Gru.`,
   previewTooSlow: (planName: string): string => `GC took too long to read ${planName}'s plan for the hand-over, and nothing changed: approve again.`,
+} as const;
+
+// ---------------------------------------------------------------------
+// Agreeing the Blueprint on the Plan page (#808)
+// ---------------------------------------------------------------------
+
+export const AGREE_BODY_FIELDS: readonly string[] = ['surface', 'revision', 'sha256'];
+
+/** The owner's press: the version they read, named as an approval names
+ * it (its number and its build plan's sha256). */
+export interface AgreeBody {
+  readonly revision: number;
+  readonly sha256: string;
+}
+
+/** The press's body, or why the route refuses it, in its words. */
+export function readAgreeBody(body: Readonly<Record<string, unknown>>): AgreeBody | BodyRefusal {
+  const invalid = (words: string): BodyRefusal => ({ code: 'plan_invalid', status: 400, words });
+  if (body['surface'] !== BUILD_SURFACE) return { code: 'build_owner_only', status: 403, words: 'Only the owner agrees the Blueprint, on the Plan page. Tell them it is ready to agree.' };
+  const unknown = Object.keys(body).find((key) => !AGREE_BODY_FIELDS.includes(key));
+  if (unknown !== undefined) return invalid(`the body has an unknown field "${unknown}" (allowed: ${AGREE_BODY_FIELDS.join(', ')})`);
+  const { revision, sha256 } = body;
+  if (typeof revision !== 'number' || !Number.isSafeInteger(revision) || revision < 1) return invalid('revision is the Blueprint version you read, a whole number from 1');
+  if (typeof sha256 !== 'string' || !/^[0-9a-f]{64}$/u.test(sha256)) return invalid('sha256 is the build plan\'s sha256 as the build view gives it: 64 lowercase hex digits');
+  return { revision, sha256 };
+}
+
+export function isAgreeBodyRefusal(read: AgreeBody | BodyRefusal): read is BodyRefusal {
+  return 'code' in read;
+}
+
+/** What keeps the owner from agreeing a version, by an agreed Blueprint's
+ * rules (`agreeBlocks`, src/plans/blueprint-doc.ts), as the owner reads
+ * them: each waiting card by its question, each waiting note by its id and
+ * what it is on. */
+export interface AgreeHolds {
+  readonly cards: readonly string[];
+  readonly notes: readonly { readonly id: string; readonly on: string }[];
+  /** The questions of the cards answered since the version was drawn
+   * (`AgreeDraft.answersSince`). */
+  readonly answersSince: readonly string[];
+  readonly noBuildPlan: boolean;
+  /** The version no longer reads against the plan as it stands now (a step
+   * dashed on a card answered since): Margo writes it again first. */
+  readonly redraw: boolean;
+}
+
+export type AgreeRefusalCode = 'agree_cards_waiting' | 'agree_notes_waiting' | 'agree_answers_since' | 'agree_no_build_plan' | 'agree_redraw';
+
+/** Where the owner's agree of the newest version stands (#808): nothing
+ * to agree (no Blueprint document, or the newest version is agreed), an
+ * archived plan, a draft something keeps back, or ready. */
+export type AgreeStanding =
+  | { readonly kind: 'nothing' }
+  | { readonly kind: 'archived' }
+  | { readonly kind: 'held'; readonly draft: AgreeDraft }
+  | { readonly kind: 'ready'; readonly draft: AgreeDraft };
+
+/** The one answer to "can the owner agree it on the Plan page now?": the
+ * build view's `agree.ready` and the plans' `BuildSummary.agreeable` are
+ * both `kind === 'ready'` of this, so FOR YOU, the counts and the box
+ * never disagree (#808 A3). A planner turn is not part of it (A1): the
+ * press refuses one. */
+export function agreeStanding(read: AgreeRead | null): AgreeStanding {
+  if (read === null || read.shape === 'agreed') return { kind: 'nothing' };
+  if (read.archived) return { kind: 'archived' };
+  const held = read.cards.length > 0 || read.notes.length > 0 || read.answersSince.length > 0 || read.noBuildPlan || read.redraw;
+  return held ? { kind: 'held', draft: read } : { kind: 'ready', draft: read };
+}
+
+/** What `answersOnlyMargoDraws` reads of a draft: its holds, all but
+ * `redraw` (#808 A6). An `AgreeRead` is one; GC's ledger makes one from
+ * the plan's view without parsing the draft (`agreeWaitOf`). */
+export type AgreeWait = Pick<AgreeDraft, 'shape' | 'archived' | 'cards' | 'notes' | 'noBuildPlan' | 'answersSince'>;
+
+/** The answers owed to Margo because they alone hold the agreement (#808
+ * A6): ordinary cards answered since the newest version, that version a
+ * draft with its build plan, and no card or note holding it. The owner can
+ * do nothing but wait for her: only a version she writes, redrawn or sent
+ * again unchanged, can be agreed. A draft that must be redrawn as well
+ * stays in it: the owner is told to wait for that same version. The keys,
+ * in the plan's card order; none when anything else holds or nothing
+ * does. GC owes her a turn for them (`plannerOwedAnswers`), and the page's
+ * retry row counts them. */
+export function answersOnlyMargoDraws(read: AgreeWait | Pick<AgreeRead, 'shape'> | null): readonly string[] {
+  if (read === null || read.shape !== 'drafting') return [];
+  const draft = read as AgreeWait;
+  if (draft.archived || draft.noBuildPlan || draft.cards.length > 0 || draft.notes.length > 0) return [];
+  return draft.answersSince;
+}
+
+/** Why the owner can't agree version `revision` yet: the code of the first
+ * rule that holds, the one the owner can act on first, and the words of
+ * every rule that holds, so no second refusal comes as a surprise. Null
+ * when nothing holds. The route and the build view both say these words. */
+export function agreeRefusal(planName: string, revision: number, holds: AgreeHolds): { readonly code: AgreeRefusalCode; readonly words: string } | null {
+  const said: { readonly code: AgreeRefusalCode; readonly words: string }[] = [];
+  if (holds.cards.length > 0) {
+    const one = holds.cards.length === 1;
+    const questions = joinNames(holds.cards.map((question) => `“${question}”`));
+    said.push({ code: 'agree_cards_waiting', words: `${questions} ${one ? 'waits for your answer' : 'wait for your answers'}: answer ${one ? 'it' : 'them'}, then agree the Blueprint.` });
+  }
+  if (holds.notes.length > 0) {
+    const ids = joinNames(holds.notes.map((note) => note.id));
+    const one = holds.notes.length === 1;
+    const which = one ? `your note ${ids} on ${holds.notes[0]!.on}` : `your notes ${ids}`;
+    said.push({ code: 'agree_notes_waiting', words: `${PLANNER} has not closed ${which} yet: agree once she has, so the Blueprint you agree takes ${one ? 'it' : 'them'} in.` });
+  }
+  if (holds.answersSince.length > 0) {
+    const one = holds.answersSince.length === 1;
+    const questions = joinNames(holds.answersSince.map((question) => `“${question}”`));
+    said.push({ code: 'agree_answers_since', words: `Version ${revision} of ${planName} was drawn before your ${one ? 'answer' : 'answers'} to ${questions}: agree the next version ${PLANNER} writes from ${one ? 'it' : 'them'}.` });
+  }
+  if (holds.noBuildPlan) {
+    said.push({ code: 'agree_no_build_plan', words: `Version ${revision} of ${planName} has no build plan yet: ask ${PLANNER} to write one, then agree it.` });
+  }
+  // The version she writes from the answers since is the one to agree:
+  // one instruction, not "ask her" beside "wait for her" (#808 A2).
+  if (holds.redraw && holds.answersSince.length === 0) {
+    said.push({ code: 'agree_redraw', words: `Version ${revision} of ${planName} does not fit the plan as it stands now, so it can't be agreed as it is: ask ${PLANNER} to write it again, then agree that.` });
+  }
+  const first = said[0];
+  return first === undefined ? null : { code: first.code, words: said.map((item) => item.words).join(' ') };
+}
+
+/** The words of the press's other refusals, and of the line it writes. */
+export const AGREE_WORDS = {
+  plannerWorking: (planName: string): string => `${PLANNER} is working on ${planName} right now. Agree once she has finished, so the Blueprint you agree is the one you read.`,
+  noBlueprint: (planName: string): string => `${planName} has no Blueprint yet, so there is nothing to agree.`,
+  archived: (planName: string): string => `${planName} is archived and takes no more changes.`,
+  noVersion: (planName: string, revision: number, latest: number): string => `${planName} has no version ${revision}: its newest is version ${latest}`,
+  /** A newer version than the one the owner read; `agreed` when it is. */
+  stale: (revision: number, latest: number, agreed: boolean): string => (agreed
+    ? `${PLANNER} wrote version ${latest} after version ${revision}, the one you read, and agreed it: read it, then approve its build plan.`
+    : `${PLANNER} wrote version ${latest} after version ${revision}, the one you read: read version ${latest}, then agree it.`),
+  changed: (latest: number): string => `This is not the build plan of version ${latest} as GC keeps it: read it again, then agree what you see.`,
+  /** The FEED row and the line in the plan's conversation: the version's
+   * history says the owner agreed it, on the page, not the planner. */
+  agreed: (planName: string, from: number, agreed: number): string => `You agreed version ${from} of ${planName} on the Plan page, so GC wrote it as version ${agreed}, agreed.`,
 } as const;
 
 /** What changed between the version the owner read and the newest, heist

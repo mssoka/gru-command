@@ -15,6 +15,7 @@ import type { BuildPlan } from '../../../src/plans/blueprint-doc.js';
 import { buildFactsOf, firstTicks, type BuildViewFacts } from '../../../src/plans/build-rules.js';
 import { formatAge } from './board-time.js';
 import {
+  PLAN_AGREE_ROW_CONSEQUENCE,
   PLAN_BUILD_ROW_CONSEQUENCE,
   PLAN_CONFLICT_ROW_CONSEQUENCE,
   PLAN_ROW_CONSEQUENCE,
@@ -94,7 +95,7 @@ export function countAnnouncement(count: number, planName: string): string {
   return count === 0 ? `Nothing waits on you in ${planNameInText(planName)}.` : `${forYouHeadline(count, planName, false)}.`;
 }
 
-export type BandKind = 'board' | 'questions' | 'conflict' | 'build' | 'repository' | 'pr';
+export type BandKind = 'board' | 'questions' | 'conflict' | 'build' | 'repository' | 'pr' | 'agree';
 
 /** One row of the band, folded to one line: its kind, the sentence in
  * words, its age and its one button. */
@@ -191,6 +192,21 @@ export function bandLine(row: OwnerPlanRow | OwnerPrRow): BandLine {
         tone: 'ready',
         chip: 'Build plan',
         sub: PLAN_BUILD_ROW_CONSEQUENCE,
+        age: { prefix: 'ready ', since: row.ts, suffix: '' },
+        action: 'Open the build plan',
+        hide: 'Hide the build plan',
+        short: 'Open',
+        cardKey: null,
+      };
+    // A draft to agree (#808): green, one step from the owner, as the build
+    // plan to approve is; its button opens the build plan, Agree in view.
+    case 'agree':
+      return {
+        ...base,
+        kind: 'agree',
+        tone: 'ready',
+        chip: 'Blueprint',
+        sub: PLAN_AGREE_ROW_CONSEQUENCE,
         age: { prefix: 'ready ', since: row.ts, suffix: '' },
         action: 'Open the build plan',
         hide: 'Hide the build plan',

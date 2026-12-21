@@ -22,7 +22,8 @@ export interface StandingBandActions {
   readonly toggle: () => void;
   /** The focus into Margo's composer. */
   readonly changePlan: () => void;
-  /** The way to Approve, while more of the Blueprint waits for it. */
+  /** The way to Approve, while more of the Blueprint waits for it; and to
+   * Agree the Blueprint, in the same box, while a draft waits for that (#808). */
   readonly goApprove: () => void;
 }
 
@@ -41,6 +42,7 @@ export class PlanStandingBand {
   readonly root: HTMLElement;
   readonly toggleButton: HTMLButtonElement;
   private readonly mark: HTMLElement;
+  private readonly head: HTMLElement;
   private readonly title: HTMLElement;
   private readonly version: HTMLElement;
   private readonly stopped: HTMLElement;
@@ -49,6 +51,8 @@ export class PlanStandingBand {
   private readonly approveLine: HTMLElement;
   private readonly approveWords: HTMLElement;
   private readonly changingLine: HTMLElement;
+  private readonly changingWords: HTMLElement;
+  private readonly agreeButton: HTMLButtonElement;
   private readonly toggleWords: HTMLElement;
   private readonly voice: HTMLElement;
   /** The plan the band was last drawn for, and its standing then ('open'
@@ -66,6 +70,9 @@ export class PlanStandingBand {
     this.mark.setAttribute('aria-hidden', 'true');
     const head = el('h3', 'plan-standing__head');
     head.id = 'plan-standing-head';
+    // Where the focus goes when a read takes away the way on it was on.
+    head.tabIndex = -1;
+    this.head = head;
     this.title = el('span', 'plan-standing__title');
     this.version = el('span', 'plan-standing__version');
     head.append(this.title, this.version);
@@ -95,6 +102,14 @@ export class PlanStandingBand {
     this.changingLine = el('p', 'plan-standing__line plan-standing__line--changing');
     this.changingLine.id = 'plan-standing-changing';
     this.changingLine.hidden = true;
+    this.changingWords = el('span', 'plan-standing__line-words');
+    // A draft that waits for the owner to agree it (#808): the way there.
+    this.agreeButton = el('button', 'pp-btn plan-sm plan-standing__approve', 'Go to Agree');
+    this.agreeButton.type = 'button';
+    this.agreeButton.id = 'plan-standing-go-agree';
+    this.agreeButton.dataset['focus'] = 'standing:agree';
+    this.agreeButton.addEventListener('click', () => actions.goApprove());
+    this.changingLine.append(this.changingWords);
 
     const acts = el('div', 'plan-standing__acts');
     this.toggleButton = el('button', 'pp-btn pp-btn--secondary plan-sm plan-standing__toggle');
@@ -137,6 +152,7 @@ export class PlanStandingBand {
       return;
     }
     const { words } = state;
+    const focused = document.activeElement instanceof HTMLElement && this.root.contains(document.activeElement) ? document.activeElement : null;
     const arrived = before !== null && before.planId === planId && before.said !== state.said;
     this.root.hidden = false;
     // A labelled region while it is shown.
@@ -156,7 +172,16 @@ export class PlanStandingBand {
     this.approveLine.hidden = words.approve === null;
     this.approveWords.textContent = words.approve ?? '';
     this.changingLine.hidden = words.changing === null;
-    this.changingLine.textContent = words.changing ?? '';
+    this.changingWords.textContent = words.changing ?? '';
+    // On the line only while the draft waits for the owner. Put there once:
+    // appending it again would move it, and the browser drops its focus.
+    if (words.toAgree) {
+      if (this.agreeButton.parentElement !== this.changingLine) this.changingLine.append(this.agreeButton);
+    } else this.agreeButton.remove();
+    // A way on this read took away (Go to Agree once the draft no longer
+    // waits, Go to Approve once nothing does) while it had the focus: the
+    // focus stays in the band, on its heading, never dropped to the page.
+    if (focused !== null && focused !== this.head && (!this.root.contains(focused) || focused.closest('[hidden]') !== null)) this.head.focus({ preventScroll: true });
     this.toggleWords.textContent = state.folded ? 'Read the Blueprint' : 'Fold the Blueprint';
     this.toggleButton.setAttribute('aria-expanded', String(!state.folded));
     if (arrived) this.voice.textContent = [`${words.headline}.`, words.sentence, words.approve, words.changing].filter((part) => part !== null).join(' ');

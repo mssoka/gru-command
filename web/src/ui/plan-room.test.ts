@@ -219,6 +219,8 @@ function harness(options: { path?: string | null; mountDeck?: PlanDeckMount; sto
       blueprintFile: { path: '.gru-command/plans/plan.md', current: false }, approvals: [], mergedBy: 'owner', notesWaiting: [],
     })),
     approveBuild: vi.fn(async (): Promise<PlanBuildApprovedJson> => { throw new PlanClientError('build_not_ready', 'nothing to approve', 409); }),
+    // As GC's route (#808): the next version, agreed.
+    agreeBlueprint: vi.fn(async (_planId: string, input: { revision: number; sha256: string }) => ({ revision: input.revision + 1 })),
     // Archives on the plan as the route does, so a read after it sees it.
     archive: vi.fn(async (planId: string) => {
       const view = views.get(planId)!;
@@ -2233,6 +2235,31 @@ describe('the deck on the Plan room page', () => {
     expect(drawn.at(-1)!.build).toEqual(read);
   });
 
+  it('agrees through the route, reads the plan and its build again, and has BUILD\'s snapshot read again as an approval does; a refusal tells BUILD nothing (#808 A5)', async () => {
+    const drawn: BlueprintView[] = [];
+    const sections = (mount: HTMLElement) => {
+      mount.append(document.createElement('p'));
+      return { update: (view: BlueprintView) => { drawn.push(view); }, dispose: vi.fn() };
+    };
+    const h = harness({ blueprintParts: { sections } });
+    h.client.build.mockResolvedValue({
+      planId: PLAN, revision: 3, shape: 'drafting', sha256: 'b'.repeat(64), repo: 'pantry-pal', holds: [], limits: [], heists: [], dropped: [],
+      blueprintFile: { path: '.gru-command/plans/pantry-pal-00000000.md', current: false }, approvals: [], mergedBy: 'owner', notesWaiting: [],
+      agree: { ready: true, words: null },
+    });
+    await h.view.start();
+    const told = vi.fn();
+    h.view.onAnswered(told);
+    const [views, builds] = [h.client.view.mock.calls.length, h.client.build.mock.calls.length];
+    const input = { revision: 3, sha256: 'b'.repeat(64) };
+    await expect(drawn.at(-1)!.actions.agreeBlueprint!(input)).resolves.toEqual({ revision: 4 });
+    expect(h.client.agreeBlueprint).toHaveBeenCalledWith(PLAN, input);
+    expect([h.client.view.mock.calls.length > views, h.client.build.mock.calls.length > builds, told.mock.calls.length]).toEqual([true, true, 1]);
+    h.client.agreeBlueprint.mockRejectedValueOnce(new PlanClientError('planner_working', 'Margo is working on Garden right now.', 409));
+    await expect(drawn.at(-1)!.actions.agreeBlueprint!(input)).rejects.toMatchObject({ code: 'planner_working' });
+    expect(told.mock.calls.length).toBe(1);
+  });
+
   it('gives the Blueprint\'s parts the owner\'s notes and their actions: the tray\'s writes read the plan again with no turn; sending the notes starts one, and its message says it carries them', async () => {
     const drawn: BlueprintView[] = [];
     const sections = vi.fn((mount: HTMLElement) => {
@@ -3069,6 +3096,151 @@ describe('the build in the Plan room', () => {
     expect(h.$('#plan-stage [data-step="build"] .plan-stage__chip').textContent).toBe('all 5 merged');
   });
 
+  it('says on the end card and in FOR YOU that the draft waits to be agreed, with the way there, only while GC says it can be (#808)', async () => {
+    const h = harness();
+    withAgreed(h);
+    const view = h.views.get(PLAN)!;
+    h.views.set(PLAN, { ...view, questions: [], blueprint: { planId: PLAN, revision: 3, createdAt: '2026-12-21T09:00:00.000Z', format: 2, document: { ...agreed, shape: 'drafting' } } });
+    // Nothing handed over yet; the draft as GC's build view says it, its
+    // summary's `agreeable` the same answer as `agree.ready` (#808 A3).
+    const fresh = buildRead({}, PLAN, false);
+    const draft = (agree: PlanBuildJson['agree']): PlanBuildJson => ({
+      ...fresh,
+      shape: 'drafting',
+      approvals: [],
+      heists: fresh.heists.map((heist) => ({ ...heist, handover: 'new' as const, entry: null })),
+      status: {
+        ...fresh.status!,
+        heists: fresh.status!.heists.map((heist) => ({ ...heist, state: 'planned' as const, jobId: null })),
+        summary: { ...fresh.status!.summary, started: false, approvable: false, ...(agree === undefined ? {} : { agreeable: agree?.ready === true }) },
+      },
+      ...(agree === undefined ? {} : { agree }),
+    });
+    /** GC's build view, and BUILD's snapshot that carries its summary: the
+     * row is made from the snapshot, for every plan, never by the page. */
+    const gcSays = async (read: PlanBuildJson): Promise<void> => {
+      h.client.build.mockResolvedValue(read);
+      h.stream().onEvent({ type: 'plan' });
+      await h.settle();
+      h.view.setOwnerRows(ownerRowsOf(boardPlanOf(h.views.get(PLAN)!, { build: read.status!.summary })));
+    };
+    h.client.build.mockResolvedValue(draft({ ready: true, words: null }));
+    await h.view.start();
+    // The build view alone makes no row: FOR YOU reads BUILD's rows.
+    h.forYou();
+    expect(h.fyRow('agree')).toBeNull();
+    await gcSays(draft({ ready: true, words: null }));
+    // FOR YOU: one green row, counted, its button opening the build plan.
+    const row = h.fyRow('agree');
+    expect([row?.dataset['tone'], row?.querySelector('.plan-fy__kind')?.textContent, row?.querySelector('.plan-fy__title')?.textContent, row?.querySelector('.plan-fy__act')?.getAttribute('aria-label')])
+      .toEqual(['ready', 'Blueprint', 'The Blueprint for Pantry Pal waits for you to agree it', 'Open the build plan']);
+    expect([h.forYouRoot.dataset['count'], h.text('#plan-fy-headline')]).toEqual(['1', '1 thing waits on you in Pantry Pal']);
+    expect(h.counts.at(-1)?.byPlan.get(PLAN)).toBe(1);
+    // The end card names it, with the way there: Agree, focused.
+    h.$<HTMLButtonElement>('#plan-tab-build').click();
+    h.$<HTMLButtonElement>('#plan-chapter-next').click();
+    expect([h.text('#plan-end-waiting'), h.$('#plan-end-waiting').dataset['tone']]).toEqual(['The Blueprint waits for you to agree it.Go to Agree', 'wait']);
+    h.$<HTMLButtonElement>('#plan-end-waiting button').click();
+    expect([h.$('#plan-chapter-end').hidden, (document.activeElement as HTMLElement).textContent]).toEqual([true, 'Agree the Blueprint']);
+    // GC's view of another version says nothing of this one: version 4 on
+    // screen, the build view still version 3's (its read not in yet, or
+    // failed), which can be agreed. The end card does not name version 3's
+    // agreement as this one's.
+    const three = h.views.get(PLAN)!;
+    h.views.set(PLAN, { ...three, plan: { ...three.plan, blueprintRevision: 4 }, blueprint: { ...three.blueprint!, revision: 4 } as PlanViewJson['blueprint'] });
+    h.stream().onEvent({ type: 'plan' });
+    await h.settle();
+    h.view.setOwnerRows([]);
+    h.$<HTMLButtonElement>('#plan-chapter-next').click();
+    expect(h.text('#plan-end-waiting')).toBe(`Nothing waits on you. ${PLANNER_NAME} carries on with the plan as it is.`);
+    expect(h.$('#plan-end-waiting [data-focus="agree"]')).toBeNull();
+    h.views.set(PLAN, three);
+    await gcSays(draft({ ready: true, words: null }));
+    // A board open does not hold the agreement: the end card names both,
+    // each with its way there (the board itself says to agree first).
+    const board: PlanViewQuestionJson = {
+      ...card('board-layout', 1),
+      card: {
+        kind: 'options', question: 'How should the pantry look?', context: 'Look.', tag: null,
+        options: [{ id: 'list', label: 'A list', consequence: 'One row each.' }, { id: 'grid', label: 'A grid', consequence: 'Cards.' }],
+        recommendedOption: 'list', recommendation: 'A list.', keep: null, board: { releases: [] },
+      },
+    };
+    h.views.set(PLAN, { ...h.views.get(PLAN)!, questions: [board] });
+    await gcSays(draft({ ready: true, words: null }));
+    expect([h.fyRow('board') !== null, h.fyRow('agree') !== null, h.forYouRoot.dataset['count'], h.counts.at(-1)?.byPlan.get(PLAN)]).toEqual([true, true, '2', 2]);
+    h.$<HTMLButtonElement>('#plan-chapter-next').click();
+    expect(h.text('#plan-end-waiting')).toBe('1 question waits on you: How should the pantry look?Answer the deckThe Blueprint waits for you to agree it.Go to Agree');
+    h.$<HTMLButtonElement>('#plan-end-waiting [data-focus="agree"]').click();
+    expect((document.activeElement as HTMLElement).textContent).toBe('Agree the Blueprint');
+    h.views.set(PLAN, { ...h.views.get(PLAN)!, questions: [] });
+
+    // GC says it can't be agreed yet: nothing waits on the owner there.
+    await gcSays(draft({ ready: false, words: 'Margo has not closed your note N1 on R1 yet.' }));
+    expect([h.fyRow('agree'), h.forYouRoot.dataset['count'], h.counts.at(-1)?.byPlan.get(PLAN)]).toEqual([null, '0', undefined]);
+    h.$<HTMLButtonElement>('#plan-chapter-next').click();
+    expect(h.text('#plan-end-waiting')).toBe(`Nothing waits on you. ${PLANNER_NAME} carries on with the plan as it is.`);
+    // A GC from before the press sends no agree and no agreeable: as before.
+    await gcSays(draft(undefined));
+    expect([h.fyRow('agree'), h.text('#plan-end-waiting')]).toEqual([null, `Nothing waits on you. ${PLANNER_NAME} carries on with the plan as it is.`]);
+    // Agreed: the row goes.
+    h.views.set(PLAN, { ...h.views.get(PLAN)!, blueprint: { planId: PLAN, revision: 3, createdAt: 't', format: 2, document: agreed } });
+    await gcSays({ ...draft(null), shape: 'agreed' });
+    expect(h.fyRow('agree')).toBeNull();
+  });
+
+  it('a draft held only by an answer Margo owes and is not drawing: the Agree box and the end card say what the retry row says, each with the way to Ask her again (#808 A6)', async () => {
+    const h = harness();
+    withAgreed(h);
+    const view = h.views.get(PLAN)!;
+    h.views.set(PLAN, { ...view, questions: [], blueprint: { planId: PLAN, revision: 3, createdAt: '2026-12-21T09:00:00.000Z', format: 2, document: { ...agreed, shape: 'drafting' } } });
+    // GC's view of the draft: an answer given since holds it, and GC owes
+    // Margo that answer (`answersOnlyMargoDraws`); her turns ended without
+    // writing the Blueprint again, and no wake is armed.
+    const since = 'Version 3 of Pantry Pal was drawn before your answer to “How do you two sign in?”: agree the next version Margo writes from it.';
+    const fresh = buildRead({}, PLAN, false);
+    const held: PlanBuildJson = {
+      ...fresh,
+      shape: 'drafting',
+      approvals: [],
+      heists: fresh.heists.map((heist) => ({ ...heist, handover: 'new' as const, entry: null })),
+      status: {
+        ...fresh.status!,
+        heists: fresh.status!.heists.map((heist) => ({ ...heist, state: 'planned' as const, jobId: null })),
+        summary: { ...fresh.status!.summary, started: false, approvable: false, agreeable: false },
+      },
+      agree: { ready: false, words: since },
+    };
+    h.client.build.mockResolvedValue(held);
+    h.client.messages.mockResolvedValue({ messages: [], turn: { state: 'idle', partial: '' }, owed: 0, owedAnswers: 1 });
+    await h.view.start();
+    const owes = `${PLANNER_NAME} has not drawn your last answer into the plan yet.`;
+    expect([h.$('#plan-retry').hidden, h.text('.plan-talk__retry-text'), h.$('#plan-retry button').hidden]).toEqual([false, owes, false]);
+    // The Agree box: why, in GC's words, then why no next version comes,
+    // and the way to Ask her again.
+    h.$<HTMLButtonElement>('#plan-tab-build').click();
+    expect(h.text('#plan-build #plan-waves-wait')).toBe(`${since} ${owes}`);
+    expect(h.$('#plan-build .plan-waves__agree-go').getAttribute('aria-disabled')).toBe('true');
+    h.$<HTMLButtonElement>('#plan-build .plan-waves__to-margo').click();
+    expect((document.activeElement as HTMLElement).textContent).toBe('Ask her again');
+    // The end card: not "Nothing waits on you", but the retry row's fact.
+    h.$<HTMLButtonElement>('#plan-tab-build').click();
+    h.$<HTMLButtonElement>('#plan-chapter-next').click();
+    expect([h.text('#plan-end-waiting'), h.$('#plan-end-waiting').dataset['tone']]).toEqual([`${owes}Go to ${PLANNER_NAME}`, 'wait']);
+    h.$<HTMLButtonElement>('#plan-end-waiting [data-focus="end:ask-again"]').click();
+    expect((document.activeElement as HTMLElement).textContent).toBe('Ask her again');
+    // She is asked again and works: the box waits on her turn, and the end
+    // card no longer says the row's words.
+    h.client.messages.mockResolvedValue({ messages: [], turn: { state: 'thinking', partial: '' }, owed: 0, owedAnswers: 1 });
+    h.stream().onEvent({ type: 'turn', state: 'thinking', partial: '' });
+    await h.settle();
+    expect([h.$('#plan-retry').hidden, h.$('#plan-build .plan-waves__to-margo')]).toEqual([true, null]);
+    expect(h.text('#plan-build #plan-waves-wait')).toBe('Margo is working on the plan. Agree once she has finished, so what you agree is what you read.');
+    h.$<HTMLButtonElement>('#plan-tab-build').click();
+    h.$<HTMLButtonElement>('#plan-chapter-next').click();
+    expect(h.text('#plan-end-waiting')).toBe(`Nothing waits on you. ${PLANNER_NAME} carries on with the plan as it is.`);
+  });
+
   it('names on the end card what the build waits on before any heist is handed over; once one is, the standing band says it and the last stop has no Finish; with no repository it says why it cannot be approved', async () => {
     const h = harness();
     withAgreed(h);
@@ -3574,6 +3746,45 @@ describe('the build in the Plan room', () => {
         .toEqual(['Being built', '1 of 5 merged. A minion is building Barcode scanning.', `${PLANNER_NAME} is drafting version 4. The minions keep building what you approved.`]);
       expect(road(h)).toBe(false);
       expect(h.$('#plan-stage [data-step="build"] .plan-stage__chip').textContent).toBe('1 of 5 merged');
+      // GC says that draft can be agreed (#808): it waits for the owner, not
+      // Margo, and the band leads to Agree the Blueprint. The band reads
+      // the summary's `agreeable`, the fact FOR YOU's row is made from.
+      const building = buildRead({ 'shared-list': 'merged', 'barcode-scanning': 'working' });
+      h.client.build.mockResolvedValue({ ...building, revision: 4, shape: 'drafting', agree: { ready: true, words: null }, status: { ...building.status!, summary: { ...building.status!.summary, agreeable: true } } });
+      h.stream().onEvent({ type: 'plan' });
+      await h.settle();
+      expect(h.text('#plan-standing-changing')).toBe('Version 4 is a draft that waits for you to agree it. The minions keep building what you approved.Go to Agree');
+      h.$<HTMLButtonElement>('#plan-standing-go-agree').click();
+      expect((document.activeElement as HTMLElement).textContent).toBe('Agree the Blueprint');
+      // A read that keeps Go to Agree (a message, say) keeps the same button
+      // in place: never taken out and put back, which drops its focus.
+      const kept = h.$('#plan-standing-go-agree');
+      const moved: MutationRecord[] = [];
+      const watch = new MutationObserver((records) => { moved.push(...records); });
+      watch.observe(h.$('#plan-standing-changing'), { childList: true });
+      h.stream().onEvent({ type: 'plan' });
+      await h.settle();
+      moved.push(...watch.takeRecords());
+      watch.disconnect();
+      expect([h.$('#plan-standing-go-agree') === kept, kept.isConnected, moved.length]).toEqual([true, true, 0]);
+      // A read that takes Go to Agree away while it has the focus (a card
+      // asked): the focus stays in the band, on its heading.
+      h.$<HTMLButtonElement>('#plan-standing-go-agree').focus();
+      h.client.build.mockResolvedValue({ ...building, revision: 4, shape: 'drafting', agree: { ready: false, words: 'A card waits.' }, status: { ...building.status!, summary: { ...building.status!.summary, agreeable: false } } });
+      h.stream().onEvent({ type: 'plan' });
+      await h.settle();
+      expect([h.$('#plan-standing-go-agree'), document.activeElement?.id]).toEqual([null, 'plan-standing-head']);
+      h.client.build.mockResolvedValue({ ...building, revision: 4, shape: 'drafting', agree: { ready: true, words: null }, status: { ...building.status!, summary: { ...building.status!.summary, agreeable: true } } });
+      h.stream().onEvent({ type: 'plan' });
+      await h.settle();
+      // GC's view of another version says nothing of this one: version 5 on
+      // screen while the build view is still version 4's, which can be
+      // agreed. The band never says version 5 waits to be agreed.
+      const four = h.views.get(PLAN)!;
+      h.views.set(PLAN, { ...four, plan: { ...four.plan, blueprintRevision: 5 }, blueprint: { ...four.blueprint!, revision: 5 } as PlanViewJson['blueprint'] });
+      h.stream().onEvent({ type: 'plan' });
+      await h.settle();
+      expect(h.$('#plan-standing').hidden || (!h.text('#plan-standing-changing').includes('agree') && h.$('#plan-standing-go-agree') === null)).toBe(true);
     });
 
     it('draws no band and folds nothing on a plan with nothing handed over, an archived plan, or a build GC can\'t read: the walk ends at Finish as before', async () => {

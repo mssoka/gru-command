@@ -373,3 +373,44 @@ describe('FOR YOU on PLAN: an answer given here', () => {
     expect(h.view.answeredIds().size).toBe(0);
   });
 });
+
+describe('FOR YOU on PLAN: a draft agreed in the open panel (#808 A5)', () => {
+  const summary = { total: 5, merged: 0, ready: 0, failed: 0, held: 0, started: false, unreadable: false };
+  /** GC's rows before the press: the draft to agree, under a newer pull request. */
+  const toAgree = (): readonly OwnerPlanRow[] =>
+    ownerPlanRows([pantry({ shape: 'drafting', openQuestions: 0, boards: [], build: { ...summary, approvable: false, agreeable: true } })]);
+  /** After it: the build plan to approve, newer than the pull request. */
+  const toApprove = (): readonly OwnerPlanRow[] =>
+    ownerPlanRows([pantry({ blueprintRevision: 4, openQuestions: 0, boards: [], updatedAt: '2026-12-19T10:30:00.000Z', build: { ...summary, approvable: true, agreeable: false } })]);
+
+  it('keeps the build plan open under the build plan\'s row when the Blueprint\'s row goes, Approve keeping the focus, nothing folded', () => {
+    const h = band();
+    h.update([prRow(), ...toAgree()]);
+    h.act('agree').click();
+    const panel = h.root.querySelector<HTMLElement>('#plan-fy-open-agree')!;
+    const approve = panel.querySelector<HTMLButtonElement>('.plan-fy__build button')!;
+    expect(approve.textContent).toBe('Approve');
+    // Agreed in the panel: the waves' Approve, live, has the focus.
+    approve.focus();
+    const lends = h.lent.length;
+    h.update([...toApprove(), prRow()]);
+    expect([h.row('agree'), panel.isConnected, panel.id, panel.dataset['kind'], h.row('build')?.nextElementSibling === panel]).toEqual([null, true, 'plan-fy-open-build', 'build', true]);
+    // Not folded: the build plan was not given back, and no new one lent.
+    expect(h.lent.length).toBe(lends);
+    expect(document.activeElement).toBe(approve);
+    expect([h.act('build').getAttribute('aria-expanded'), h.act('build').getAttribute('aria-controls'), h.act('build').getAttribute('aria-label')]).toEqual(['true', 'plan-fy-open-build', 'Hide the build plan']);
+    // Its button folds it as any open build plan's does.
+    h.act('build').click();
+    expect([panel.isConnected, h.lent.at(-1)]).toEqual([false, null]);
+  });
+
+  it('folds as before when the Blueprint\'s row goes with no build plan to approve after it', () => {
+    const h = band();
+    h.update(toAgree());
+    h.act('agree').click();
+    const panel = h.root.querySelector<HTMLElement>('#plan-fy-open-agree')!;
+    panel.querySelector<HTMLButtonElement>('.plan-fy__build button')!.focus();
+    h.update([prRow()]);
+    expect([panel.isConnected, h.lent.at(-1), document.activeElement?.id]).toEqual([false, null, 'plan-fy-headline']);
+  });
+});

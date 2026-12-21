@@ -2091,7 +2091,7 @@ async function main(): Promise<number> {
     pipeline,
     repoPath: live.repoPath,
     busy: () => plannerBusy(),
-    notify: (row) => { notifications.post({ id: row.id, kind: 'plan-build-approved', routing: 'fyi', severity: 'info', title: row.title }); },
+    notify: (row) => { notifications.post({ id: row.id, kind: row.kind, routing: 'fyi', severity: 'info', title: row.title }); },
     log: (level, msg, fields) => logger.log(level, msg, fields),
     newRepo,
     gameDev: {
@@ -2357,6 +2357,7 @@ async function main(): Promise<number> {
       return { baseUrl: `http://${dialHost(state.handle.host)}:${state.handle.port}`, configPath: configPathFor(config.instanceDir) };
     },
     buildLimits: (planId) => buildHandoff.limits(planId),
+    approvable: (plan) => buildStatus.status(plan)?.summary.approvable === true,
     pendingTurnPlans: () => ledger.plansWithPendingPlannerTurns(),
     dataDir: config.dataDir,
     log: (level, msg, fields) => logger.log(level, msg, fields),

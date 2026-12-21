@@ -583,6 +583,37 @@ describe('FOR YOU plan rows', () => {
     expect(owner.querySelectorAll('.board-owner__row--plan-build')).toHaveLength(0);
   });
 
+  it('says on FOR YOU that a plan\'s draft waits for the owner to agree it, as a build plan to approve is said, only while GC says agreeable (#808 A3)', () => {
+    const view = new BoardView(() => {});
+    const summary = { total: 5, merged: 0, ready: 0, failed: 0, held: 0, started: false, unreadable: false, approvable: false, agreeable: true };
+    const pantry = plan('plan-pantry', { name: 'Pantry Pal', shape: 'drafting', blueprintRevision: 3, updatedAt: minutesAgo(4), build: summary });
+    view.render(snapshot([pantry]));
+    const owner = document.getElementById('board-owner')!;
+    const row = owner.querySelector<HTMLElement>('.board-owner__row--plan')!;
+    expect([row.dataset.reason, row.classList.contains('board-owner__row--plan-agree'), row.classList.contains('board-owner__row--plan-build')]).toEqual(['agree', true, false]);
+    expect([
+      row.querySelector('.board-owner__plan-headline')?.textContent,
+      row.querySelector('.board-owner__plan-when')?.textContent,
+      row.querySelector('.board-owner__plan-consequence')?.textContent,
+    ]).toEqual([
+      'The Blueprint for Pantry Pal waits for you to agree it',
+      'ready 4m',
+      'Nothing is built until you agree it and then approve its build plan. Read it, then press Agree the Blueprint.',
+    ]);
+    // Its button takes the owner to that plan's build plan on PLAN, where Agree is.
+    const open = row.querySelector<HTMLAnchorElement>('a.board-owner__plan-open')!;
+    expect([open.textContent, open.getAttribute('href'), open.title, open.dataset.actionId]).toEqual([
+      'Open the build plan', '/plan/plan-pantry?build=1', 'Opens Pantry Pal in the Plan room at its build plan', 'owner-plan-agree:plan-pantry',
+    ]);
+    // Counted, and good news, as the build plan to approve is.
+    expect([owner.querySelector('.board-band__count-num')?.textContent, owner.dataset.attention]).toEqual(['1', 'ready']);
+    // GC says no, or says nothing (an older server): no row.
+    view.render(snapshot([{ ...pantry, build: { ...summary, agreeable: false } }]));
+    expect(owner.querySelectorAll('.board-owner__row--plan')).toHaveLength(0);
+    view.render(snapshot([{ ...pantry, build: { total: 5, merged: 0, ready: 0, failed: 0, held: 0, started: false, unreadable: false } }]));
+    expect(owner.querySelectorAll('.board-owner__row--plan')).toHaveLength(0);
+  });
+
   it('raises a row for each plan with cards waiting, the newest wait first', () => {
     const view = new BoardView(() => {});
     view.render(snapshot([

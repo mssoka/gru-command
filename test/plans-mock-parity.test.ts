@@ -5,12 +5,14 @@ import { PlanError } from '../src/ledger/plans.js';
 import { minimalPng } from './helpers/images.js';
 import { createBuildStatusReader } from '../src/plans/build-status-reader.js';
 import { createConflictResumer } from '../src/plans/conflict-resume.js';
+import { createPlanner } from '../src/plans/planner.js';
+import type { AgentHandle, PromptTurnVerdict, RuntimeEventListener } from '../src/runtime/types.js';
 import { createNewRepoService, setUpCiWords } from '../src/plans/new-repo.js';
 import { mkdirSync, mkdtempSync, realpathSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { assertNoRealHost, defaultSite, fakeCodeHost, fakeOrg } from './helpers/fake-code-host.js';
 import { managedRepoPathByName } from '../src/repos/managed-names.js';
-import { ALL, entriesByHeist, handoffFixture, REPO, writeVersion } from './helpers/plans-handoff-fixture.js';
+import { ALL, entriesByHeist, handoffFixture, REPO, writeVersion, type HandoffFixture } from './helpers/plans-handoff-fixture.js';
 import { writePictureFile } from '../src/plans/picture-store.js';
 import { filmLabel, filmPictureDescription, filmPictures } from '../src/plans/film.js';
 
@@ -613,6 +615,280 @@ describe('the mock decision board against GC (#745)', () => {
     expect(realEntries.map((entry) => entry['kind'])).toEqual(['published', 'answered', 'approved']);
     for (let at = 0; at < mockHistory.entries.length; at += 1) {
       expect(pathsOf(mockHistory.entries[at]), `entry ${at}`).toEqual(pathsOf(realEntries[at]));
+    }
+  });
+});
+
+describe('the mock agree press against GC (#808)', () => {
+  /** One press at the mock, its refusal included. */
+  const attempt = async (method: 'POST', path: string, body: unknown): Promise<{ readonly status: number; readonly body: Record<string, unknown> }> => {
+    const response = await fetch(`${base}${path}`, { method, headers: { authorization: `Bearer ${TOKEN}`, 'content-type': 'application/json' }, body: JSON.stringify(body) });
+    return { status: response.status, body: (await response.json()) as Record<string, unknown> };
+  };
+  const keyPaths = (value: unknown, prefix = ''): string[] => {
+    if (Array.isArray(value)) return value.flatMap((item) => keyPaths(item, `${prefix}[]`));
+    if (value === null || typeof value !== 'object') return [];
+    return Object.keys(value).flatMap((key) => {
+      const path = prefix === '' ? key : `${prefix}.${key}`;
+      return [path, ...keyPaths((value as Record<string, unknown>)[key], path)];
+    });
+  };
+  const pathsOf = (value: unknown): readonly string[] => [...new Set(keyPaths(value))].sort();
+  const withoutStatus = (value: Record<string, unknown>): Record<string, unknown> => {
+    const { status: _status, ...rest } = value;
+    return rest;
+  };
+
+  /** The same Pantry Pal on both sides: the mock's plan through its turns,
+   * and GC's ledger given the mock's own cards and each version the mock
+   * wrote, in the order it wrote them, so both judge one state. With
+   * `answered`, both cards are answered on both sides and the mock draws
+   * them in with a turn that does not say "agree". */
+  async function mirrored(answered: boolean) {
+    const { plan } = await call<{ plan: { id: string } }>('POST', '/api/plans', { name: 'Pantry Pal' });
+    const mockId = plan.id;
+    const turn = async (text: string): Promise<void> => {
+      await call('POST', `/api/plans/${mockId}/messages`, { text });
+      await expect.poll(async () => (await call<Conversation>('GET', `/api/plans/${mockId}/messages`)).turn.state, { timeout: 5_000 }).toBe('idle');
+    };
+    await turn('A household app.');
+    await turn('Go on.');
+    const h = await handoffFixture({ status: true });
+    const realId = h.ledger.createPlan({ name: 'Pantry Pal', repo: REPO }, (name) => name === REPO).id;
+    const read = await call<{ questions: { key: string; card: Record<string, unknown> }[] }>('GET', `/api/plans/${mockId}`);
+    h.ledger.askPlanQuestions(realId, read.questions.map((question) => ({
+      key: question.key, ...Object.fromEntries(Object.entries(question.card).filter(([, value]) => value !== null)),
+    })));
+    let replayed = 0;
+    const replay = async (): Promise<void> => {
+      const { revisions } = await call<{ revisions: { revision: number }[] }>('GET', `/api/plans/${mockId}/blueprint/revisions`);
+      for (const { revision } of revisions.filter((item) => item.revision > replayed)) {
+        const { blueprint } = await call<{ blueprint: { document: unknown } }>('GET', `/api/plans/${mockId}/blueprint/${revision}`);
+        h.ledger.recordPlanBlueprint(realId, { document: blueprint.document });
+        replayed = revision;
+      }
+    };
+    await replay();
+    if (answered) {
+      for (const { key } of read.questions) {
+        await call('POST', `/api/plans/${mockId}/questions/${key}/answer`, { answer: { kind: 'your-call' }, cardRevision: 1 });
+        h.ledger.answerPlanQuestion(realId, key, { answer: { kind: 'your-call' }, cardRevision: 1 });
+      }
+      await turn('Draw those in, please.');
+      await replay();
+    }
+    const mockView = (await call<{ build: Record<string, unknown> }>('GET', `/api/plans/${mockId}/build`)).build;
+    const realView = await h.buildView(realId) as unknown as Record<string, unknown>;
+    // One state: the same version, shape and build plan on both sides.
+    expect([realView['revision'], realView['shape'], realView['sha256']]).toEqual([mockView['revision'], mockView['shape'], mockView['sha256']]);
+    return { h, mockId, realId, mockView, realView };
+  }
+
+  /** The summary's `agreeable` on each side (#808 A3), as the plans list
+   * and the build view's status send it. */
+  async function agreeable(h: HandoffFixture, mockId: string, realId: string): Promise<{ readonly mock: readonly unknown[]; readonly real: readonly unknown[] }> {
+    type Listed = { plans: { id: string; build: { agreeable?: boolean } | null }[] };
+    const listed = (plans: Listed['plans'], id: string): unknown => plans.find((item) => item.id === id)?.build?.agreeable;
+    const summary = (view: Record<string, unknown>): unknown => (view['status'] as { summary: { agreeable?: boolean } } | null)?.summary.agreeable;
+    const mockList = await call<Listed>('GET', '/api/plans');
+    const realList = await h.call('GET', '/api/plans');
+    const mockView = (await call<{ build: Record<string, unknown> }>('GET', `/api/plans/${mockId}/build`)).build;
+    const realView = await h.buildView(realId) as unknown as Record<string, unknown>;
+    return {
+      mock: [listed(mockList.plans, mockId), summary(mockView), (mockView['agree'] as { ready: boolean } | null)?.ready ?? false],
+      real: [listed((realList.body as unknown as Listed).plans, realId), summary(realView), (realView['agree'] as { ready: boolean } | null)?.ready ?? false],
+    };
+  }
+  const press = (view: Record<string, unknown>): Record<string, unknown> => ({ surface: 'plan-room', revision: view['revision'], sha256: view['sha256'] });
+
+  /** GC's own planner on the real side, her session a stand-in: each turn
+   * says what the mock's says when it writes nothing, and, when told to,
+   * reads the plan and sends the Blueprint again as it is first. */
+  function gcPlanner(h: HandoffFixture, planId: string) {
+    let sendsAgain = false;
+    const listeners = new Set<RuntimeEventListener>();
+    const session = {
+      id: 'margo-parity',
+      subscribe: (listener: RuntimeEventListener): (() => void) => { listeners.add(listener); return () => { listeners.delete(listener); }; },
+      promptWithVerdict: async (): Promise<PromptTurnVerdict> => {
+        if (sendsAgain) {
+          const view = h.ledger.plannerReadsPlan(planId);
+          if (view.blueprint?.format === 2) h.ledger.recordPlanBlueprint(planId, { document: view.blueprint.document });
+        }
+        for (const listener of [...listeners]) listener({ type: 'text_delta', delta: 'I have read the plan as it stands.' });
+        return { ok: true, error: null };
+      },
+      endBackgroundWait: async (): Promise<void> => {},
+    };
+    const planner = createPlanner({
+      ledger: h.ledger, bus: h.bus,
+      slot: { ensure: async () => session as unknown as AgentHandle },
+      ops: () => ({ baseUrl: 'http://127.0.0.1:7665', configPath: 'config.toml' }),
+    });
+    return { planner, sendsAgain: (on: boolean): void => { sendsAgain = on; } };
+  }
+
+  it('says as GC does whether a draft can be agreed: a card waiting, in the same words, and the same refusal of the press', async () => {
+    const { h, mockId, realId, mockView, realView } = await mirrored(false);
+    expect(mockView['shape']).toBe('drafting');
+    expect(realView['agree']).toMatchObject({ ready: false, words: expect.stringContaining('wait for your answers: answer them, then agree the Blueprint.') });
+    expect(mockView['agree']).toEqual(realView['agree']);
+    expect(pathsOf(withoutStatus(mockView))).toEqual(pathsOf(withoutStatus(realView)));
+    const mockRefusal = await attempt('POST', `/api/plans/${mockId}/blueprint/agree`, press(mockView));
+    const realRefusal = await h.call('POST', `/api/plans/${realId}/blueprint/agree`, press(realView));
+    expect(realRefusal).toEqual({ status: 409, body: { error: 'agree_cards_waiting', detail: (realView['agree'] as { words: string }).words } });
+    expect(mockRefusal).toEqual(realRefusal);
+    // The summary says what the view says, on the plans list too.
+    const sides = await agreeable(h, mockId, realId);
+    expect(sides.real).toEqual([false, false, false]);
+    expect(sides.mock).toEqual(sides.real);
+  });
+
+  it('agrees a ready draft as GC does: the same view, the same reply, the same line in the conversation, and the same answer to a second press', async () => {
+    const { h, mockId, realId, mockView, realView } = await mirrored(true);
+    expect(realView['agree']).toEqual({ ready: true, words: null });
+    expect(mockView['agree']).toEqual(realView['agree']);
+    expect(pathsOf(withoutStatus(mockView))).toEqual(pathsOf(withoutStatus(realView)));
+    const ready = await agreeable(h, mockId, realId);
+    expect(ready.real).toEqual([true, true, true]);
+    expect(ready.mock).toEqual(ready.real);
+    const mockAgreed = await attempt('POST', `/api/plans/${mockId}/blueprint/agree`, press(mockView));
+    const realAgreed = await h.call('POST', `/api/plans/${realId}/blueprint/agree`, press(realView));
+    expect(realAgreed).toEqual({ status: 200, body: { revision: (realView['revision'] as number) + 1 } });
+    expect(mockAgreed).toEqual(realAgreed);
+    const notice = (messages: readonly { author: string; body: string }[]): string | undefined => messages.filter((message) => message.author === 'notice').at(-1)?.body;
+    const mockMessages = await call<{ messages: { author: string; body: string }[] }>('GET', `/api/plans/${mockId}/messages`);
+    expect(notice(mockMessages.messages)).toBe(notice(h.ledger.listPlanMessages(realId)));
+    expect(await attempt('POST', `/api/plans/${mockId}/blueprint/agree`, press(mockView))).toEqual(await h.call('POST', `/api/plans/${realId}/blueprint/agree`, press(realView)));
+    const mockAfter = (await call<{ build: Record<string, unknown> }>('GET', `/api/plans/${mockId}/build`)).build;
+    const realAfter = await h.buildView(realId) as unknown as Record<string, unknown>;
+    expect([mockAfter['revision'], mockAfter['shape'], mockAfter['agree']]).toEqual([realAfter['revision'], realAfter['shape'], realAfter['agree']]);
+    expect(realAfter['agree']).toBeNull();
+    const agreed = await agreeable(h, mockId, realId);
+    expect(agreed.real).toEqual([false, false, false]);
+    expect(agreed.mock).toEqual(agreed.real);
+  });
+
+  it('holds back a draft drawn before the owner\'s answers as GC does: agree_answers_since in the view and the press, the same code and words, and agreeable false (#808 A2)', async () => {
+    const { h, mockId, realId, mockView: drawn } = await mirrored(false);
+    // Her turn on the answers fails before she writes anything, so the
+    // draft stays the one drawn before them, as GC's does until she wakes.
+    await call('POST', '/__plan-turn-fail');
+    const { questions } = await call<{ questions: { key: string }[] }>('GET', `/api/plans/${mockId}`);
+    for (const { key } of questions) {
+      await call('POST', `/api/plans/${mockId}/questions/${key}/answer`, { answer: { kind: 'your-call' }, cardRevision: 1 });
+      h.ledger.answerPlanQuestion(realId, key, { answer: { kind: 'your-call' }, cardRevision: 1 });
+    }
+    await expect.poll(async () => (await call<Conversation>('GET', `/api/plans/${mockId}/messages`)).turn.state, { timeout: 5_000 }).toBe('idle');
+    const mockView = (await call<{ build: Record<string, unknown> }>('GET', `/api/plans/${mockId}/build`)).build;
+    const realView = await h.buildView(realId) as unknown as Record<string, unknown>;
+    expect([mockView['revision'], realView['revision']]).toEqual([drawn['revision'], drawn['revision']]);
+    // Its steps still wait on those cards, so it must be drawn again too,
+    // but the owner is told only to agree the version Margo writes next.
+    expect(realView['agree']).toEqual({ ready: false, words: `Version ${String(drawn['revision'])} of Pantry Pal was drawn before your answers to “Where does the list live?” and “How do you two sign in?”: agree the next version Margo writes from them.` });
+    expect(mockView['agree']).toEqual(realView['agree']);
+    const mockRefusal = await attempt('POST', `/api/plans/${mockId}/blueprint/agree`, press(mockView));
+    const realRefusal = await h.call('POST', `/api/plans/${realId}/blueprint/agree`, press(realView));
+    expect(realRefusal).toEqual({ status: 409, body: { error: 'agree_answers_since', detail: (realView['agree'] as { words: string }).words } });
+    expect(mockRefusal).toEqual(realRefusal);
+    const sides = await agreeable(h, mockId, realId);
+    expect(sides.real).toEqual([false, false, false]);
+    expect(sides.mock).toEqual(sides.real);
+  });
+
+  it('owes Margo an answer that alone holds the draft as GC does: the same owed count, the same turns that follow and limit notice, and a Blueprint sent again unchanged clears it in both (#808 A6)', async () => {
+    const { h, mockId, realId, mockView: drawn } = await mirrored(true);
+    const gc = gcPlanner(h, realId);
+    type Talk = { messages: { id: number; author: string; body: string }[]; owed: number; owedAnswers: number };
+    const talk = async (): Promise<{ readonly mock: Talk; readonly real: Talk }> => ({
+      mock: await call<Talk>('GET', `/api/plans/${mockId}/messages`),
+      real: (await h.call('GET', `/api/plans/${realId}/messages`)).body as unknown as Talk,
+    });
+    const owing = (side: Talk): readonly number[] => [side.owed, side.owedAnswers];
+    const idle = async (): Promise<void> => {
+      await gc.planner.idle();
+      await expect.poll(async () => (await call<Conversation>('GET', `/api/plans/${mockId}/messages`)).turn.state, { timeout: 10_000 }).toBe('idle');
+    };
+    try {
+      // GC's side has run no turn of hers: one reads the answers the mock's
+      // turn drew from and sends the same version again, so both start even.
+      gc.sendsAgain(true);
+      gc.planner.retry(realId);
+      await idle();
+      const start = await talk();
+      expect(owing(start.real)).toEqual([0, 0]);
+      expect(owing(start.mock)).toEqual(owing(start.real));
+      // Her turns read the plan and write nothing; the owner changes an
+      // answer, no card waits, so she wakes at once on both sides.
+      await call('POST', '/__plan-write-nothing?on=1');
+      gc.sendsAgain(false);
+      const { questions } = await call<{ questions: { key: string; card: { question: string } }[] }>('GET', `/api/plans/${mockId}`);
+      const signIn = questions.find((question) => question.card.question === 'How do you two sign in?')!.key;
+      const changed = { answer: { kind: 'change', text: 'A four-digit code.' }, cardRevision: 1 };
+      await call('POST', `/api/plans/${mockId}/questions/${signIn}/answer`, changed);
+      h.ledger.answerPlanQuestion(realId, signIn, changed);
+      const limit = 'Margo has not drawn your latest answer into the plan yet. Try again when you are ready.';
+      await expect.poll(async () => (await call<Talk>('GET', `/api/plans/${mockId}/messages`)).messages.some((message) => message.body === limit), { timeout: 10_000 }).toBe(true);
+      await idle();
+      const held = await talk();
+      const since = (side: Talk, from: Talk): readonly (readonly string[])[] => side.messages.filter((message) => message.id > (from.messages.at(-1)?.id ?? 0)).map((message) => [message.author, message.body]);
+      // Her wake and the two turns that follow by themselves, then the notice.
+      const read = ['planner', 'I have read the plan as it stands.'];
+      expect(since(held.real, start.real)).toEqual([read, read, read, ['notice', limit]]);
+      expect(since(held.mock, start.mock)).toEqual(since(held.real, start.real));
+      // Still owed (the page's retry row), and the draft held in one way.
+      expect(owing(held.real)).toEqual([0, 1]);
+      expect(owing(held.mock)).toEqual(owing(held.real));
+      const mockHeld = (await call<{ build: Record<string, unknown> }>('GET', `/api/plans/${mockId}/build`)).build;
+      const realHeld = await h.buildView(realId) as unknown as Record<string, unknown>;
+      expect(realHeld['agree']).toEqual({ ready: false, words: `Version ${String(drawn['revision'])} of Pantry Pal was drawn before your answer to “How do you two sign in?”: agree the next version Margo writes from it.` });
+      expect([mockHeld['revision'], mockHeld['agree']]).toEqual([realHeld['revision'], realHeld['agree']]);
+      const heldSides = await agreeable(h, mockId, realId);
+      expect(heldSides.real).toEqual([false, false, false]);
+      expect(heldSides.mock).toEqual(heldSides.real);
+      // Asked again, she sends the same Blueprint again: drawn from the
+      // answer now, on the same version, and nothing is owed.
+      await call('POST', '/__plan-write-nothing?on=0');
+      gc.sendsAgain(true);
+      await call('POST', `/api/plans/${mockId}/messages/retry`);
+      gc.planner.retry(realId);
+      await idle();
+      const cleared = await talk();
+      expect(owing(cleared.real)).toEqual([0, 0]);
+      expect(owing(cleared.mock)).toEqual(owing(cleared.real));
+      const mockAfter = (await call<{ build: Record<string, unknown> }>('GET', `/api/plans/${mockId}/build`)).build;
+      const realAfter = await h.buildView(realId) as unknown as Record<string, unknown>;
+      expect([realAfter['revision'], realAfter['agree']]).toEqual([drawn['revision'], { ready: true, words: null }]);
+      expect([mockAfter['revision'], mockAfter['agree']]).toEqual([realAfter['revision'], realAfter['agree']]);
+      const readySides = await agreeable(h, mockId, realId);
+      expect(readySides.real).toEqual([true, true, true]);
+      expect(readySides.mock).toEqual(readySides.real);
+    } finally {
+      gc.planner.dispose();
+    }
+  });
+
+  it('leaves another plan\'s turn out of the view and the summary as GC does, and refuses the press naming the plan whose turn it is, in the same words (#808 A1)', async () => {
+    const { h, mockId, realId, mockView, realView } = await mirrored(true);
+    const { plan: garden } = await call<{ plan: { id: string } }>('POST', '/api/plans', { name: 'Garden' });
+    await call('POST', '/__plan-turn-hold');
+    await call('POST', `/api/plans/${garden.id}/messages`, { text: 'A garden app.' });
+    await expect.poll(async () => (await call<Conversation>('GET', `/api/plans/${garden.id}/messages`)).turn.state, { timeout: 5_000 }).toBe('thinking');
+    h.turn.busy = h.ledger.createPlan({ name: 'Garden' }, () => false).id;
+    try {
+      const sides = await agreeable(h, mockId, realId);
+      expect(sides.real).toEqual([true, true, true]);
+      expect(sides.mock).toEqual(sides.real);
+      const mockNow = (await call<{ build: Record<string, unknown> }>('GET', `/api/plans/${mockId}/build`)).build;
+      expect(mockNow['agree']).toEqual((await h.buildView(realId)).agree);
+      const mockRefusal = await attempt('POST', `/api/plans/${mockId}/blueprint/agree`, press(mockView));
+      const realRefusal = await h.call('POST', `/api/plans/${realId}/blueprint/agree`, press(realView));
+      expect(realRefusal).toMatchObject({ status: 409, body: { error: 'planner_working', detail: 'Margo is working on Garden right now. Agree once she has finished, so the Blueprint you agree is the one you read.' } });
+      expect(mockRefusal).toEqual(realRefusal);
+    } finally {
+      h.turn.busy = null;
+      await call('POST', '/__plan-turn-release');
+      await expect.poll(async () => (await call<Conversation>('GET', `/api/plans/${garden.id}/messages`)).turn.state, { timeout: 5_000 }).toBe('idle');
     }
   });
 });

@@ -32,6 +32,7 @@ type Log = (level: LogLevel, msg: string, fields?: Record<string, unknown>) => v
  *   GET  /api/plans/:id?for=planner              the same, read by the planner: during her turn it is her turn's read
  *   POST /api/plans/:id/archive                  close a plan for good
  *   POST /api/plans/:id/blueprint                write the Blueprint {document}
+ *   POST /api/plans/:id/blueprint/agree          the owner agrees the version they read on the Plan page {surface, revision, sha256}: GC writes the next version agreed (#808)
  *   GET  /api/plans/:id/blueprint/revisions      every revision, without content
  *   GET  /api/plans/:id/blueprint/:n             one revision, in its format
  *   POST /api/plans/:id/assumptions/:key/keep    the owner keeps an assumption {revision}
@@ -75,6 +76,8 @@ type Log = (level: LogLevel, msg: string, fields?: Record<string, unknown>) => v
  * while a planner turn runs, since Margo holds this token. GC can't tell
  * the Plan page from another holder of the instance token; the roles
  * forbid the others to call it, and each approval is shown on the FEED.
+ * Agreeing the Blueprint on the page (#808) has the same guards, starts
+ * no planner turn, and is shown on the FEED the same way.
  */
 
 export type PlanServerLedger = Pick<
@@ -134,7 +137,7 @@ export interface PlanServerOptions {
   /** How often an open stream is sent a keep-alive comment. */
   readonly streamPingMs?: number;
   /** The build hand-off (#693 phase 3); its routes answer 503 without it. */
-  readonly build?: Pick<BuildHandoff, 'view' | 'approve' | 'limits' | 'repository'>;
+  readonly build?: Pick<BuildHandoff, 'view' | 'agree' | 'approve' | 'limits' | 'repository'>;
   /** How each plan's build stands (src/plans/build-status-reader.ts): the
    * plan list's `build`, the build view's `status`, and the stream's nudge
    * when a heist changes state. Without it both read null. */
@@ -358,7 +361,7 @@ export function createPlanServer(options: PlanServerOptions): PlanServer {
     }
   }
 
-  function hostedBuild(): Pick<BuildHandoff, 'view' | 'approve' | 'repository'> {
+  function hostedBuild(): Pick<BuildHandoff, 'view' | 'agree' | 'approve' | 'repository'> {
     if (options.build === undefined) throw new BuildHandoffError('build_refused', 'this service does not hand plans to the minions', {}, 503);
     return options.build;
   }
@@ -685,6 +688,13 @@ export function createPlanServer(options: PlanServerOptions): PlanServer {
       options.helpers.archived(planId);
       options.films.archived(planId);
       json(res, 200, { plan: archived });
+      return;
+    }
+    if (segments.length === 3 && segments[1] === 'blueprint' && segments[2] === 'agree') {
+      // The owner's press, never the planner's: no turn starts from it.
+      const agreed = hostedBuild().agree(planId, body);
+      log('info', 'plan blueprint agreed', { plan_id: planId, revision: agreed.revision });
+      json(res, 200, agreed);
       return;
     }
     if (segments.length === 2 && segments[1] === 'blueprint') {

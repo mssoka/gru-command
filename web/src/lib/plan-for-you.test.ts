@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { OwnerPrView, PlanBoardView } from './board-protocol.js';
-import { PLAN_BUILD_ROW_CONSEQUENCE, PLAN_CONFLICT_ROW_CONSEQUENCE, PLAN_ROW_CONSEQUENCE, ownerPlanRows, type OwnerPrRow, type OwnerRow } from './owner-band.js';
+import { PLAN_AGREE_ROW_CONSEQUENCE, PLAN_BUILD_ROW_CONSEQUENCE, PLAN_CONFLICT_ROW_CONSEQUENCE, PLAN_ROW_CONSEQUENCE, ownerAttention, ownerPlanRows, type OwnerPrRow, type OwnerRow } from './owner-band.js';
+import { planBuildHref } from './plan-stage.js';
 import {
   PR_READY_WORDS,
   answerStays,
@@ -77,6 +78,52 @@ describe('FOR YOU on PLAN: which of BUILD\'s rows are a plan\'s', () => {
     // A plan with nothing is absent: the picker says "nothing waits".
     const none = roomCounts([]);
     expect([none.plan, none.build, none.byPlan.size]).toEqual([0, 0, 0]);
+  });
+});
+
+describe('FOR YOU: a draft to agree is one of BUILD\'s rows (#808 A3)', () => {
+  const summary = (more: Partial<NonNullable<PlanBoardView['build']>> = {}): NonNullable<PlanBoardView['build']> => ({ total: 3, merged: 0, ready: 0, failed: 0, held: 0, started: false, unreadable: false, ...more });
+  const draft = (build: PlanBoardView['build'], extra: Partial<PlanBoardView> = {}): PlanBoardView =>
+    plan(PANTRY, 'Pantry Pal', { shape: 'drafting', updatedAt: '2026-12-19T09:52:00.000Z', build, ...extra });
+
+  it('comes from GC\'s agreeable for every plan, never from the page: absent, false, unreadable or no build plan makes none', () => {
+    expect(ownerPlanRows([draft(summary({ agreeable: true }))])).toEqual([{
+      kind: 'plan', actionId: `owner-plan-agree:${PANTRY}`, reason: 'agree', ts: '2026-12-19T09:52:00.000Z', plan: draft(summary({ agreeable: true })),
+      headline: 'The Blueprint for Pantry Pal waits for you to agree it', href: planBuildHref(PANTRY),
+    }]);
+    expect([
+      draft(summary()),
+      draft(summary({ agreeable: false })),
+      draft({ total: 0, merged: 0, ready: 0, failed: 0, held: 0, started: false, unreadable: true, agreeable: true }),
+      draft(null),
+      draft(undefined),
+    ].map((one) => ownerPlanRows([one]).length)).toEqual([0, 0, 0, 0, 0]);
+    // Any plan, not only the one a page shows.
+    expect(ownerPlanRows([draft(summary({ agreeable: true }), { id: GARDEN, name: 'Garden' })]).map((row) => row.actionId)).toEqual([`owner-plan-agree:${GARDEN}`]);
+  });
+
+  it('stands beside a board and a conflict card (neither keeps a draft back), and is good news, not a question', () => {
+    const board = { key: 'layout', question: 'How should the pantry look?', optionCount: 3, recommendedLabel: 'A list', askedAt: '2026-12-19T09:50:00.000Z', releaseCount: 2 };
+    const conflict = { key: 'conflict-r3', part: 'requirement-R3', label: 'R3', askedAt: '2026-12-19T09:40:00.000Z' };
+    expect(ownerPlanRows([draft(summary({ agreeable: true }), { openQuestions: 1, oldestWaitingAt: board.askedAt, boards: [board], conflicts: [conflict] })]).map((row) => row.reason))
+      .toEqual(['board', 'conflict', 'agree']);
+    const agreeOnly = ownerPlanRows([draft(summary({ agreeable: true }))]);
+    expect(ownerAttention(agreeOnly)).toBe('ready');
+  });
+
+  it('is a green line on PLAN\'s band opening the build plan, and counts on both tabs and the picker as BUILD lists it', () => {
+    const [row] = ownerPlanRows([draft(summary({ agreeable: true }))]);
+    const line = bandLine(row!);
+    expect([line.kind, line.tone, line.chip, line.title, line.sub, line.action, line.hide, line.short, line.cardKey, line.href, bandAge(line, Date.parse('2026-12-19T10:02:00.000Z'))]).toEqual([
+      'agree', 'ready', 'Blueprint', 'The Blueprint for Pantry Pal waits for you to agree it', PLAN_AGREE_ROW_CONSEQUENCE, 'Open the build plan', 'Hide the build plan', 'Open', null, null, 'ready 10m',
+    ]);
+    const all = [...rows().filter((one) => ownerRowPlanId(one) !== PANTRY), row!];
+    const counts = roomCounts(all);
+    expect([counts.plan, counts.build, counts.byPlan.get(PANTRY)]).toEqual([3, 5, 1]);
+    expect(planOwnerRows(all, PANTRY).map((one) => one.actionId)).toEqual([`owner-plan-agree:${PANTRY}`]);
+    // Agreed here, it stops counting at once, as an approval does.
+    const after = roomCounts(all, new Set([row!.actionId]));
+    expect([after.plan, after.build, after.byPlan.has(PANTRY)]).toEqual([2, 4, false]);
   });
 });
 

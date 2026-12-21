@@ -25,6 +25,8 @@ import { CHALLENGE_READER_NAMES } from './challenge.js';
 import type { PlanResearchRun } from './research.js';
 import type { PlanFilmRun } from './film.js';
 import type { AgentHandle, RuntimeEvent } from '../runtime/types.js';
+import { agreeWaitOf } from './blueprint-doc.js';
+import { answersOnlyMargoDraws } from './build-rules.js';
 
 type Log = (level: LogLevel, msg: string, fields?: Record<string, unknown>) => void;
 
@@ -98,6 +100,7 @@ export type PlannerLedger = Pick<
   LedgerApi,
   'addPlanOwnerMessage' | 'sendPlanNotes' | 'pendingPlanMessages' | 'listPlanMessages' | 'getPlanView' | 'beginPlannerTurn' | 'endPlannerTurn' | 'recordPlannerReply' | 'recordPlanNotice' | 'getPlanMessageMedia' | 'getPlanPicture'
   | 'plannerUnreadOwnerAnswers' | 'plannerOwedAnswers' | 'planAnswerWakeClaims' | 'claimPlanAnswerWakes' | 'plannerTurnCutWithAnswers' | 'plansWithRunningPlannerRead'
+  | 'planBlueprintAgreedFrom' | 'listPlanBuildApprovals'
 >;
 
 export interface PlannerOptions {
@@ -115,6 +118,10 @@ export interface PlannerOptions {
   readonly ops: () => { readonly baseUrl: string; readonly configPath: string };
   /** What GC can't hand to the minions in a plan's newest build plan. */
   readonly buildLimits?: (planId: string) => readonly PlannerBuildLimit[];
+  /** Whether the owner has something to approve of the plan's build now
+   * (`BuildSummary.approvable`). Absent: GC can't tell, and her prompt
+   * never says the approval comes next. */
+  readonly approvable?: (plan: PlanRecord) => boolean;
   /** Where the plan's owner attachments are kept (src/plans/picture-store.ts). */
   readonly dataDir?: string;
   /** The game planning template for a game-dev repository, or null for a
@@ -222,6 +229,10 @@ export interface PlannerPromptInput {
   /** Conflict cards the owner answered whose answer the newest Blueprint is
    * not drawn from yet: she writes version N+1 from them. */
   readonly conflicts?: readonly PlanQuestion[];
+  /** The answers only she can draw now (`answersOnlyMargoDraws`, #808 A6):
+   * the owner cannot agree the draft on the Plan page until she writes the
+   * Blueprint again from them. */
+  readonly onlyYouDraw?: readonly PlanQuestion[];
   /** The running model explicitly cannot take pictures: a picture is
    * named in words instead of sent to her as an image. */
   readonly imagesUnavailable?: boolean;
@@ -230,11 +241,26 @@ export interface PlannerPromptInput {
   readonly mediaIssues?: Readonly<Record<number, 'gone' | 'over-budget'>>;
   /** Per filmed picture (key@version), why it was not sent as an image. */
   readonly filmIssues?: Readonly<Record<string, 'gone' | 'over-budget' | 'no-images'>>;
+  /** The version the owner agreed on the Plan page, when the newest
+   * version is GC's write of that agreement (#808): told on every turn
+   * while it is the newest, so she neither asks again nor writes it again. */
+  /** The owner agreed the newest version on the Plan page: the version
+   * they agreed (`from`), and whether approving its build plan is what
+   * the owner does next (`approveNext`: nothing of it handed over yet, and
+   * something to approve). */
+  readonly agreedOnPage?: { readonly from: number; readonly approveNext: boolean };
   /** The game-dev planning template, only for a game-dev repository. */
   readonly gameTemplate?: string | null;
   /** Her session holds the template from an earlier turn of this plan (no
    * compaction since): the turn names it instead of sending it again. */
   readonly gameTemplateGiven?: boolean;
+}
+
+/** The view's answers owed to her because they alone hold the agreement
+ * (`answersOnlyMargoDraws`, #808 A6), as cards. */
+export function onlyHerAnswers(view: PlanView): readonly PlanQuestion[] {
+  const keys = new Set(answersOnlyMargoDraws(agreeWaitOf(view)));
+  return view.questions.filter((question) => keys.has(question.key));
 }
 
 /** Conflict cards the owner answered with a change (not "Leave the plan as
@@ -531,6 +557,10 @@ export function buildPlannerPrompt(input: PlannerPromptInput): string {
     `  curl -sS -w '\\nHTTP %{http_code}\\n' -H "Authorization: Bearer $TOKEN" '${url}?for=planner'`,
     `That call reads the plan (its Blueprint is at revision ${plan.blueprintRevision}). Make it before anything else, and make it again, as it is, whenever you read the plan: GC takes the answers it shows you as the ones you draw from; the owner's keeps and stars come in this message.`,
   ];
+  if (input.agreedOnPage !== undefined) {
+    const next = input.agreedOnPage.approveNext ? ' The owner approves its build plan on the Plan page next.' : '';
+    lines.push('', `The owner agreed version ${input.agreedOnPage.from} of the Blueprint on the Plan page, so GC wrote it as revision ${plan.blueprintRevision}, agreed, with nothing else changed. It is agreed: do not ask the owner to agree it, and do not write it again to agree it.${next} To change anything in it, write the Blueprint back with "shape": "drafting" first, as with any agreed Blueprint.`);
+  }
   if (input.recap.length > 0) {
     lines.push('', 'Earlier in this conversation (oldest first):');
     for (const message of input.recap) {
@@ -580,6 +610,10 @@ export function buildPlannerPrompt(input: PlannerPromptInput): string {
       if (steps.length === 0 && waiting.length === 0) lines.push('  No step rests on it: fold it in where it belongs, or send the Blueprint again unchanged if it changes nothing.');
     }
     lines.push('Writing the Blueprint records the answers you read as the ones it is drawn from, changed or sent again as it is. A step is dashed only while its card waits: GC refuses a dashed step whose card is answered, so draw those as decided before you send it.');
+  }
+  const onlyYou = input.onlyYouDraw ?? [];
+  if (onlyYou.length > 0) {
+    lines.push('', `Revision ${plan.blueprintRevision} of the Blueprint was drawn before the ${onlyYou.length === 1 ? 'answer' : 'answers'} to ${stepNames(onlyYou.map((question) => question.key))}. The owner cannot agree it on the Plan page until you write the Blueprint again from ${onlyYou.length === 1 ? 'it' : 'them'}: redrawn, or sent again unchanged if it already says what was decided. Ending your turn without writing it leaves the owner nothing to agree. If you need the owner before you can draw ${onlyYou.length === 1 ? 'it' : 'them'} in, ask them a card instead of sending it again unchanged: a card that waits holds the agreement, and you draw ${onlyYou.length === 1 ? 'it' : 'them'} in once they answer.`);
   }
   if (conflicts.length > 0) {
     lines.push('', `A heist found the plan could not be built as it was written, and the owner answered the conflict card. Write version ${plan.blueprintRevision + 1} of the Blueprint so it says what the owner decided:`,);
@@ -872,7 +906,8 @@ export function createPlanner(options: PlannerOptions): Planner {
 
   /** Whether a turn that ended well leaves something a turn that follows by
    * itself should take: a message, a conflict answer no version is drawn
-   * from, or owner answers she has not read. Unread answers wait when a
+   * from, owner answers she has not read, or answers only she can draw
+   * into a draft the owner would agree (#808 A6). Unread answers wait when a
    * quiet window is armed for them (cards still wait): the window wakes her
    * once for the deck, so a follow-up now would split it. */
   function owesFollowUp(planId: string): boolean {
@@ -945,6 +980,21 @@ export function createPlanner(options: PlannerOptions): Planner {
 
   /** The turn itself, once its read is recorded. Returns true when it ended
    * with her reply recorded. */
+  /** The version the owner agreed on the Plan page, while the newest
+   * version is GC's write of it (#808). */
+  /** Whether the newest version is GC's write of the owner's agree on the
+   * Plan page, and whether its approval is what comes next: only while
+   * nothing of it is handed over and the owner has something to approve. */
+  function agreedOnPageOf(plan: PlanRecord): Pick<PlannerPromptInput, 'agreedOnPage'> {
+    const revision = plan.blueprintRevision;
+    if (revision === 0) return {};
+    const from = ledger.planBlueprintAgreedFrom(plan.id, revision);
+    if (from === null) return {};
+    // The newest approval is of the newest version when any is.
+    const handed = ledger.listPlanBuildApprovals(plan.id, 1)[0]?.revision === revision;
+    return { agreedOnPage: { from, approveNext: !handed && options.approvable?.(plan) === true } };
+  }
+
   async function serveTurn(
     planId: string,
     read: { readonly view: PlanView; readonly dealt: PlannerRead | null },
@@ -1042,6 +1092,8 @@ export function createPlanner(options: PlannerOptions): Planner {
       limits: buildLimitsOf(planId),
       notes: open,
       conflicts: pendingConflictAnswers(read.view),
+      onlyYouDraw: onlyHerAnswers(read.view),
+      ...agreedOnPageOf(read.view.plan),
       ...(gameTemplate === undefined ? {} : { gameTemplate, ...(gameTemplateGiven ? { gameTemplateGiven } : {}) }),
       ...(imagesUnavailable ? { imagesUnavailable: true } : {}),
       ...(Object.keys(mediaIssues).length > 0 ? { mediaIssues } : {}),

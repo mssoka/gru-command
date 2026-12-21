@@ -836,26 +836,111 @@ function checkReferences(p: Problems, doc: BlueprintDocument, context: Blueprint
         `"${echo(assumption.quote)}" is not in ${assumption.on} as the page shows it (Markdown marks such as ** taken out): quote its exact words, so the page can mark them`);
     }
   });
-  if (doc.shape === 'agreed') {
-    // A heist's conflict with the plan holds only the heists whose part it
-    // is about (#693 phase 6): with two open, the answer to the first must
-    // still reach a version that can be agreed and approved.
-    // A heist's conflict card (§6) and a decision board (#745) are settled
-    // outside the flow: a board may wait on an agreed plan.
-    const open = context.cards.filter((card) => card.status === 'open' && card.card?.kind !== 'conflict' && card.card?.board === undefined).map((card) => card.key);
-    if (open.length > 0) {
-      p.add('document.shape', `cannot be "agreed" while cards wait for the owner (${open.join(', ')}); a Blueprint is settled only when no card is waiting`);
-    }
-    const notes = context.openNotes ?? [];
-    if (notes.length > 0) {
-      p.add('document.shape', `cannot be "agreed" while notes the owner sent wait for you to close them (${notes.join(', ')}); close each one first`);
-    }
-    if (doc.build === null) {
-      const live = doc.requirements.some((requirement) => !requirement.dropped);
-      p.add('document.build', `is missing: an "agreed" Blueprint is built from, so it carries its build plan. ${live ? '' : 'Write the requirements first, then '}${live ? 'Add' : 'add'} "build": {"heists": [...]}, each heist with key, title, goal, verify and covers, so every requirement that still applies is built (roles/margo.md, "The build plan")`);
-    }
-  }
+  if (doc.shape === 'agreed') for (const problem of agreeBlockProblems(doc, context)) p.add(problem.path, problem.detail);
 }
+
+/** The problems `agreeBlocks` gives an agreed document, in the planner's
+ * words: the parse says them, and the owner's agree on the Plan page tells
+ * them from every other problem of the same parse (`agree_redraw`). */
+export function agreeBlockProblems(doc: Pick<BlueprintDocument, 'build' | 'requirements'>, context: Pick<BlueprintParseContext, 'cards' | 'openNotes'>): readonly BlueprintProblem[] {
+  const blocks = agreeBlocks(doc, context);
+  const out: BlueprintProblem[] = [];
+  if (blocks.cards.length > 0) {
+    out.push({ path: 'document.shape', detail: `cannot be "agreed" while cards wait for the owner (${blocks.cards.join(', ')}); a Blueprint is settled only when no card is waiting` });
+  }
+  if (blocks.notes.length > 0) {
+    out.push({ path: 'document.shape', detail: `cannot be "agreed" while notes the owner sent wait for you to close them (${blocks.notes.join(', ')}); close each one first` });
+  }
+  if (blocks.noBuildPlan) {
+    const live = doc.requirements.some((requirement) => !requirement.dropped);
+    out.push({ path: 'document.build', detail: `is missing: an "agreed" Blueprint is built from, so it carries its build plan. ${live ? '' : 'Write the requirements first, then '}${live ? 'Add' : 'add'} "build": {"heists": [...]}, each heist with key, title, goal, verify and covers, so every requirement that still applies is built (roles/margo.md, "The build plan")` });
+  }
+  return out;
+}
+
+/** What keeps a version from being agreed: the cards that wait for the
+ * owner, the notes the owner sent that wait for the planner, and a missing
+ * build plan. One set of rules for the planner's agreed write (the parse
+ * above), the owner's press on the Plan page and the build view that says
+ * before it whether the press goes through (#808). */
+export interface AgreeBlocks {
+  /** The waiting cards' keys, in the deck's order. */
+  readonly cards: readonly string[];
+  /** The waiting notes' ids. */
+  readonly notes: readonly string[];
+  readonly noBuildPlan: boolean;
+}
+
+/** The newest version as the owner's agree on the Plan page reads it
+ * (#808, the ledger's `planBlueprintAgreeable`): an agreed version, read
+ * no further, or a draft with what keeps it from being agreed. Whether the
+ * plan is archived rides along, so one function (`agreeStanding`,
+ * src/plans/build-rules.ts) answers the build view and the plans' summary
+ * alike. */
+export type AgreeRead =
+  | { readonly revision: number; readonly archived: boolean; readonly shape: 'agreed' }
+  | AgreeDraft;
+
+/** A draft as the agree rules read it: `agreeBlocks`, and `redraw` when
+ * the draft, as the agreed copy GC would write, fails the planner's own
+ * parse against the plan as it stands now for any other reason (a step
+ * dashed on a card answered since). */
+export interface AgreeDraft extends AgreeBlocks {
+  readonly revision: number;
+  readonly archived: boolean;
+  readonly shape: 'drafting';
+  /** The cards answered since the draft was drawn, by key in the deck's
+   * order: answered after the version was written, or before it but after
+   * its writer read the answers (its `changedSinceBlueprint`), cards settled
+   * outside the flow left out as `agreeBlocks` leaves them (#808 A2). GC's
+   * agreed copy keeps the draft's knowledge, so it would not be drawn from
+   * them; the owner agrees the next version Margo writes from them. A rule
+   * of the page's agree only: Margo's own agreed write records what her
+   * turn read. */
+  readonly answersSince: readonly string[];
+  readonly redraw: boolean;
+}
+
+/** A card the Blueprint's flow is drawn from: not a heist's conflict card
+ * and not a decision board, which are settled outside the flow. A heist's
+ * conflict with the plan holds only the heists whose part it is about
+ * (#693 phase 6): with two open, the answer to the first must still reach
+ * a version that can be agreed and approved. A board (#745) may wait on an
+ * agreed plan. */
+export function drawnInTheFlow(card: BlueprintCardRef): boolean {
+  return card.card?.kind !== 'conflict' && card.card?.board === undefined;
+}
+
+export function agreeBlocks(doc: Pick<BlueprintDocument, 'build'>, context: Pick<BlueprintParseContext, 'cards' | 'openNotes'>): AgreeBlocks {
+  const cards = context.cards.filter((card) => card.status === 'open' && drawnInTheFlow(card)).map((card) => card.key);
+  return { cards, notes: context.openNotes ?? [], noBuildPlan: doc.build === null };
+}
+
+/** A plan view's draft as `answersOnlyMargoDraws` (src/plans/build-rules.ts)
+ * reads it, without parsing it: the same holds as `planBlueprintAgreeable`'s
+ * but `redraw`, with each card's `changedSinceBlueprint` (the same notion,
+ * against the same knowledge) as `answersSince`. Null without a format-2
+ * version. */
+export function agreeWaitOf(view: {
+  readonly plan: { readonly status: string };
+  readonly blueprint: BlueprintRevision | null;
+  readonly questions: readonly (BlueprintCardRef & { readonly changedSinceBlueprint: boolean })[];
+  readonly notes: readonly { readonly id: string; readonly status: string }[];
+}): AgreeWaitRead | null {
+  if (view.blueprint?.format !== 2) return null;
+  const { document } = view.blueprint;
+  if (document.shape === 'agreed') return { shape: 'agreed' };
+  const openNotes = view.notes.filter((note) => note.status === 'sent').map((note) => note.id);
+  return {
+    shape: 'drafting',
+    archived: view.plan.status === 'archived',
+    ...agreeBlocks(document, { cards: view.questions, openNotes }),
+    answersSince: view.questions.filter((question) => drawnInTheFlow(question) && question.changedSinceBlueprint).map((question) => question.key),
+  };
+}
+
+/** `agreeWaitOf`'s answer: an agreed version, or a draft's holds but `redraw`. */
+export type AgreeWaitRead = { readonly shape: 'agreed' } | (AgreeBlocks & { readonly shape: 'drafting'; readonly archived: boolean; readonly answersSince: readonly string[] });
 
 /** The Blueprint's flow: the flow's own rules, and each step's plan fields
  * against the plan's cards, assumptions and requirements, checked in the

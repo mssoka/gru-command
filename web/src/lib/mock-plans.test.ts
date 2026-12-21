@@ -1,7 +1,7 @@
 import { createServer, type Server } from 'node:http';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { parseBlueprintDocument, type BlueprintCardRef, type BlueprintDocument } from '../../../src/plans/blueprint-doc.js';
-import { BUILD_REFUSAL_WORDS } from '../../../src/plans/build-rules.js';
+import { AGREE_WORDS, BUILD_REFUSAL_WORDS } from '../../../src/plans/build-rules.js';
 import { MOCK_CLIP_BASE64, MOCK_STILL_BASE64 } from '../../mock/plan-pictures.js';
 import { PlanStreamParser, type PlanFilmRunJson, type PlanHelperRunJson, type PlanNoteJson, type PlanPictureJson, type PlanResearchRunJson, type PlanStreamEventJson } from './plan-client.js';
 
@@ -268,7 +268,7 @@ describe('the mock planner (#693)', () => {
       await expect.poll(async () => (await call<Conversation>('GET', `/api/plans/${planId}/messages`)).turn.state, { timeout: 5_000 }).toBe('idle');
       return (await read()).blueprint.document;
     };
-    type Summary = { id: string; build: { total: number; started: boolean } | null };
+    type Summary = { id: string; build: { total: number; started: boolean; agreeable?: boolean } | null };
     const summary = async (): Promise<Summary['build'] | undefined> =>
       (await call<{ plans: readonly Summary[] }>('GET', '/api/plans')).plans.find((plan) => plan.id === planId)?.build;
     const planId = await startPlan();
@@ -276,13 +276,17 @@ describe('the mock planner (#693)', () => {
     // The plans list says how its build goes, as GC does: null with no build plan.
     expect(await summary()).toBeNull();
     const second = await turn('I agree with all of it.', 2);
-    expect(await summary()).toEqual({ total: 5, merged: 0, ready: 0, failed: 0, held: 0, started: false, unreadable: false, approvable: false });
+    // Cards wait, so the draft can't be agreed yet: `agreeable` says no (#808 A3).
+    expect(await summary()).toEqual({ total: 5, merged: 0, ready: 0, failed: 0, held: 0, started: false, unreadable: false, approvable: false, agreeable: false });
     // Cards still wait: a draft, whatever the owner says.
     expect([second.shape, second.build?.heists.map((heist) => heist.key)]).toEqual(['drafting', ['shared-list', 'barcode-scanning', 'quick-add', 'live-updates', 'offline-ticks']]);
     for (const key of ['data-storage', 'sign-in']) await call('POST', `/api/plans/${planId}/questions/${key}/answer`, { answer: { kind: 'your-call' }, cardRevision: 1 });
     expect((await turn('Looks right.', 3)).shape).toBe('drafting');
+    // Version 3 drawn from the answers, nothing waiting: the owner can agree it.
+    expect((await summary())?.agreeable).toBe(true);
     const agreed = await turn('Yes, I agree.', 4);
     expect(agreed.shape).toBe('agreed');
+    expect((await summary())?.agreeable).toBe(false);
     const view = await read();
     expect(parseBlueprintDocument(agreed, { previous: null, cards: view.questions })).toEqual(agreed);
     // Approved: started, on the plans list and so on the board.
@@ -1231,6 +1235,131 @@ describe('the mock build mirrors base and follow-up work', () => {
     await call('POST', '/__plan-build-unreadable?on=1');
     view = await read();
     expect(view.status).toMatchObject({ heists: [], summary: { unreadable: true }, lines: ["GC can't tell how this build stands: ask Gru to look into it."] });
+  });
+});
+
+describe('the mock agree press, as GC answers it (#808 A1, A2, A4)', () => {
+  type Agree = { ready: boolean; words: string | null } | null;
+  type Build = { revision: number; sha256: string; agree: Agree; status?: { summary: { agreeable?: boolean } } };
+  const build = async (planId: string): Promise<Build> => (await call<{ build: Build }>('GET', `/api/plans/${planId}/build`)).build;
+  /** The press, its status and body whatever they are. */
+  const press = async (planId: string, body: unknown): Promise<{ status: number; body: { revision?: number; error?: string; detail?: string } }> => {
+    const response = await fetch(`${base}/api/plans/${planId}/blueprint/agree`, {
+      method: 'POST', headers: { authorization: `Bearer ${TOKEN}`, 'content-type': 'application/json' }, body: JSON.stringify(body),
+    });
+    return { status: response.status, body: await response.json() as { revision?: number; error?: string; detail?: string } };
+  };
+  const idle = async (planId: string): Promise<void> => {
+    await expect.poll(async () => (await call<Conversation>('GET', `/api/plans/${planId}/messages`)).turn.state, { timeout: 5_000 }).toBe('idle');
+  };
+  const turn = async (planId: string, text: string, revision: number): Promise<void> => {
+    await call('POST', `/api/plans/${planId}/messages`, { text });
+    await expect.poll(async () => (await call<{ blueprint: { revision: number } | null }>('GET', `/api/plans/${planId}`)).blueprint?.revision, { timeout: 5_000 }).toBe(revision);
+    await idle(planId);
+  };
+  /** Version 2, a draft, its two cards waiting. */
+  const draftWithCards = async (): Promise<string> => {
+    const planId = await startPlan();
+    await turn(planId, 'A household app.', 1);
+    await turn(planId, 'Go on.', 2);
+    return planId;
+  };
+  const answerCards = async (planId: string): Promise<void> => {
+    for (const key of ['data-storage', 'sign-in']) await call('POST', `/api/plans/${planId}/questions/${key}/answer`, { answer: { kind: 'your-call' }, cardRevision: 1 });
+  };
+
+  it('holds a draft drawn before the owner\'s answers, in GC\'s words, in the view, the summary and the press (A2)', async () => {
+    const planId = await draftWithCards();
+    // One card answered, one waiting: no turn starts (the quiet window).
+    await call('POST', `/api/plans/${planId}/questions/data-storage/answer`, { answer: { kind: 'your-call' }, cardRevision: 1 });
+    const read = await build(planId);
+    expect([read.agree?.ready, read.status?.summary.agreeable]).toEqual([false, false]);
+    // The first rule's code, and every rule's words: the card waiting and
+    // the answer since. The step dashed on that card needs the same next
+    // version, so its own sentence is left out: one instruction, not two
+    // (A2 changed).
+    expect(read.agree?.words).toBe(
+      '“How do you two sign in?” waits for your answer: answer it, then agree the Blueprint. '
+      + 'Version 2 of Pantry Pal was drawn before your answer to “Where does the list live?”: agree the next version Margo writes from it.',
+    );
+    expect(await press(planId, { surface: 'plan-room', revision: read.revision, sha256: read.sha256 })).toEqual({ status: 409, body: { error: 'agree_cards_waiting', detail: read.agree?.words } });
+    await call('POST', `/api/plans/${planId}/questions/sign-in/answer`, { answer: { kind: 'your-call' }, cardRevision: 1 });
+    // The next version, drawn from them, can be agreed.
+    await turn(planId, 'Looks right.', 3);
+    const next = await build(planId);
+    expect([next.agree, next.status?.summary.agreeable]).toEqual([{ ready: true, words: null }, true]);
+  });
+
+  it('owes Margo an answer that alone holds the draft: her turns that write nothing are followed up twice, then GC\'s notice and the retry; her next version can be agreed (A6)', async () => {
+    const planId = await draftWithCards();
+    await answerCards(planId);
+    await turn(planId, 'Looks right.', 3);
+    expect((await build(planId)).status?.summary.agreeable).toBe(true);
+    // Her turns read the plan but write nothing (an LLM's choice). The
+    // owner changes an answer: no card waits, so she wakes at once.
+    await call('POST', '/__plan-write-nothing?on=1');
+    await call('POST', `/api/plans/${planId}/questions/sign-in/answer`, { answer: { kind: 'change', text: 'A four-digit code.' }, cardRevision: 1 });
+    const limit = 'Margo has not drawn your latest answer into the plan yet. Try again when you are ready.';
+    await expect.poll(async () => (await call<{ messages: readonly { author: string; body: string }[] }>('GET', `/api/plans/${planId}/messages`)).messages.some((message) => message.body === limit), { timeout: 10_000 }).toBe(true);
+    await idle(planId);
+    const after = await call<{ messages: readonly { author: string; body: string }[]; owed: number; owedAnswers: number }>('GET', `/api/plans/${planId}/messages`);
+    // Her wake and two follow-ups, each writing nothing; then GC's notice.
+    expect(after.messages.slice(-4).map((message) => [message.author, message.body])).toEqual([
+      ['planner', 'I have read the plan as it stands.'], ['planner', 'I have read the plan as it stands.'], ['planner', 'I have read the plan as it stands.'], ['notice', limit],
+    ]);
+    // Still version 3: the answer alone holds it, and is owed to her (GC's
+    // `answersOnlyMargoDraws`), so the page offers Ask her again.
+    expect([after.owed, after.owedAnswers]).toEqual([0, 1]);
+    const held = await build(planId);
+    expect([held.revision, held.agree, held.status?.summary.agreeable]).toEqual([3, { ready: false, words: 'Version 3 of Pantry Pal was drawn before your answer to “How do you two sign in?”: agree the next version Margo writes from it.' }, false]);
+    // The owner asks her again, and this time she writes. Her Blueprint
+    // reads as version 3 did, so it is version 3 sent again as it is (GC's
+    // same-document write): it now knows the answer, can be agreed, and
+    // nothing is owed.
+    await call('POST', '/__plan-write-nothing?on=0');
+    await call('POST', `/api/plans/${planId}/messages/retry`);
+    await expect.poll(async () => (await build(planId)).status?.summary.agreeable, { timeout: 5_000 }).toBe(true);
+    await idle(planId);
+    const drawn = await build(planId);
+    expect([drawn.revision, drawn.agree, (await call<Conversation>('GET', `/api/plans/${planId}/messages`)).owedAnswers]).toEqual([3, { ready: true, words: null }, 0]);
+  });
+
+  it('says another plan\'s turn nowhere in the view; the press refuses it naming that plan, answers a retry 200 even then, and tells open pages of the agreement (A1, A4)', async () => {
+    const planId = await draftWithCards();
+    await answerCards(planId);
+    await turn(planId, 'Looks right.', 3);
+    const read = await build(planId);
+    const body = { surface: 'plan-room', revision: read.revision, sha256: read.sha256 };
+    // Another plan's turn runs, held.
+    const { plan: other } = await call<{ plan: { id: string } }>('POST', '/api/plans', { name: 'Garden' });
+    await call('POST', '/__plan-turn-hold');
+    await call('POST', `/api/plans/${other.id}/messages`, { text: 'A garden planner.' });
+    await expect.poll(async () => (await call<Conversation>('GET', `/api/plans/${other.id}/messages`)).turn.state, { timeout: 5_000 }).toBe('thinking');
+    expect([(await build(planId)).agree, (await build(planId)).status?.summary.agreeable]).toEqual([{ ready: true, words: null }, true]);
+    expect(await press(planId, body)).toEqual({ status: 409, body: { error: 'planner_working', detail: AGREE_WORDS.plannerWorking('Garden') } });
+    await call('POST', '/__plan-turn-release');
+    await idle(other.id);
+    // Agreed: an open page hears it as `plan`.
+    const stream = listen(planId);
+    await expect.poll(() => stream.seen).toEqual(['turn:idle']);
+    expect(await press(planId, body)).toEqual({ status: 200, body: { revision: 4 } });
+    await expect.poll(() => stream.seen).toEqual(['turn:idle', 'plan']);
+    stream.stop();
+    // A retry after a lost reply, while a turn runs: the same 200.
+    await call('POST', '/__plan-turn-hold');
+    await call('POST', `/api/plans/${other.id}/messages`, { text: 'Roses too.' });
+    await expect.poll(async () => (await call<Conversation>('GET', `/api/plans/${other.id}/messages`)).turn.state, { timeout: 5_000 }).toBe('thinking');
+    expect(await press(planId, body)).toEqual({ status: 200, body: { revision: 4 } });
+    // The agreed version pressed again: 200 too.
+    expect(await press(planId, { ...body, revision: 4 })).toEqual({ status: 200, body: { revision: 4 } });
+    await call('POST', '/__plan-turn-release');
+    await idle(other.id);
+  });
+
+  it('refuses an archived plan first, in the view\'s words, whatever else the press says (A4)', async () => {
+    const planId = await draftWithCards();
+    await call('POST', `/api/plans/${planId}/archive`);
+    expect(await press(planId, { surface: 'plan-room', revision: 9, sha256: 'f'.repeat(64) })).toEqual({ status: 409, body: { error: 'plan_archived', detail: AGREE_WORDS.archived('Pantry Pal') } });
   });
 });
 });
