@@ -115,6 +115,7 @@ export const BUILD_ERROR_STATUS = {
   agree_cards_waiting: 409,
   agree_notes_waiting: 409,
   agree_no_build_plan: 409,
+  agree_answers_since: 409,
   agree_redraw: 409,
 } as const;
 export type BuildErrorCode = keyof typeof BUILD_ERROR_STATUS;
@@ -1079,6 +1080,7 @@ export function createBuildHandoff(options: BuildHandoffOptions): BuildHandoff {
     const refusal = agreeRefusal(view.plan.name, draft.revision, {
       cards: draft.cards.map((key) => questions.get(key) ?? key),
       notes: draft.notes.map((id) => ({ id, on: notes.get(id) ?? id })),
+      answersSince: draft.answersSince.map((key) => questions.get(key) ?? key),
       noBuildPlan: draft.noBuildPlan,
       redraw: draft.redraw,
     });

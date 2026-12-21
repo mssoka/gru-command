@@ -404,7 +404,7 @@ import {
   type PlanConflictReport,
   type PlanConflictReporter,
 } from '../plans/plan-conflict.js';
-import { agreeBlockProblems, agreeBlocks, BlueprintDocumentError, echo, parseBlueprintDocument, type AgreeRead, type BlueprintDocument, type BlueprintParseContext } from '../plans/blueprint-doc.js';
+import { agreeBlockProblems, agreeBlocks, BlueprintDocumentError, drawnInTheFlow, echo, parseBlueprintDocument, type AgreeRead, type BlueprintDocument, type BlueprintParseContext } from '../plans/blueprint-doc.js';
 import { EXPLAINER_ID_PATTERN, explainerShownSteps, parseExplainerBody, type ExplainerDocument } from '../explainers/explainer-doc.js';
 import {
   challengeReaders,
@@ -569,6 +569,13 @@ type Row = Record<string, unknown>;
 
 /** Ids in groups of at most 500, each group one statement's `IN (…)` list:
  * well under SQLite's bound on parameters, whatever its build. Each id once. */
+/** A card's answer is newer than a version (`changedSinceBlueprint`):
+ * answered, and not as the version's writer knew it, unless it leaves a
+ * conflict as it is. */
+function answeredSince(question: PlanQuestion, knew: BlueprintKnowledge): boolean {
+  return question.status === 'answered' && !conflictLeftAsIs(question.card, question.answer) && !sameKnownAnswer(knew.answers[question.key], question);
+}
+
 function idChunks(ids: readonly string[]): readonly (readonly string[])[] {
   const unique = [...new Set(ids)];
   const chunks: string[][] = [];
@@ -15407,7 +15414,7 @@ export class LedgerApi {
         const job = by?.kind === 'heist' ? this.getJob(by.jobId) : null;
         return {
           ...question,
-          changedSinceBlueprint: knew !== null && question.status === 'answered' && !conflictLeftAsIs(question.card, question.answer) && !sameKnownAnswer(knew.answers[question.key], question),
+          changedSinceBlueprint: knew !== null && answeredSince(question, knew),
           ...(by?.kind === 'heist' ? { publishedBy: { heist: by.heist, jobId: by.jobId, running: job !== null && !isJobTerminal(job.status) } } : {}),
         };
       }),
@@ -15644,7 +15651,7 @@ export class LedgerApi {
    * leaves out lapses with it.
    */
   recordPlanBlueprint(id: string, value: unknown, now = nowIso(), context: { readonly gameDev?: boolean } = {}): PlanBlueprint {
-    return this.writePlanBlueprint(id, value, now, context, null);
+    return this.writePlanBlueprint(id, value, now, context, 'writer');
   }
 
   /** What a document written to the plan now is parsed against: its
@@ -15664,8 +15671,10 @@ export class LedgerApi {
   }
 
   /** `recordPlanBlueprint`, with what the new version knew of the answers:
-   * the writer's (`null`), or the version it agrees as it was. */
-  private writePlanBlueprint(id: string, value: unknown, now: string, context: { readonly gameDev?: boolean }, knowledge: BlueprintKnowledge | null): PlanBlueprint {
+   * the writer's (`'writer'`: the running turn's read, or the answers as
+   * they stand when none runs), or the knowledge of the version GC agrees,
+   * as it was. Never one in place of the other. */
+  private writePlanBlueprint(id: string, value: unknown, now: string, context: { readonly gameDev?: boolean }, knowledge: BlueprintKnowledge | 'writer'): PlanBlueprint {
     return this.transaction(() => {
       const plan = this.requireOpenPlan(id);
       const raw = blueprintWriteDocument(value);
@@ -15678,7 +15687,7 @@ export class LedgerApi {
         throw error;
       }
       const stored = JSON.stringify(document);
-      const knew = knowledge ?? this.writerKnowledge(id);
+      const knew = knowledge === 'writer' ? this.writerKnowledge(id) : knowledge;
       if (current?.format === 2 && JSON.stringify(current.document) === stored) {
         // Sent again as it is: she has seen the answers her turn read, and
         // the drawing holds for them.
@@ -15725,8 +15734,11 @@ export class LedgerApi {
       if (read.document.shape === 'agreed') return { blueprint: read, again: true };
       const agreed = { ...read.document, shape: 'agreed' as const };
       // The version as it was, agreed: drawn from what its writer knew, so
-      // an answer given since still holds what it changes.
-      const written = this.writePlanBlueprint(id, { document: agreed }, now, context, this.blueprintKnowledge(id, revision));
+      // an answer given since still holds what it changes. Every document
+      // version has its knowledge; one without it throws here rather than
+      // take the answers as they stand now.
+      const knew = this.blueprintKnowledge(id, revision);
+      const written = this.writePlanBlueprint(id, { document: agreed }, now, context, knew);
       if (written.revision !== revision + 1) throw new Error(`agreeing version ${revision} of plan ${id} wrote version ${written.revision}`);
       this.appendEvent({ kind: PLAN_BLUEPRINT_AGREED, payload: { planId: id, revision: written.revision, from: revision, by: 'owner', surface: 'plan-room' } });
       return { blueprint: written, again: false };
@@ -15763,7 +15775,14 @@ export class LedgerApi {
       const blocks = new Set(agreeBlockProblems(copy, parse).map((problem) => `${problem.path}\u0000${problem.detail}`));
       redraw = error.more > 0 || error.problems.some((problem) => !blocks.has(`${problem.path}\u0000${problem.detail}`));
     }
-    return { revision: current.revision, archived, shape: 'drafting', ...agreeBlocks(current.document, parse), redraw };
+    // The same notion as each card's `changedSinceBlueprint`, against what
+    // the draft was drawn from.
+    const knew = this.blueprintKnowledge(id, current.revision);
+    const answersSince = parse.cards.flatMap((card) => {
+      const question = card as PlanQuestion;
+      return drawnInTheFlow(card) && answeredSince(question, knew) ? [question.key] : [];
+    });
+    return { revision: current.revision, archived, shape: 'drafting', ...agreeBlocks(current.document, parse), answersSince, redraw };
   }
 
   /** The version the owner agreed on the Plan page that version `revision`

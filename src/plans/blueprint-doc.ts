@@ -889,16 +889,30 @@ export interface AgreeDraft extends AgreeBlocks {
   readonly revision: number;
   readonly archived: boolean;
   readonly shape: 'drafting';
+  /** The cards answered since the draft was drawn, by key in the deck's
+   * order: answered after the version was written, or before it but after
+   * its writer read the answers (its `changedSinceBlueprint`), cards settled
+   * outside the flow left out as `agreeBlocks` leaves them (#808 A2). GC's
+   * agreed copy keeps the draft's knowledge, so it would not be drawn from
+   * them; the owner agrees the next version Margo writes from them. A rule
+   * of the page's agree only: Margo's own agreed write records what her
+   * turn read. */
+  readonly answersSince: readonly string[];
   readonly redraw: boolean;
 }
 
+/** A card the Blueprint's flow is drawn from: not a heist's conflict card
+ * and not a decision board, which are settled outside the flow. A heist's
+ * conflict with the plan holds only the heists whose part it is about
+ * (#693 phase 6): with two open, the answer to the first must still reach
+ * a version that can be agreed and approved. A board (#745) may wait on an
+ * agreed plan. */
+export function drawnInTheFlow(card: BlueprintCardRef): boolean {
+  return card.card?.kind !== 'conflict' && card.card?.board === undefined;
+}
+
 export function agreeBlocks(doc: Pick<BlueprintDocument, 'build'>, context: Pick<BlueprintParseContext, 'cards' | 'openNotes'>): AgreeBlocks {
-  // A heist's conflict with the plan holds only the heists whose part it
-  // is about (#693 phase 6): with two open, the answer to the first must
-  // still reach a version that can be agreed and approved.
-  // A heist's conflict card (§6) and a decision board (#745) are settled
-  // outside the flow: a board may wait on an agreed plan.
-  const cards = context.cards.filter((card) => card.status === 'open' && card.card?.kind !== 'conflict' && card.card?.board === undefined).map((card) => card.key);
+  const cards = context.cards.filter((card) => card.status === 'open' && drawnInTheFlow(card)).map((card) => card.key);
   return { cards, notes: context.openNotes ?? [], noBuildPlan: doc.build === null };
 }
 
