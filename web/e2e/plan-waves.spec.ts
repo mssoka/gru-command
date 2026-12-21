@@ -79,6 +79,18 @@ async function buildChapter(page: Page): Promise<void> {
   await expect(page.locator('#plan-tab-build')).toHaveAttribute('aria-selected', 'true');
 }
 
+/** The owner answers `key` again from another tab, through the routes. */
+async function answerAgain(page: Page, planId: string, key: string, answer: unknown): Promise<void> {
+  const headers = { authorization: `Bearer ${MOCK_TOKEN}` };
+  const plan = await (await page.request.get(`${MOCK_BASE}/api/plans/${planId}`, { headers })).json() as { questions: readonly { key: string; cardRevision: number }[] };
+  const cardRevision = plan.questions.find((question) => question.key === key)!.cardRevision;
+  const response = await page.request.post(`${MOCK_BASE}/api/plans/${planId}/questions/${key}/answer`, { headers, data: { answer, cardRevision } });
+  expect(response.status()).toBe(200);
+}
+
+/** GC's notice once its follow-up turns for an answer are spent. */
+const FOLLOW_UP_LIMIT = 'Margo has not drawn your latest answer into the plan yet. Try again when you are ready.';
+
 /** The approval's words for all five, as the route says them. */
 const APPROVED_ALL = 'The build plan for Pantry Pal was approved. GC queued 5 heists: 2 can start now, 3 wait for others. A copy of the plan goes into the repository.';
 const QUEUED = 'Queued for the next free minion';
@@ -230,6 +242,72 @@ test('a draft with a board open: on a phone the end card names the board and the
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 1)).toBe(true);
   await agree.click();
   await expect(page.locator('#plan-build').getByRole('button', { name: 'Agree the Blueprint' })).toBeFocused();
+});
+
+test('a draft held only by an answer Margo did not draw: once her turns end without the Blueprint, the Agree box and the end card say what the retry row says and lead to Ask her again; asked again, she draws it and Agree goes through (#808 A6)', async ({ page }) => {
+  await control(page, '/__plan-build-repo?name=pantry-pal');
+  await draftPlan(page);
+  const planId = new URL(page.url()).pathname.split('/').at(-1)!;
+  // Her turns read the plan but write nothing (an LLM's choice). The owner
+  // changes an answer from another tab: she wakes, reads it, writes no
+  // Blueprint; GC follows up twice, then says so in the conversation.
+  await control(page, '/__plan-write-nothing?on=1');
+  await answerAgain(page, planId, 'sign-in', { kind: 'change', text: 'A four-digit code.' });
+  await expect(page.locator('#plan-log')).toContainText(FOLLOW_UP_LIMIT, { timeout: 20_000 });
+  await expect(page.locator('#plan-turn')).toHaveText('ready');
+  const owes = 'Margo has not drawn your last answer into the plan yet.';
+  const retry = page.locator('#plan-retry');
+  await expect(retry).toBeVisible();
+  await expect(retry.locator('.plan-talk__retry-text')).toHaveText(owes);
+  await expect(page.locator('#plan-doc-title')).toHaveText('Blueprint · version 3');
+  // The Agree box: why, in GC's words, then why no next version comes,
+  // and the way to Ask her again.
+  await buildChapter(page);
+  const box = page.locator('#plan-build');
+  await expect(box.locator('#plan-waves-wait')).toHaveText(`Version 3 of Pantry Pal was drawn before your answer to “How do you two sign in?”: agree the next version Margo writes from it. ${owes}`);
+  await expect(box.getByRole('button', { name: 'Agree the Blueprint' })).toHaveAttribute('aria-disabled', 'true');
+  await box.getByRole('button', { name: 'Go to Margo' }).click();
+  const askAgain = retry.getByRole('button', { name: 'Ask her again' });
+  await expect(askAgain).toBeFocused();
+  // The end card says it too, in place of "Nothing waits on you".
+  await buildChapter(page);
+  await page.locator('#plan-chapter-next').click();
+  const end = page.locator('#plan-end-waiting');
+  await expect(end).toHaveText(`${owes}Go to Margo`);
+  await end.getByRole('button', { name: 'Go to Margo' }).click();
+  await expect(askAgain).toBeFocused();
+  // Asked again, she writes: the Blueprint knows the answer, Agree is live
+  // and goes through.
+  await control(page, '/__plan-write-nothing?on=0');
+  await page.keyboard.press('Enter');
+  await expect(retry).toBeHidden();
+  await expect(page.locator('#plan-turn')).toHaveText('ready');
+  await buildChapter(page);
+  const agree = box.getByRole('button', { name: 'Agree the Blueprint' });
+  await expect(agree).not.toHaveAttribute('aria-disabled', 'true');
+  await expect(box.getByRole('button', { name: 'Go to Margo' })).toHaveCount(0);
+  await agree.click();
+  await expect(page.locator('#plan-doc-title')).toHaveText('Blueprint · version 4');
+});
+
+test('Go to Agree on the standing band, taken away while it has the focus (an answer given since, from another tab): the focus stays on the band\'s heading (#808)', async ({ page }) => {
+  await control(page, '/__plan-build-repo?name=pantry-pal');
+  await agreedPlan(page);
+  const planId = new URL(page.url()).pathname.split('/').at(-1)!;
+  await page.locator('#plan-build .plan-waves__go').click();
+  await expect(page.locator('#plan-build .plan-waves__approved')).toHaveText(APPROVED_ALL);
+  await control(page, '/__plan-draft-next');
+  await say(page, 'Add a recipe view.', 5);
+  const goAgree = page.locator('#plan-standing-go-agree');
+  await expect(goAgree).toBeVisible();
+  // An answer given since holds the draft; her turns write nothing, so it
+  // stays held while the page is looked at.
+  await control(page, '/__plan-write-nothing?on=1');
+  await goAgree.focus();
+  await answerAgain(page, planId, 'sign-in', { kind: 'change', text: 'A four-digit code.' });
+  await expect(goAgree).toHaveCount(0);
+  await expect(page.locator('#plan-standing-head')).toBeFocused();
+  await expect(page.locator('#plan-standing-changing')).not.toContainText('agree');
 });
 
 test('a draft agreed in FOR YOU\'s open panel: the build plan stays open there under its own row, Approve live and focused, and the approval goes through there (#808 A5)', async ({ page }) => {
