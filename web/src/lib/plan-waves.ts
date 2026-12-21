@@ -555,6 +555,36 @@ export interface ApproveFacts {
   readonly refusal: string | null;
 }
 
+/** The line under Agree the Blueprint and Approve when Agree can be
+ * pressed (#808): one line for the box's two steps. */
+export const AGREE_FIRST_WORDS = 'This is a draft: agree the Blueprint first, then approve its build plan.';
+
+/** What the page knows before the owner presses Agree the Blueprint. */
+export interface AgreeFacts {
+  /** Margo's turn of this plan: GC refuses the press while it runs. */
+  readonly turn: 'idle' | 'queued' | 'thinking';
+  /** The build view GC sent is of the version on screen. */
+  readonly sameVersion: boolean;
+  /** GC's `agree` of that version. */
+  readonly agree: { readonly ready: boolean; readonly words: string | null };
+}
+
+/**
+ * Why Agree the Blueprint waits, in the owner's words, or null when it can
+ * be pressed. Whether the version can be agreed is GC's to say (`words`);
+ * the page adds only what it knows first: Margo at work, or a version on
+ * screen GC has not described yet.
+ */
+export function agreeWait(facts: AgreeFacts): string | null {
+  if (facts.turn === 'thinking') return `${PLANNER_NAME} is working on the plan. Agree once she has finished, so what you agree is what you read.`;
+  if (facts.turn === 'queued') return `${PLANNER_NAME} is about to work on the plan. Agree once she has finished, so what you agree is what you read.`;
+  if (!facts.sameVersion) return 'Reading the newest version…';
+  if (facts.agree.ready) return null;
+  // GC says why; a GC that says ready false with no words is said plainly.
+  const words = facts.agree.words?.trim() ?? '';
+  return words === '' ? `GC says this version can't be agreed yet, without saying why: ask ${PLANNER_NAME} about it.` : words;
+}
+
 /**
  * Why Approve waits, in the owner's words, or null when it can be pressed.
  * The first that applies, in the order GC checks them.

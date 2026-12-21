@@ -51,6 +51,8 @@ import {
 } from '../lib/plan-blueprint.js';
 import {
   PlanClientError,
+  type PlanBlueprintAgreedJson,
+  type PlanBlueprintAgreeInput,
   type PlanBlueprintJson,
   type PlanBlueprintRevisionJson,
   type PlanBuildApprovedJson,
@@ -123,6 +125,12 @@ export interface BlueprintActions {
    * again after it, approved or refused; a refusal rejects with the route's
    * `PlanClientError`. A page that hands nothing over leaves it out. */
   approveBuild?(input: PlanBuildApproveInput): Promise<PlanBuildApprovedJson>;
+  /** Agree the draft the owner read (`revision`, `sha256`, as Approve names
+   * it, #808): GC writes the next version agreed, and starts no turn of
+   * Margo's. The plan and its build view are read again after it, agreed
+   * or refused; a refusal rejects with the route's `PlanClientError`. A
+   * page or a GC that does not offer it leaves it out. */
+  agreeBlueprint?(input: PlanBlueprintAgreeInput): Promise<PlanBlueprintAgreedJson>;
   /** Before the press, only reading: whether GC can create the plan's
    * repository as `name` (on `host`, or the one GC would choose; under
    * `owner`, or the one GC would choose). A page or a GC that does not

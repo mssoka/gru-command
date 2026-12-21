@@ -38,7 +38,7 @@ import { BUILD_REFUSAL_WORDS, approvalEffect, blockedTicks, startedWords, takeOu
 import { DEFAULT_BUILD_HEIST_PROFILE } from '../../../src/plans/profile-names.js';
 import type { HeistState, HeistStatus } from '../../../src/plans/build-status-types.js';
 import { renderMarkdown } from '../lib/markdown.js';
-import { PlanClientError, type PlanBuildJson, type PlanBuildLimitJson } from '../lib/plan-client.js';
+import { PlanClientError, type PlanBuildAgreeJson, type PlanBuildJson, type PlanBuildLimitJson } from '../lib/plan-client.js';
 import { PLANNER_NAME, PLAN_MESSAGE_MAX_CHARS } from '../lib/plan-deck.js';
 import {
   ACCOUNT_NOTE,
@@ -48,6 +48,8 @@ import {
   cutAtWord,
   WAVES_TOGETHER_NOTE,
   approveSentenceParts,
+  AGREE_FIRST_WORDS,
+  agreeWait,
   approveWait,
   approvedBeforeWords,
   approvedStill,
@@ -257,6 +259,13 @@ class WavesView implements BlueprintPartHandle {
   private disposed = false;
   private approving = false;
   private refusal: Refusal | null = null;
+  /** Agree the Blueprint is being pressed (#808): it says so, and can't be
+   * pressed twice. */
+  private agreeing = false;
+  /** GC's words for the last press of Agree that did not go, with what the
+   * page stood on once it was read again: shown where the button is until
+   * that moves on. */
+  private agreeRefused: { readonly words: string; readonly on: string } | null = null;
   /** What GC said of the approval, with what was pressed and the build view
    * read then, until it no longer holds. */
   private approved: { readonly words: string; readonly press: ApprovedPress; readonly read: PlanBuildJson | null | undefined } | null = null;
@@ -324,9 +333,9 @@ class WavesView implements BlueprintPartHandle {
   /** FOR YOU's See the whole build plan and the end card's Go to Approve
    * lead here: Approve in view, with the focus on it. */
   showApprove(): boolean {
-    const go = this.root.querySelector<HTMLElement>('[data-focus="approve"]');
+    const go = this.goButton();
     if (go === null) return false;
-    go.closest<HTMLElement>('.plan-waves__approve')?.scrollIntoView?.({ block: 'nearest', behavior: reducedMotion() ? 'auto' : 'smooth' });
+    go.closest<HTMLElement>('[data-anchor="approve"]')?.scrollIntoView?.({ block: 'nearest', behavior: reducedMotion() ? 'auto' : 'smooth' });
     go.focus({ preventScroll: true });
     return true;
   }
@@ -351,12 +360,18 @@ class WavesView implements BlueprintPartHandle {
     this.mount.replaceChildren(this.lentLine);
     host.replaceChildren(this.root);
     this.draw();
-    const go = this.root.querySelector<HTMLElement>('[data-focus="approve"]');
+    const go = this.goButton();
     if (go !== null) {
-      go.closest<HTMLElement>('.plan-waves__approve')?.scrollIntoView?.({ block: 'nearest' });
+      go.closest<HTMLElement>('[data-anchor="approve"]')?.scrollIntoView?.({ block: 'nearest' });
       go.focus({ preventScroll: true });
     }
     return true;
+  }
+
+  /** The box's next step: Agree the Blueprint while the page offers it
+   * (#808), else Approve. */
+  private goButton(): HTMLElement | null {
+    return this.root.querySelector<HTMLElement>('[data-focus="agree"]') ?? this.root.querySelector<HTMLElement>('[data-focus="approve"]');
   }
 
   /** The end card's Look at it leads here: a heist's panel, open, with the
@@ -406,6 +421,29 @@ class WavesView implements BlueprintPartHandle {
   private approvable(): boolean {
     const view = this.view;
     return this.live() && view?.actions.approveBuild !== undefined && view.build !== null && view.build !== undefined && view.build.sha256 !== null;
+  }
+
+  /** GC's `agree` of the draft on screen when the box offers Agree the
+   * Blueprint (#808): the live version, a draft, a GC that sends `agree`,
+   * and a page that can press it. Null otherwise: an older GC, an agreed
+   * version, an earlier version or an archived plan look as they did. */
+  private agreeOffer(doc: BlueprintDocument): PlanBuildAgreeJson | null {
+    const view = this.view;
+    if (view === null || !this.live() || doc.shape !== 'drafting' || view.actions.agreeBlueprint === undefined) return null;
+    return view.build?.agree ?? null;
+  }
+
+  /** Why Agree waits now, or null. */
+  private agreeWords(agree: PlanBuildAgreeJson): string | null {
+    const view = this.view!;
+    return agreeWait({ turn: view.turn ?? 'idle', sameVersion: view.build?.revision === view.blueprint.revision, agree });
+  }
+
+  /** What a refused Agree stands on: the version shown, GC's view of it
+   * and Margo's turn. */
+  private agreeStanding(): string {
+    const view = this.view;
+    return JSON.stringify([view?.blueprint.revision ?? 0, view?.build?.revision ?? 0, view?.build?.agree ?? null, view?.turn ?? 'idle']);
   }
 
   private holds(doc: BlueprintDocument): readonly BuildHold[] {
@@ -555,6 +593,7 @@ class WavesView implements BlueprintPartHandle {
     }
     // A refusal about what has since changed goes with it.
     if (this.refusal !== null && this.refusal.on !== this.standing(facts)) this.refusal = null;
+    if (this.agreeRefused !== null && this.agreeRefused.on !== this.agreeStanding()) this.agreeRefused = null;
 
     this.root.classList.toggle('is-large', this.layer !== null);
     this.root.classList.toggle('is-open', kept.open !== null);
@@ -564,6 +603,7 @@ class WavesView implements BlueprintPartHandle {
     if (facts.unreadable) nodes.push(this.drawStatusUnreadable(facts.statusLines));
     if (facts.ticking && copyOnly(build, facts)) nodes.push(this.drawAboveGap(), this.drawCopyOnly(view.build!, doc, facts));
     else if (facts.ticking) nodes.push(this.drawAboveGap(), this.drawApprove(doc, facts));
+    else if (this.approvable() && this.agreeOffer(doc) !== null) nodes.push(this.drawAboveGap(), this.drawAgreeOnly(doc));
     else if (this.approved !== null) nodes.push(this.drawAboveGap(), this.drawApproved());
     nodes.push(this.drawGap(), this.drawWaves(doc, facts));
     if (this.live() && (view.build?.dropped.length ?? 0) > 0) nodes.push(this.drawDropped(view.build!, doc, facts));
@@ -580,7 +620,9 @@ class WavesView implements BlueprintPartHandle {
       // Approve went with the last heists: GC's words for what it did take
       // the focus, not the heading.
       told = again === null && focusKey === 'approve' ? this.root.querySelector<HTMLElement>('[data-focus="approved"]') : null;
-      (again ?? told ?? this.root.querySelector<HTMLElement>('[data-focus="head"]'))?.focus({ preventScroll: true });
+      // Agreed (#808): Agree goes and Approve, in the same box, takes the focus.
+      const next = again === null && focusKey === 'agree' ? this.root.querySelector<HTMLElement>('[data-focus="approve"]') : null;
+      (again ?? told ?? next ?? this.root.querySelector<HTMLElement>('[data-focus="head"]'))?.focus({ preventScroll: true });
     }
     this.placeLines();
     this.keepAnchor(anchor);
@@ -819,6 +861,7 @@ class WavesView implements BlueprintPartHandle {
     }
 
     const row = el('div', 'plan-waves__go-row');
+    const agree = this.agreeOffer(doc);
     const takeOutOpen = (buildView.dropped ?? []).filter((heist) => tickKind(f.rules, takeOutHeistId(heist.key)) !== null).length;
     const openCount = open.length + takeOutOpen;
     const label = this.approving ? 'Approving…' : newRepo?.retrying() === true ? 'Try again' : f.ticked.size === 0 || f.ticked.size === openCount ? 'Approve' : `Approve ${f.ticked.size} of ${openCount}`;
@@ -832,7 +875,13 @@ class WavesView implements BlueprintPartHandle {
       if (go.getAttribute('aria-disabled') === 'true') return;
       void this.approve();
     });
-    row.append(go, why);
+    // A draft the page can agree (#808): Agree first, Approve beside it,
+    // one line under both saying the next step.
+    if (agree !== null) {
+      const step = this.agreeStep(agree, 'plan-flow__btn plan-waves__go plan-waves__agree-go', why);
+      go.setAttribute('aria-describedby', why.id);
+      row.append(step.go, go, why, ...step.more);
+    } else row.append(go, why);
     const defaults = this.defaultProfilesWords(doc, f);
     if (defaults !== null) row.append(el('p', 'plan-waves__missing-profiles', defaults));
     // Approve waits for a note the owner sent: a way to it.
@@ -844,6 +893,7 @@ class WavesView implements BlueprintPartHandle {
       row.append(to);
     }
     box.append(row);
+    if (agree !== null && this.agreeRefused !== null) box.append(this.drawAgreeRefused(this.agreeRefused.words));
     // The block says why GC could not create the repository, with what to do.
     if (this.refusal !== null && !(newRepo !== null && this.refusal.code === 'build_repository')) box.append(this.drawRefusal(this.refusal, wait !== null));
     return box;
@@ -895,6 +945,8 @@ class WavesView implements BlueprintPartHandle {
     const why = el('span', 'plan-waves__why-wait', wait ?? '');
     why.id = 'plan-waves-wait';
     go.setAttribute('aria-describedby', wait === null ? line.id : `${line.id} ${why.id}`);
+    const agree = this.agreeOffer(doc);
+    const step = agree === null ? null : this.agreeStep(agree, 'plan-flow__btn plan-flow__btn--sm plan-waves__agree-go', why);
     if (wait !== null || this.approving) go.setAttribute('aria-disabled', 'true');
     go.addEventListener('click', () => {
       if (go.getAttribute('aria-disabled') === 'true') return;
@@ -902,9 +954,70 @@ class WavesView implements BlueprintPartHandle {
       void this.approve();
     });
     const row = el('div', 'plan-waves__go-row');
-    row.append(go, why);
+    if (step === null) row.append(go, why);
+    else row.append(step.go, go, why, ...step.more);
     box.append(line, row);
+    if (step !== null && this.agreeRefused !== null) box.append(this.drawAgreeRefused(this.agreeRefused.words));
     if (this.refusal !== null) box.append(this.drawRefusal(this.refusal, wait !== null));
+    return box;
+  }
+
+  /** A draft with nothing to approve yet that the page can agree (#808):
+   * its own quiet box, Agree the Blueprint and its line. */
+  private drawAgreeOnly(doc: BlueprintDocument): HTMLElement {
+    const agree = this.agreeOffer(doc)!;
+    const box = el('div', 'plan-waves__copy-only plan-waves__agree-only');
+    box.dataset['anchor'] = 'approve';
+    box.setAttribute('role', 'group');
+    box.setAttribute('aria-labelledby', 'plan-waves-agree-lead');
+    if (this.approved !== null) box.append(this.drawApproved());
+    const lead = el('p', 'plan-waves__copy-line', 'Nothing in this version waits to be approved. It is a draft: agree the Blueprint once it says what you want.');
+    lead.id = 'plan-waves-agree-lead';
+    const why = el('span', 'plan-waves__why-wait');
+    why.id = 'plan-waves-wait';
+    const step = this.agreeStep(agree, 'plan-flow__btn plan-flow__btn--sm plan-waves__agree-go', why, '');
+    const row = el('div', 'plan-waves__go-row');
+    row.append(step.go, why, ...step.more);
+    box.append(lead, row);
+    if (this.agreeRefused !== null) box.append(this.drawAgreeRefused(this.agreeRefused.words));
+    return box;
+  }
+
+  /** Agree the Blueprint (#808), and the box's line in `why`: why it waits
+   * (GC's words when GC says the version can't be agreed), else that this
+   * is a draft to agree first and then approve (`ready`). `more`: the way
+   * to the note GC's words are about. */
+  private agreeStep(agree: PlanBuildAgreeJson, className: string, why: HTMLElement, ready = AGREE_FIRST_WORDS): { readonly go: HTMLButtonElement; readonly more: readonly HTMLElement[] } {
+    const view = this.view!;
+    const wait = this.agreeWords(agree);
+    why.textContent = wait ?? ready;
+    why.dataset['agree'] = wait === null ? 'ready' : 'waits';
+    const go = button(className, this.agreeing ? 'Agreeing…' : 'Agree the Blueprint', 'agree');
+    go.dataset['anchor'] = 'approve-go';
+    go.setAttribute('aria-describedby', why.id);
+    if (wait !== null || this.agreeing) go.setAttribute('aria-disabled', 'true');
+    go.addEventListener('click', () => {
+      if (go.getAttribute('aria-disabled') === 'true') return;
+      void this.agree();
+    });
+    const more: HTMLElement[] = [];
+    // GC says a note the owner sent waits: a way to it, as Approve has.
+    const notes = view.build?.notesWaiting ?? [];
+    if (wait !== null && !agree.ready && notes.length > 0 && view.showNote !== undefined) {
+      const to = button('plan-flow__btn plan-flow__btn--2 plan-flow__btn--sm plan-waves__to-notes', notes.length === 1 ? 'Go to your note' : 'Go to your notes', 'to-notes');
+      const first = notes[0]!.id;
+      to.addEventListener('click', () => view.showNote?.(first));
+      more.push(to);
+    }
+    return { go, more };
+  }
+
+  /** GC's words for a press of Agree that did not go, where the button is;
+   * the button stays to press again. */
+  private drawAgreeRefused(words: string): HTMLElement {
+    const box = el('div', 'plan-waves__refusal plan-waves__agree-refused');
+    box.setAttribute('role', 'alert');
+    box.append(el('p', 'plan-waves__refusal-words', words));
     return box;
   }
 
@@ -1508,6 +1621,31 @@ class WavesView implements BlueprintPartHandle {
     if (told !== null) this.inSight(told);
   }
 
+  /** Agree the version on screen (#808): GC writes the next version
+   * agreed. The plan is read again before the press answers, so Approve is
+   * live in the same box when it does; the focus goes from Agree to it. */
+  private async agree(): Promise<void> {
+    const view = this.view;
+    const doc = this.doc();
+    const buildView = view?.build;
+    const press = view?.actions.agreeBlueprint;
+    if (view === null || doc === null || buildView === null || buildView === undefined || buildView.sha256 === null || press === undefined || this.agreeing) return;
+    const agree = this.agreeOffer(doc);
+    if (agree === null || this.agreeWords(agree) !== null) return;
+    this.agreeing = true;
+    this.agreeRefused = null;
+    this.draw();
+    try {
+      await press.call(view.actions, { revision: buildView.revision, sha256: buildView.sha256 });
+    } catch (error) {
+      this.agreeRefused = { words: agreeFailedWords(error), on: this.agreeStanding() };
+    } finally {
+      this.agreeing = false;
+    }
+    if (this.disposed) return;
+    this.draw();
+  }
+
   // ── The large view ──
 
   private openLarge(): void {
@@ -1964,6 +2102,17 @@ function failedWords(error: unknown): string {
   if (error instanceof PlanClientError) return error.message;
   return 'GC gave an answer this page could not read. Reload the page, then look at the build plan again.';
 }
+
+/** Why a press of Agree did not go (#808), in the owner's words: GC's own
+ * words for a refusal, and no answer said as that. */
+function agreeFailedWords(error: unknown): string {
+  if (error instanceof PlanClientError && error.code === 'plan_unreachable') return AGREE_NO_ANSWER_WORDS;
+  return failedWords(error);
+}
+
+/** An agreement that got no answer: pressing again is safe, GC writes the
+ * agreed version once. */
+export const AGREE_NO_ANSWER_WORDS = 'GC did not answer, so this page can\'t tell whether the Blueprint was agreed. Check the connection, then press Agree the Blueprint again: agreeing twice writes it once.';
 
 /** An approval that got no answer: the owner can't tell whether it went
  * through, and pressing again is safe. */
