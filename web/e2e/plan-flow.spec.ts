@@ -458,6 +458,9 @@ test('in its chapter the drawing fills the free height, keeping its shape, so it
   // At 1440 by 900 it was drawn a little over half size (7px words) with
   // half the chapter empty under it: now it fills that height, words at
   // their own size or near it, and the whole diagram is in the chapter.
+  // The drawing fits the chapter again once FOR YOU has folded to its thin
+  // line after the agreement (#808): a frame or two under load.
+  await expect.poll(async () => (await chapterDrawing(page)).freeUnder, 'no half-empty chapter under it').toBeLessThanOrEqual(8);
   const at1440 = await chapterDrawing(page);
   expect(at1440.scale, 'drawn near full size').toBeGreaterThanOrEqual(0.95);
   expect(at1440.scale).toBeLessThanOrEqual(1.1);
