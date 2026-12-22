@@ -664,6 +664,15 @@ function mockRaisingKeys(entry: MockPlan, doc: BlueprintDocument): ReadonlySet<s
   return keys;
 }
 
+/** Whether approving `key`'s change amends its held minion in place, as the
+ * hand-off decides it: a raising heist whose newest hand-over stands, and
+ * whose newest started work is not merged (that change is a follow-up). */
+function mockAmends(entry: MockPlan, doc: Doc, key: string, handover: PlanHandover, state: HeistState | undefined): boolean {
+  if (handover !== 'started' && handover !== 'changed') return false;
+  const work = state !== undefined && STARTED.has(state) ? state : entry.bases.get(key)?.state;
+  return work !== undefined && STARTED.has(work) && work !== 'merged' && mockRaisingKeys(entry, doc).has(key);
+}
+
 const MOCK_CONFLICT_OPEN_MAX = 4;
 
 function openMockConflicts(entry: MockPlan): number {
@@ -2695,7 +2704,6 @@ function buildStatus(entry: MockPlan, doc: Doc): BuildStatus {
   }
   const titles = new Map(doc.build.heists.map((heist) => [heist.key, heist.title]));
   const states = heistStates(entry, doc);
-  const raising = mockRaisingKeys(entry, doc);
   const created = entry.repository?.created ?? null;
   const heists: HeistStatus[] = doc.build.heists.map((heist, index) => {
     const base = entry.bases.get(heist.key);
@@ -2719,7 +2727,7 @@ function buildStatus(entry: MockPlan, doc: Doc): BuildStatus {
       const handover = handoverOf(entry, heist, doc);
       const same = currentHanded?.identity !== undefined ? currentHanded.identity === mockHeistIdentity(doc, heist) : currentHanded?.heist === JSON.stringify(heist);
       if (currentHanded !== undefined && !same && (handover === 'changed' || handover === 'started')) {
-        changed = `${changed}; version ${latestOf(entry)} changes it: ${raising.has(heist.key) ? 'approving sends the change to its held minion now' : 'ticking it queues the change'}`;
+        changed = `${changed}; version ${latestOf(entry)} changes it: ${mockAmends(entry, doc, heist.key, handover, current) ? 'approving sends the change to its held minion now' : 'ticking it queues the change'}`;
       }
     } else {
       changed = changedWords(entry, doc, heist, shown.state, approvedAs);
@@ -2827,7 +2835,7 @@ function latestOf(entry: MockPlan): number {
 function changedWords(entry: MockPlan, doc: Doc, heist: Heist, state: HeistState, approvedAs: number): string | null {
   const handover = handoverOf(entry, heist, doc);
   if (handover !== 'changed' && handover !== 'started') return null;
-  const changes = `version ${latestOf(entry)} changes it: ${mockRaisingKeys(entry, doc).has(heist.key) ? 'approving sends the change to its held minion now' : 'ticking it queues the change'}`;
+  const changes = `version ${latestOf(entry)} changes it: ${mockAmends(entry, doc, heist.key, handover, state) ? 'approving sends the change to its held minion now' : 'ticking it queues the change'}`;
   return `${movedWords(state, approvedAs)}; ${changes}`;
 }
 
@@ -2900,7 +2908,6 @@ function changesFor(entry: MockPlan, doc: Doc, heist: Heist, handover: PlanHando
 
 function heistViews(entry: MockPlan, doc: Doc): PlanBuildJson['heists'] {
   const states = heistStates(entry, doc);
-  const raising = mockRaisingKeys(entry, doc);
   return doc.build.heists.map((heist) => {
     const handover = handoverOf(entry, heist, doc);
     const was = entry.handed.get(heist.key);
@@ -2923,7 +2930,7 @@ function heistViews(entry: MockPlan, doc: Doc): PlanBuildJson['heists'] {
       base: baseView,
       changes: changesFor(entry, doc, heist, handover),
       moves: movesOf(entry, doc, heist.key),
-      ...((handover === 'started' || handover === 'changed') && raising.has(heist.key) ? { amend: true as const } : {}),
+      ...(mockAmends(entry, doc, heist.key, handover, state) ? { amend: true as const } : {}),
     };
   });
 }
