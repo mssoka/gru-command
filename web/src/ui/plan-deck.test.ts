@@ -1107,6 +1107,24 @@ describe('Tab from the card itself (#820)', () => {
     expect(q('.plan-deck__keys').textContent).toContain('Ctrl or Cmd+Enter in your answer locks it in');
   });
 
+  it('leaves Tab to the browser on what it focuses by itself: the proof line, its scrolling text and a clip\'s player', () => {
+    const figure = (): HTMLElement => {
+      const box = document.createElement('div');
+      box.innerHTML = '<video controls></video><button type="button">Larger</button>';
+      return box;
+    };
+    const proof = { by: 'minion' as const, title: 'Quick add', text: 'qr-only-reader' };
+    mount([question('conflict-proof', 1, { ...CONFLICT_CARD, pictures: ['walk@1'], conflict: { ...CONFLICT_CARD.conflict!, proof } })], { figure });
+    q<HTMLDetailsElement>('.plan-deck__proof').open = true;
+    for (const at of ['.plan-deck__proof summary', '.plan-deck__proof-text', '.plan-deck__card video']) {
+      const node = q(at);
+      node.focus();
+      expect(document.activeElement, at).toBe(node);
+      expect([press('Tab', node).defaultPrevented, press('Tab', node, { shiftKey: true }).defaultPrevented], at).toEqual([false, false]);
+      expect(document.activeElement, at).toBe(node);
+    }
+  });
+
   it('Shift+Tab leaves the card for the last dot, and a card with choices starts at the chosen one', () => {
     mount([DATA, NEVER]);
     const dots = [...document.querySelectorAll<HTMLElement>('.plan-deck__dot')];
@@ -1114,5 +1132,9 @@ describe('Tab from the card itself (#820)', () => {
     expect(tab(true)).toBe(dots.at(-1));
     q('.plan-deck__card').focus();
     expect(tab()).toBe(q('.plan-deck__tile--on'));
+    // Also when it is not the first one.
+    press('2');
+    q('.plan-deck__card').focus();
+    expect(tab()).toBe(q('.plan-deck__tile[data-choice="local"]'));
   });
 });

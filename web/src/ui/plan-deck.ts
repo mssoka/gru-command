@@ -408,9 +408,9 @@ class PlanDeck implements PlanDeckHandle {
    * nowhere outside the dialog. */
   private onTab(event: KeyboardEvent): void {
     if (this.destroyed || event.key !== 'Tab' || isComposing(event)) return;
-    const nodes = [...this.host.querySelectorAll<HTMLElement>('button, [href], input, select, textarea, [tabindex]:not([tabindex="-1"])')]
+    const nodes = [...this.host.querySelectorAll<HTMLElement>('button, [href], input, select, textarea, summary, video[controls], [tabindex]:not([tabindex="-1"])')]
       .filter((node) => !node.hidden && node.closest('[hidden]') === null && node.closest('[inert]') === null
-        && !node.hasAttribute('disabled') && node.tabIndex >= 0);
+        && !node.hasAttribute('disabled') && node.getAttribute('tabindex') !== '-1');
     if (nodes.length === 0) {
       event.preventDefault();
       return;
@@ -423,7 +423,9 @@ class PlanDeck implements PlanDeckHandle {
       (event.shiftKey ? last : first).focus();
       return;
     }
-    if (!nodes.includes(active)) {
+    // A long proof scrolls, and Chromium stops on scrolling text by itself:
+    // it goes on from there, with controls of the deck on both sides.
+    if (!nodes.includes(active) && !active.matches('.plan-deck__proof-text')) {
       // The card itself, where a move puts the focus: on to its own first
       // control, or back to the last one before it.
       const beside = active === this.stage.querySelector('.plan-deck__card')

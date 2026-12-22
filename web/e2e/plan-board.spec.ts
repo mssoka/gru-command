@@ -796,12 +796,16 @@ test('from the middle, Park it goes on to the next board; nothing moves while an
   await expect(dots.first()).toHaveAttribute('aria-disabled', 'false');
 });
 
-test('Tab from the card goes to its first control, and round the deck without leaving it: an open card with and without pictures, and a board', async ({ page, request }) => {
+test('Tab from the card goes to its first control, and round the deck without leaving it: open cards with and without a picture or a clip, a board, and a conflict card with its proof closed and open', async ({ page, request }) => {
   await page.setViewportSize({ width: 1440, height: 900 });
   await page.emulateMedia({ reducedMotion: 'reduce' });
   await pair(page);
   const planId = await withBoard(page, request);
-  // Two open cards beside the board, one with a picture of the board's.
+  await control(request, '/__plan-pictures-media');
+  // A proof long enough to scroll: Chromium stops on such text by itself.
+  const proof = encodeURIComponent(Array.from({ length: 60 }, (_, line) => `src/pantry.ts:${line} · QR codes only`).join('\n'));
+  await control(request, `/__plan-conflict?plan=${planId}&key=conflict-r3&part=requirement-R3&label=R3&heistKey=quick-add&heistTitle=Quick%20add&recommendation=Typing%20is%20enough.&proof=${proof}`);
+  // Three open cards beside them: plain, with a picture of the board's, with a clip.
   await page.route(`**/api/plans/${planId}`, async (route) => {
     if (route.request().method() !== 'GET') return route.fallback();
     const response = await route.fetch();
@@ -811,6 +815,7 @@ test('Tab from the card goes to its first control, and round the deck without le
     const card = { kind: 'open', question: 'Is there anything it must never do?', context: 'One line is enough.', tag: null, options: [], recommendedOption: null, recommendation: null, keep: null };
     return route.fulfill({ response, json: { ...view, questions: [
       ...view.questions, { ...from, key: 'open-plain', seq: 101, card }, { ...from, key: 'open-pictured', seq: 102, card: { ...card, pictures } },
+      { ...from, key: 'open-clip', seq: 103, card: { ...card, pictures: ['walk@1'] } },
     ] } });
   });
   const sent: unknown[] = [];
@@ -823,7 +828,13 @@ test('Tab from the card goes to its first control, and round the deck without le
   const card = layer.locator('.plan-deck__card');
   const dots = layer.locator('.plan-deck__dot');
   const keys = layer.locator('.plan-deck__keys');
-  await expect(dots).toHaveCount(3);
+  await expect(dots).toHaveCount(6);
+  /** Open a card by its dot. */
+  const open = async (key: string): Promise<void> => {
+    const count = await dots.count();
+    for (let index = 0; index < count && (await card.getAttribute('data-key')) !== key; index += 1) await dots.nth(index).click();
+    await expect(card).toHaveAttribute('data-key', key);
+  };
   /** Where the focus is: in the deck or not, on the card or not, and which control. */
   const focus = (): Promise<{ deck: boolean; card: boolean; at: string }> => page.evaluate(() => {
     const active = document.activeElement as HTMLElement;
@@ -839,26 +850,50 @@ test('Tab from the card goes to its first control, and round the deck without le
       const now = await focus();
       expect(now.deck, `${key} ${index}: ${now.at}`).toBe(true);
       if (index === 0) expect(now.card, `the first ${key}`).toBe(key === 'Tab');
+      // A player's own buttons are stops inside it: one control here.
+      if (now.at.includes('plan-fig__video') && stops.at(-1) === now.at) continue;
       if (stops[0] === now.at) return stops;
       expect(stops, `${key} ${index}`).not.toContain(now.at);
       stops.push(now.at);
     }
     throw new Error(`${key} never came round: ${stops.join(', ')}`);
   };
-  for (const [index, key] of ['board-layout', 'open-plain', 'open-pictured'].entries()) {
-    await dots.nth(index).click();
-    await expect(card).toHaveAttribute('data-key', key);
+  const bothWays = async (label: string): Promise<string[]> => {
     const forward = await round('Tab');
     const order = forward.map((stop) => Number(stop.split(' ')[0]));
     // One round in the page's own order, from the card's first control.
     const cut = order.indexOf(Math.min(...order));
-    expect([...order.slice(cut), ...order.slice(0, cut)], key).toEqual([...order].sort((a, b) => a - b));
-    expect([...(await round('Shift+Tab'))].reverse(), key).toEqual(forward);
+    expect([...order.slice(cut), ...order.slice(0, cut)], label).toEqual([...order].sort((a, b) => a - b));
+    expect([...(await round('Shift+Tab'))].reverse(), label).toEqual(forward);
+    return forward;
+  };
+  for (const key of ['board-layout', 'open-plain', 'open-pictured']) {
+    await open(key);
+    await bothWays(key);
   }
+  await open('open-clip');
+  await expect(layer.locator('.plan-deck__card video')).toBeVisible();
+  const clip = await bothWays('open-clip');
+  expect(clip[0]).toContain('plan-fig__video');
+  expect(clip.some((stop) => stop.includes('plan-deck__btn--lock'))).toBe(true);
+  await open('conflict-r3');
+  const summary = layer.locator('.plan-deck__proof summary');
+  const closed = await bothWays('conflict, proof closed');
+  await summary.click();
+  await expect(layer.locator('.plan-deck__proof-text')).toBeVisible();
+  const opened = await bothWays('conflict, proof open');
+  expect(closed.some((stop) => stop.includes('plan-deck__btn--lock'))).toBe(true);
+  // Open, the scrolling text is one stop more, right before Lock it in.
+  expect(opened).toHaveLength(closed.length + 1);
+  expect(opened[opened.findIndex((stop) => stop.includes('plan-deck__btn--lock')) - 1]).toContain('plan-deck__proof-text');
 
   // As the line and the announcement say: Tab to the answer, then Ctrl+Enter.
   const answer = layer.locator('.plan-deck__words textarea');
-  for (const [index, key] of [[1, 'open-plain'], [2, 'open-pictured']] as const) {
+  for (const key of ['open-plain', 'open-pictured']) {
+    // Reached with the keyboard, from the board.
+    await open(key);
+    const index = await dots.evaluateAll((all) => all.findIndex((node) => node.getAttribute('aria-current') === 'step'));
+    await open('board-layout');
     await dots.nth(index).focus();
     await page.keyboard.press('Enter');
     await expect(card).toHaveAttribute('data-key', key);
