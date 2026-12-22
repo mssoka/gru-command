@@ -84,6 +84,13 @@ export function takenOutKey(heistId: string): string | null {
   return heistId.startsWith(TAKE_OUT_HEIST_PREFIX) ? heistId.slice(TAKE_OUT_HEIST_PREFIX.length) : null;
 }
 
+/** Whether a hand-over's work will never come: its entry failed or was
+ * cancelled, or its job was binned; a take-out's also when its job ended
+ * without a merge, since the work it was to take out still stands (#814). */
+export function handOverDead(entryState: string, jobStatus: string | null | undefined, takeOut: boolean): boolean {
+  return entryState === 'failed' || entryState === 'cancelled' || jobStatus === 'binned' || (takeOut && jobStatus === 'done');
+}
+
 export const HEIST_STATES = ['planned', 'waiting', 'queued', 'working', 'with-perkins', 'ready-to-merge', 'merging', 'merged', 'failed', 'held'] as const;
 export type HeistState = (typeof HEIST_STATES)[number];
 
@@ -235,8 +242,10 @@ export interface BuildHeistView {
   readonly handover: BuildHandover;
   /** Its current pipeline entry, or null. */
   readonly entry: { readonly id: string; readonly state: 'waiting' | 'ready' | 'admitting' | 'admitted' | 'failed' | 'cancelled'; readonly job: string | null } | null;
-  /** Its newest live started entry, or null: the work a change changes. */
-  readonly base: { readonly id: string; readonly job: string | null } | null;
+  /** Its newest live started entry, or null: the work a change changes.
+   * `takeOut` when that entry takes the heist's work out: it came back, so
+   * it is built from the start once that is merged (#814). */
+  readonly base: { readonly id: string; readonly job: string | null; readonly takeOut?: true } | null;
   /** What changed from the current entry (what the owner approved last) to
    * this version, in the owner's words; empty when nothing did or no
    * entry was handed over. */

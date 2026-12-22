@@ -327,7 +327,10 @@ export function buildStatus(input: BuildStatusInput): BuildStatus | null {
     if (waits !== null) {
       moved.push(moved.length > 0 ? waits : `${movedWords(shown.entry, shown.record.revision)}; ${waits}`);
     } else if (newest.identity !== null && input.identities.has(key) && !sameHeistIdentity(input.identities, key, newest.identity)) {
-      const changes = input.amend?.has(key) === true && newest.takeOut !== true
+      // The change goes to the held minion only when the newest work is the
+      // heist's own, as the hand-off reads it, not its take-out.
+      const work = [...all].reverse().find((item) => item.entry.jobId !== null && item.entry.state !== 'failed');
+      const changes = input.amend?.has(key) === true && work?.record.takeOut !== true
         ? `version ${input.revision} changes it: approving sends the change to its held minion now`
         : `version ${input.revision} changes it: ticking it queues the change`;
       moved.push(moved.length > 0 ? changes : `${movedWords(shown.entry, shown.record.revision)}; ${changes}`);

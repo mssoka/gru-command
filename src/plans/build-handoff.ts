@@ -13,7 +13,7 @@ import type { TaskProfileChoice } from '../task-profiles.js';
 import type { BlueprintDocument, BuildHeistProfileName, BuildPlan } from './blueprint-doc.js';
 import { isBoardCard, boardReleasesOf, unknownBoardReleases, type PendingBoardChoice } from './board.js';
 import { BUILD_HEIST_PROFILES } from './profile-names.js';
-import { takeOutHeistId, takenOutKey, type BuildApproved, type BuildDropped, type BuildHeistChange, type BuildHeistView, type BuildLimit, type BuildView, type HandedOver, type NewRepositoryView, type RepoCreating } from './build-status-types.js';
+import { handOverDead, takeOutHeistId, takenOutKey, type BuildApproved, type BuildDropped, type BuildHeistChange, type BuildHeistView, type BuildLimit, type BuildView, type HandedOver, type NewRepositoryView, type RepoCreating } from './build-status-types.js';
 import { NewRepoError, suggestRepoName, type NewRepoCheck, type NewRepoService, type NewRepoStep } from './new-repo.js';
 
 import { noteOnName, type PlanNote } from './notes.js';
@@ -606,7 +606,7 @@ export function createBuildHandoff(options: BuildHandoffOptions): BuildHandoff {
   function handedOf(item: PlanHandOver): Handed {
     const row = options.pipeline.entry(item.entryId);
     if (row === null) throw new BuildHandoffError('build_refused', BUILD_REFUSAL_WORDS.entryMissing(item.entryId), {}, 500);
-    const dead = row.state === 'failed' || row.state === 'cancelled' || ledger.getJob(row.jobId ?? item.entryId)?.status === 'binned';
+    const dead = handOverDead(row.state, ledger.getJob(row.jobId ?? item.entryId)?.status, item.takeOut === true);
     return { ...item, row, dead, started: !dead && (row.state === 'admitting' || row.state === 'admitted') };
   }
 
@@ -704,7 +704,7 @@ export function createBuildHandoff(options: BuildHandoffOptions): BuildHandoff {
         key: heist.key, title: heist.title, handover,
         ...(profile === undefined ? {} : { profile }),
         entry: current === undefined ? null : { id: current.entryId, state: current.row.state, job: jobOf(current) },
-        base: base === undefined ? null : { id: base.entryId, job: jobOf(base) },
+        base: base === undefined ? null : { id: base.entryId, job: jobOf(base), ...(base.takeOut === true ? { takeOut: true as const } : {}) },
         changes: changes.get(heist.key) ?? [],
         moves: movesOf(state, heist.key),
         ...((handover === 'started' || handover === 'changed') && base !== undefined && base.takeOut !== true && raising.has(heist.key) ? { amend: true as const } : {}),
@@ -862,8 +862,8 @@ export function createBuildHandoff(options: BuildHandoffOptions): BuildHandoff {
   }
   /** What the plan keeps after an approval, oldest first: by heist, the
    * newest hand-over, and the newest one that had started before it (what a
-   * follow-up changes); a heist no longer in the plan only while its newest
-   * hand-over is alive. */
+   * follow-up changes); a heist no longer in the plan only while one of its
+   * hand-overs is alive. */
   function keptAfter(state: BuildState, cancelled: ReadonlySet<string>, added: readonly PlanHandOver[], inPlan: ReadonlySet<string>): readonly PlanHandOver[] {
     const all = [
       ...state.handed.filter((item) => !cancelled.has(item.entryId)),
@@ -873,7 +873,7 @@ export function createBuildHandoff(options: BuildHandoffOptions): BuildHandoff {
     for (const key of new Set(all.map((item) => item.key))) {
       const own = all.filter((item) => item.key === key);
       const newest = own.at(-1)!;
-      if (newest.dead && key !== BLUEPRINT_FILE_HEIST && !inPlan.has(key)) continue;
+      if (key !== BLUEPRINT_FILE_HEIST && !inPlan.has(key) && own.every((item) => item.dead)) continue;
       keep.add(newest.entryId);
       const base = own.slice(0, -1).reverse().find((item) => item.started && !item.dead);
       if (base !== undefined) keep.add(base.entryId);

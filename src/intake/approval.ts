@@ -7,6 +7,7 @@ import { conservativePlan } from './planner.js';
 import { profileFromBriefing, TaskProfileError } from '../game-dev.js';
 import { BUILD_HEIST_PROFILES, DEFAULT_BUILD_HEIST_PROFILE } from '../plans/profile-names.js';
 import { gcPlanHeistProfile, isPlanCapture, planEntryIdentity, planHeistBriefing, planIdOfIntakeId, planIntakeId, planProposalIdentityMatches, takenOutKey } from '../plans/build-slice.js';
+import { handOverDead } from '../plans/build-status-types.js';
 import { boundedCanonical, canonical, digest, IntakeError, type Proposal, type Statement, type IntakeReadback, type IntakeReviewRecord, type FrozenIntakeEntry } from './types.js';
 export type { IntakeReadback, IntakeReviewRecord } from './types.js';
 
@@ -242,7 +243,7 @@ export class IntakeApprovalService {
         if (review.selected[index] !== heistId && takenOutKey(review.selected[index]!) !== heistId) break;
         const entry = review.entries[index]!;
         const row = this.options.pipeline.entry(entry.id);
-        const dead = row === null || row.state === 'failed' || row.state === 'cancelled' || this.options.ledger.getJob(row.jobId ?? entry.id)?.status === 'binned';
+        const dead = row === null || handOverDead(row.state, this.options.ledger.getJob(row.jobId ?? entry.id)?.status, takenOutKey(review.selected[index]!) !== null);
         if (dead || (row.state !== 'admitting' && row.state !== 'admitted')) {
           throw new IntakeError('intake_follow_up_base', `Heist ${heistId} would change the work of entry ${entryId}, which ${dead ? 'failed, was cancelled or never reached the pipeline' : 'has not started'}: hand the heist over as it reads now instead`, 409);
         }

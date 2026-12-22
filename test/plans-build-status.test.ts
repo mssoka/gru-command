@@ -874,6 +874,21 @@ describe('when the plan, the pull request or the repository moves on', () => {
     expect(heist(died, 'shared-list')).toMatchObject({ state: 'failed', revision: 2 });
     expect(heist(died, 'shared-list').changed).toContain('version 2\'s change failed too: the work it changes failed');
     expect(died.summary).toMatchObject({ failed: 1 });
+    // Back while its take-out runs: a later change queues its new build,
+    // though its earlier work once raised a conflict card (#814).
+    const back = buildStatus({
+      revision: 4, document, identities: new Map([['offline-ticks', 'now']]), amend: new Set(['offline-ticks']),
+      handedOver: [
+        { key: 'offline-ticks', title: 'Offline ticks', covers: ['R4'], entryId: 'out', revision: 2, approvalId: 'v2', identity: 'take-out', takeOut: true, unmanaged: null, unreadable: null },
+        { key: 'offline-ticks', title: 'Offline ticks', covers: ['R4'], entryId: 'again', revision: 3, approvalId: 'v3', identity: 'old', prerequisites: ['out'], unmanaged: null, unreadable: null },
+      ],
+      entries: new Map<string, PipelineEntryStatus>([
+        ['out', { id: 'out', state: 'admitted', holdReason: null, failureReason: null, deferReason: null, prerequisites: [], jobId: 'out-job' }],
+        ['again', { id: 'again', state: 'waiting', holdReason: null, failureReason: null, deferReason: null, prerequisites: [{ id: 'out', milestone: 'merged' }], jobId: null }],
+      ]),
+      jobs: new Map([['out-job', { id: 'out-job', status: 'working', prUrl: null }]]), holds: new Map(), review: new Map(),
+    })!;
+    expect(heist(back, 'offline-ticks').changed).toBe('Being taken out as version 2 asked; version 3\'s new build follows once this is merged; version 4 changes it: ticking it queues the change');
     // A take-out under way: the dropped heist shows the take-out state, and
     // it counts as merged only once the take-out is merged too.
     const droppedDoc = { ...document, build: { heists: (independentDocument()['build'] as { heists: Record<string, unknown>[] }).heists.filter((item) => item['key'] !== 'offline-ticks') } } as unknown as BlueprintDocument;

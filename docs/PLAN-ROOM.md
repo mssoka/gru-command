@@ -1438,7 +1438,10 @@ pipeline has it.
   the reason say when), "Build the new version" (changed since it was
   approved, not started), "Try it again" (it stopped: a new minion starts
   it from the beginning, or, when it changes work that started, changes
-  that work), "Make the change once it's merged" (started work, not merged
+  that work), "Build it once it's taken out" (it came back while its
+  take-out runs; "Build it" once that is merged; a take-out that ended
+  without a merge took nothing out, so it reads as stopped),
+  "Make the change once it's merged" (started work, not merged
   yet), "Send the change now" (the raising heist of an answered conflict:
   approving amends its held minion in place), or "Make the change" (started
   work already merged, or a change to a waiting follow-up on a merged base).

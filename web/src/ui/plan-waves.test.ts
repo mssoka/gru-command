@@ -742,6 +742,27 @@ describe('after approving', () => {
 });
 
 describe('a build plan approved before', () => {
+  it('says a heist brought back after its take-out is built from the start, never as a change (#814)', () => {
+    const r = rig();
+    const shown = (job: string | null) => {
+      const view = buildView({
+        approvals: [approval(KEYS)],
+        blueprintFile: { path: COPY, current: true },
+        status: status({ 'shared-list': 'merged', 'barcode-scanning': 'merged', 'quick-add': 'merged', 'live-updates': 'merged', 'offline-ticks': 'working' }),
+      }, { ...handedAll, 'offline-ticks': 'started' });
+      r.draw({ build: { ...view, heists: view.heists.map((heist) => (heist.key === 'offline-ticks' ? { ...heist, base: { id: 'out', job, takeOut: true as const } } : heist)) } });
+      const card = '.plan-waves__card[data-key="offline-ticks"]';
+      return [r.text(`${card} .plan-waves__tick`)[0], r.$(`${card} .plan-waves__tick-box`).getAttribute('aria-label'), r.text(`${card} .plan-waves__handover`)[0], r.text('.plan-waves__sentence')[0]];
+    };
+    const running = shown('working');
+    expect(running.slice(0, 3)).toEqual(["Build it once it's taken out", 'Build Offline ticks from the beginning once its earlier version is taken out', expect.stringContaining('Its earlier version is being taken out.')]);
+    expect(running[3]).toContain('GC hands Offline ticks over: it goes to the minions once what it waits for is merged.');
+    const merged = shown('merged');
+    expect(merged.slice(0, 3)).toEqual(['Build it', 'Build Offline ticks', expect.stringContaining('Its earlier version was taken out.')]);
+    expect(merged[3]).toContain('GC hands Offline ticks');
+    expect(merged[3]).not.toContain('GC changes');
+  });
+
   it('gives a heist that started its change tick, keeps its state words, and tries a stopped one again only when ticked', async () => {
     const r = rig();
     r.draw({

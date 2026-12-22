@@ -17,7 +17,7 @@ import { approvalLimits, type LimitContext } from './build-handoff.js';
 import { buildHolds, type BuildCardRef, type BuildHold } from './build-plan.js';
 import { agreeStanding, buildFactsOf, canApprove, type BuildViewFacts } from './build-rules.js';
 import { buildStatus, UNREADABLE_STATUS, UNMANAGED_REMEDY, type HandedOverHeist, type HoldActor, type JobReview } from './build-status.js';
-import { takeOutHeistId, takenOutKey, type BuildHeistChange, type BuildLimit, type BuildStatus, type BuildSummary } from './build-status-types.js';
+import { handOverDead, takeOutHeistId, takenOutKey, type BuildHeistChange, type BuildLimit, type BuildStatus, type BuildSummary } from './build-status-types.js';
 import { BLUEPRINT_FILE_HEIST, applyHeistProfiles, planEntryIdentity, planIntakeId, planVersionIdentities, sameHeistIdentity, setUpHeistKey, type PlanBuildSource } from './build-slice.js';
 import { SET_UP_CI_SILENT_MS, setUpCiNotRunWords, setUpCiReason, setUpCiWords } from './new-repo.js';
 
@@ -300,7 +300,7 @@ function viewFactsOf(
     const row = entries.get(item.entryId);
     if (row === undefined) return null;
     const job = row.jobId === null ? undefined : jobs.get(row.jobId);
-    const dead = row.state === 'failed' || row.state === 'cancelled' || job?.status === 'binned';
+    const dead = handOverDead(row.state, job?.status, item.takeOut === true);
     const started = !dead && (row.state === 'admitting' || row.state === 'admitted');
     handed.push({ item, row, dead, started });
   }
@@ -347,7 +347,7 @@ function viewFactsOf(
     return {
       key: heist.key, handover: handover(heist.key),
       entry: newest === undefined ? null : { job: jobOf(newest) },
-      base: base === undefined ? null : { job: jobOf(base) },
+      base: base === undefined ? null : { job: jobOf(base), ...(base.item.takeOut === true ? { takeOut: true as const } : {}) },
       changes: [] as readonly BuildHeistChange[],
       moves: movesOf(heist.key),
     };
@@ -527,7 +527,7 @@ export function createBuildStatusReader(options: BuildStatusReaderOptions): Buil
     const starts: Start[] = state.handOvers.filter((item) => item.key !== BLUEPRINT_FILE_HEIST).map((item) => {
       const row = entries.get(item.entryId);
       const job = row?.jobId === null || row === undefined ? undefined : jobs.get(row.jobId);
-      const dead = row === undefined || row.state === 'failed' || row.state === 'cancelled' || job?.status === 'binned';
+      const dead = row === undefined || handOverDead(row.state, job?.status, item.takeOut === true);
       return { item, dead, started: !dead && (row.state === 'admitting' || row.state === 'admitted'), newest: false };
     });
     const lastOf = new Map<string, string>();

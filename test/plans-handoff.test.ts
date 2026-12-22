@@ -1814,6 +1814,37 @@ describe('changes after building started (#693 step 6)', () => {
     f.dispose();
   });
 
+  it('a take-out that ended without a merge took nothing out: the heist brought back changes the work that stands (#814)', async () => {
+    const f = await broughtBack();
+    await f.ok([f.key]);
+    f.job(f.out.id, 'done');
+    const ended = await f.read();
+    expect(ended.heist).toMatchObject({ handover: 'failed', base: { id: f.built.id } });
+    expect(ended.heist?.base).not.toHaveProperty('takeOut');
+    expect(ended.status).toMatchObject({ state: 'failed' });
+    await f.ok([f.key]);
+    const retry = entriesFor(f.h, f.key).at(-1)!;
+    expect(retry.prerequisites).toContainEqual({ id: f.built.id, milestone: 'merged' });
+    expect(retry.prerequisites).not.toContainEqual({ id: f.out.id, milestone: 'merged' });
+    expect((JSON.parse(retry.briefing) as { plan: Record<string, unknown> }).plan).toHaveProperty('followUp');
+    f.dispose();
+  });
+
+  it('keeps a running take-out of a dropped heist whose waiting build was cancelled (#814)', async () => {
+    const f = await broughtBack();
+    await f.ok([f.key]);
+    const again = entriesFor(f.h, f.key).find((entry) => entry.id !== f.built.id)!;
+    expect((await f.read()).heist?.base).toMatchObject({ id: f.out.id, takeOut: true });
+    setState(f.h, again.id, 'cancelled');
+    f.drop();
+    await f.ok(['offline']);
+    expect((await f.read()).view.dropped).toEqual([expect.objectContaining({ key: f.key, takeOut: true })]);
+    writeVersion(f.h, f.planId, (doc) => doc);
+    await f.ok([f.key]);
+    expect(entriesFor(f.h, f.key).at(-1)!.prerequisites).toContainEqual({ id: f.out.id, milestone: 'merged' });
+    f.dispose();
+  });
+
   it('offers the approval that cancels a heist dropped again while its take-out runs, on the page and in the summary (#814)', async () => {
     const f = await broughtBack(true);
     await f.ok([f.key]);
