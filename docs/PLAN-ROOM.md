@@ -2629,7 +2629,12 @@ another board still decides them (below). Archiving the plan clears every
 board's holds. The board's approval replaces the held entries (they are
 cancelled and handed over again carrying the choice). A board answered
 separately keeps its holds: those entries lack the choice, so the heists
-show as changed on the waves until an approval hands them over again.
+show as changed on the waves until an approval hands them over again. The
+same when the owner changes an answered board's answer or note: GC holds the
+not-started entries whose briefing carries the old one, and an approval from
+the waves, or changing the answer back, frees them. A board asked while its
+heist is being admitted can't hold it then; if that admission fails or is
+put off, the entry goes back to waiting held for the board.
 
 **Several boards open at once (#819).** A heist that waits on two designer
 heists is released by both of their boards, and boards that share no heist
@@ -2641,14 +2646,16 @@ only moved included, so nothing starts before every board that releases it
 is chosen; the last approval's briefing carries every choice. An entry has
 one hold at a time: when the board that holds it is withdrawn or reworded to
 release less, or a hold Gru or the owner placed is let go, the next board
-whose choice the entry lacks holds it (still open or parked, or answered on
-its own after the entry was queued). A hold Gru or the owner placed goes with
+whose choice the entry lacks holds it (still open or parked, or answered
+otherwise than its briefing says). A hold Gru or the owner placed goes with
 the heist onto the new entry a board's approval makes. Letting go of a
-board's own hold in the pipeline is deliberate: the heist starts without it.
+board's own hold in the pipeline is deliberate: the heist starts without it,
+unless a board that releases it is asked, reworded or answered since.
 Every other hold blocks a board as it blocks the waves: an ordinary card, a
 conflict card, a newer answer, a limit, and two of another board's: a heist a
 dashed step holds, and one whose change would amend its running job in
-place. An approval from the waves, with no `decision`, still waits for every
+place. Two boards that both release such a running heist can refuse each
+other: ask Margo to withdraw one, or reword it so it no longer releases it. An approval from the waves, with no `decision`, still waits for every
 board that holds a heist it hands over.
 
 **One approval records the choice and releases the heists.** The Plan room's

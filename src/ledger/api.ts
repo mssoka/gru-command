@@ -14427,6 +14427,10 @@ export class LedgerApi {
           ...(input.deferReason != null ? { defer_reason: input.deferReason } : {}),
         },
       });
+      // A board asked (or its answer changed) during the admission could not
+      // hold the entry then (#819). A heist let go from its boards by hand
+      // stays let go: only a board asked or answered since holds it.
+      if (input.outcome !== 'failed') this.holdForNextBoard(input.id, this.boardsLetGoSeq(input.id));
       return this.getPipelineEntry(input.id) as PipelineEntryRecord;
     });
   }
@@ -14694,7 +14698,7 @@ export class LedgerApi {
       }
       this.appendEvent({
         kind: 'pipeline.hold-cleared',
-        payload: { entry_id: input.id, reason: input.reason ?? null, by: input.by ?? null },
+        payload: { entry_id: input.id, reason: input.reason ?? null, by: input.by ?? null, ...(byBoard ? { board_let_go: true } : {}) },
       });
       // Someone's own hold stood in for the boards that decide the heist
       // (#819). Letting a board's hold go is deliberate, and starts it.
@@ -17130,6 +17134,7 @@ export class LedgerApi {
         this.updatePlanConflictHoldReason(id, key, question.card, input);
         this.promotePlanConflicts(id, now);
       }
+      if (isBoardCard(question.card)) this.syncPlanBoardHolds(id, key);
       return this.requirePlanQuestion(id, key);
     });
   }
@@ -17704,20 +17709,20 @@ export class LedgerApi {
   }
 
   /**
-   * Holds the not-started pipeline entries of the heists an open decision
-   * board releases, so none starts before the owner's choice (#745 review).
+   * Holds the not-started pipeline entries of the heists a decision board
+   * releases while they lack its choice (`lacksBoardChoice`), so none starts
+   * before the owner's choice (#745 review) or with an answer they changed.
    * The hold names the board and follows a reworded board's releases; a
    * withdrawn board, or a card that is no longer a board, lets its heists go
-   * as they are. A board answered on its own keeps its holds: those entries
-   * lack the choice, and the approval that hands them over again replaces
-   * them. Archiving the plan ends its boards' holds (`archived`), as it ends
-   * its conflict holds. Only this board's own holds are placed, reworded or
-   * cleared: an entry someone else holds is left as it is.
+   * as they are. The approval that hands a held heist over again replaces
+   * its entry; an answer changed back lets it go. Archiving the plan ends
+   * its boards' holds (`archived`), as it ends its conflict holds. Only this
+   * board's own holds are placed, reworded or cleared: an entry someone else
+   * holds is left as it is.
    */
   private syncPlanBoardHolds(planId: string, key: string, archived = false): void {
     const question = selectQuestion(this.db, planId, key);
-    if (question?.status === 'answered' && !archived) return;
-    const live = !archived && question !== null && question.status === 'open' && isBoardCard(question.card);
+    const live = !archived && question !== null && question.status !== 'withdrawn' && isBoardCard(question.card);
     const reason = live ? boardHoldReason(question.card.question) : null;
     const notStarted = (entry: PipelineEntryRecord | null): entry is PipelineEntryRecord => entry !== null && (entry.state === 'waiting' || entry.state === 'ready');
     const ownHold = (entry: PipelineEntryRecord): boolean => {
@@ -17731,8 +17736,8 @@ export class LedgerApi {
         if (handOver.takeOut !== true) newest.set(handOver.key, handOver.entryId);
       }
       for (const released of boardReleasesOf(question.card)) {
-        const entryId = newest.get(released);
-        if (entryId !== undefined) held.add(entryId);
+        const entry = this.getPipelineEntry(newest.get(released) ?? '');
+        if (notStarted(entry) && this.lacksBoardChoice(entry, question)) held.add(entry.id);
       }
     }
     const ours = (this.db.prepare(
@@ -17744,7 +17749,7 @@ export class LedgerApi {
       if (held.has(id) || !notStarted(entry) || !ownHold(entry)) continue;
       this.db.prepare('UPDATE pipeline_entries SET hold_reason = NULL, updated_at = ? WHERE id = ?').run(ts, id);
       if (this.hasPipelineSupersessionSchema()) this.db.prepare('UPDATE pipeline_entries SET hold_witness = NULL WHERE id = ?').run(id);
-      this.appendEvent({ kind: 'pipeline.hold-cleared', payload: { entry_id: id, reason: archived ? 'the plan was archived' : question?.status === 'withdrawn' ? 'the board was withdrawn' : 'the board no longer releases it', by: 'owner', board: { planId, key } } });
+      this.appendEvent({ kind: 'pipeline.hold-cleared', payload: { entry_id: id, reason: archived ? 'the plan was archived' : question?.status === 'withdrawn' ? 'the board was withdrawn' : question?.status === 'answered' ? 'it carries the board\'s choice' : 'the board no longer releases it', by: 'owner', board: { planId, key } } });
       // An entry has one hold: the next board that decides it takes over
       // (none on an archived plan).
       this.holdForNextBoard(id);
@@ -17772,21 +17777,41 @@ export class LedgerApi {
   }
 
   /** Holds a plan heist's entry for the first board, in the deck's order,
-   * whose choice it lacks (#819): one still open or parked that releases it,
-   * or one answered on its own after the entry was queued. */
-  private holdForNextBoard(id: string): void {
+   * that releases it and whose choice it lacks (#819); of those, only one
+   * asked, reworded or answered after the event `since`. */
+  private holdForNextBoard(id: string, since = 0): void {
     const entry = this.getPipelineEntry(id);
     const slice = entry === null ? null : jobPlanSlice(entry.briefing);
-    if (slice === null || selectPlan(this.db, slice.planId)?.status === 'archived') return;
-    const queued = this.latestEventByPayloadField('pipeline.enqueued', 'entry_id', id)?.seq ?? 0;
+    if (entry === null || slice === null || selectPlan(this.db, slice.planId)?.status === 'archived') return;
     const next = selectQuestions(this.db, slice.planId).find((question) => boardReleasesOf(question.card).includes(slice.heist) &&
-      (question.status === 'open' || (question.status === 'answered' && this.boardAnsweredSeq(slice.planId, question.key) > queued)));
+      (since === 0 || this.boardMovedSeq(slice.planId, question.key) > since) && this.lacksBoardChoice(entry, question));
     if (next !== undefined) this.placeHold(id, boardHoldReason(next.card.question), { by: 'owner', board: { planId: slice.planId, key: next.key } });
   }
 
-  private boardAnsweredSeq(planId: string, key: string): number {
+  /** Whether an entry of a heist the board releases lacks its choice: the
+   * board is open or parked, or its answer as it is now is not the one in
+   * the entry's briefing. */
+  private lacksBoardChoice(entry: PipelineEntryRecord, question: PlanQuestion): boolean {
+    if (question.status !== 'answered') return question.status === 'open';
+    const slice = jobPlanSlice(entry.briefing);
+    if (slice === null) return false;
+    const part = `decision-${question.key}`;
+    const now = planBuildCapture(this.planBuildSource(slice.planId, slice.revision)).snapshots.find((snapshot) => snapshot.id === part);
+    return slice.parts.get(part) !== now?.sha256;
+  }
+
+  /** When someone last let the entry's board hold go by hand; 0 if never. */
+  private boardsLetGoSeq(id: string): number {
     const row = this.db.prepare(
-      "SELECT MAX(seq) AS seq FROM events WHERE kind = 'plan.question.answered' AND json_extract(payload, '$.planId') = ? AND json_extract(payload, '$.key') = ?",
+      "SELECT MAX(seq) AS seq FROM events WHERE kind = 'pipeline.hold-cleared' AND json_extract(payload, '$.entry_id') = ? AND json_extract(payload, '$.board_let_go') = 1",
+    ).get(id) as Row;
+    return Number(row.seq ?? 0);
+  }
+
+  /** When a board was last asked, reworded or answered. */
+  private boardMovedSeq(planId: string, key: string): number {
+    const row = this.db.prepare(
+      "SELECT MAX(seq) AS seq FROM events WHERE kind IN ('plan.question.asked', 'plan.question.revised', 'plan.question.answered') AND json_extract(payload, '$.planId') = ? AND json_extract(payload, '$.key') = ?",
     ).get(planId, key) as Row;
     return Number(row.seq ?? 0);
   }

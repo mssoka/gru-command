@@ -596,4 +596,110 @@ describe('several boards open at once (#819)', () => {
     expect(refused.status).toBe(409);
     expect(refused.body['detail']).toContain('for Margo to redraw it with your answer');
   });
+
+  /** The owner changes a board's answer on its card, outside an approval. */
+  async function answer(h: HandoffFixture, planId: string, key: string, optionId: string, note: string | null = null): Promise<void> {
+    const cardRevision = h.ledger.getPlanView(planId).questions.find((question) => question.key === key)!.cardRevision;
+    const reply = await h.call('POST', `/api/plans/${planId}/questions/${key}/answer`, { answer: { kind: 'option', optionId }, note, cardRevision });
+    expect(reply.status, JSON.stringify(reply.body)).toBe(200);
+  }
+
+  it('an entry that carries an answered board\'s choice is not held for it, however often the answer went back and forth', async () => {
+    const { h, planId } = await handedOverPlan();
+    ask(h, planId, 'board-a', ['quick-add']);
+    ask(h, planId, 'board-b', ['quick-add']);
+    expect(went(await choose(h, planId, 'board-a'))).toEqual(['quick-add']);
+    await answer(h, planId, 'board-a', 'list');
+    await answer(h, planId, 'board-a', 'grid', 'Chosen on board-a.');
+    expect(entryOf(h, 'quick-add').holdReason).toBe(holdOf('board-b'));
+    h.ledger.withdrawPlanQuestion(planId, 'board-b');
+    expect((await heists(h, planId)).get('quick-add')!.handover).toBe('handed-over');
+    expect(entryOf(h, 'quick-add').holdReason).toBeNull();
+    // Changed for good while another board held it: the next hold is A's.
+    ask(h, planId, 'board-c', ['quick-add']);
+    await answer(h, planId, 'board-a', 'list');
+    h.ledger.withdrawPlanQuestion(planId, 'board-c');
+    expect(entryOf(h, 'quick-add').holdReason).toBe(holdOf('board-a'));
+  });
+
+  it('changing an answered board\'s answer holds the entries that carry the old one, until the waves hand them over again or it is changed back', async () => {
+    const { h, planId } = await handedOverPlan();
+    ask(h, planId, 'board-a', ['shared-list']);
+    expect(went(await choose(h, planId, 'board-a'))).toContain('shared-list');
+    await answer(h, planId, 'board-a', 'list');
+    const old = entryOf(h, 'shared-list');
+    expect(old.holdReason).toBe(holdOf('board-a'));
+    // Changed back, the entry carries the answer again and goes.
+    await answer(h, planId, 'board-a', 'grid', 'Chosen on board-a.');
+    expect(entryOf(h, 'shared-list')).toMatchObject({ id: old.id, holdReason: null });
+    expect(stateOf(h, 'shared-list')).toBe('ready');
+    // A note is part of the choice.
+    await answer(h, planId, 'board-a', 'grid', 'With big photos.');
+    expect(entryOf(h, 'shared-list').holdReason).toBe(holdOf('board-a'));
+    expect((await heists(h, planId)).get('shared-list')!.handover).toBe('changed');
+    const waves = await h.approve(planId, ['shared-list'], { blueprintFile: false });
+    expect(went(waves)).toContain('shared-list');
+    expect(entryOf(h, 'shared-list').id).not.toBe(old.id);
+    expect(entryOf(h, 'shared-list').holdReason).toBeNull();
+    expect(entryOf(h, 'shared-list').briefing).toContain('With big photos.');
+    // Once it runs, a changed answer is a follow-up: nothing is held.
+    const { id } = entryOf(h, 'shared-list');
+    start(h, entryOf(h, 'shared-list'), 'Shared list');
+    await answer(h, planId, 'board-a', 'list');
+    expect(h.ledger.getPipelineEntry(id)).toMatchObject({ state: 'admitted', holdReason: null });
+  });
+
+  it('a board asked while its heist is being admitted holds it when the admission fails, so no retry starts it', async () => {
+    const h = await handoffFixture();
+    const planId = h.agreedPlan();
+    h.dispatch.mockImplementationOnce(async () => {
+      ask(h, planId, 'board-a', ['shared-list']);
+      throw new Error('no worktree today');
+    });
+    h.room.free = 5;
+    expect((await h.approve(planId, ['shared-list'], { blueprintFile: false })).status).toBe(200);
+    await h.pipeline.whenIdle();
+    expect(h.dispatch).toHaveBeenCalledTimes(1);
+    expect(entryOf(h, 'shared-list')).toMatchObject({ state: 'waiting', holdReason: holdOf('board-a') });
+    h.pipeline.schedule();
+    await h.pipeline.whenIdle();
+    expect(h.dispatch).toHaveBeenCalledTimes(1);
+    expect(went(await choose(h, planId, 'board-a'))).toEqual(['shared-list']);
+    await h.pipeline.whenIdle();
+    expect(h.dispatch).toHaveBeenCalledTimes(2);
+    expect(h.dispatch.mock.calls[1]![0].briefing).toContain('Chosen on board-a.');
+  });
+
+  it('every released admission that goes back to waiting is held for the board; one that failed for good is not', async () => {
+    const { h, planId } = await handedOverPlan();
+    const claim = (key: string): string => {
+      const { id } = entryOf(h, key);
+      expect(h.ledger.claimPipelineEntry({ id, holder: 'test' })).not.toBeNull();
+      return id;
+    };
+    const reconciled = claim('shared-list');
+    const deferred = claim('barcode-scanning');
+    const failed = claim('quick-add');
+    ask(h, planId, 'board-a', ['shared-list', 'barcode-scanning', 'quick-add']);
+    h.ledger.releasePipelineClaim({ id: reconciled, reason: 'no job for the claim', outcome: 'reconciled' });
+    h.ledger.releasePipelineClaim({ id: deferred, reason: 'waits for a review', outcome: 'deferred', deferReason: 'pending: waits for a review' });
+    h.ledger.releasePipelineClaim({ id: failed, reason: 'three attempts', outcome: 'failed' });
+    for (const id of [reconciled, deferred]) expect(h.ledger.getPipelineEntry(id)).toMatchObject({ state: 'waiting', holdReason: holdOf('board-a') });
+    expect(h.ledger.getPipelineEntry(failed)).toMatchObject({ state: 'failed', holdReason: null });
+  });
+
+  it('a heist let go from its boards by hand stays let go when its admission is released, except for a board asked since', async () => {
+    const { h, planId } = await handedOverPlan();
+    ask(h, planId, 'board-a', ['shared-list']);
+    ask(h, planId, 'board-b', ['shared-list']);
+    const { id } = entryOf(h, 'shared-list');
+    h.ledger.clearPipelineHold({ id, by: 'owner' });
+    expect(h.ledger.claimPipelineEntry({ id, holder: 'test' })).not.toBeNull();
+    h.ledger.releasePipelineClaim({ id, reason: 'no worktree', outcome: 'requeue' });
+    expect(entryOf(h, 'shared-list').holdReason).toBeNull();
+    expect(h.ledger.claimPipelineEntry({ id, holder: 'test' })).not.toBeNull();
+    ask(h, planId, 'board-c', ['shared-list']);
+    h.ledger.releasePipelineClaim({ id, reason: 'no worktree', outcome: 'requeue' });
+    expect(entryOf(h, 'shared-list').holdReason).toBe(holdOf('board-c'));
+  });
 });
