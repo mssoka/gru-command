@@ -145,7 +145,7 @@ export interface BuildHandoffOptions {
   readonly ledger: Pick<LedgerApi,
     | 'getPlanView' | 'getPlanBlueprint' | 'planBuildSource' | 'recordPlanBuildApproval' | 'listPlanBuildApprovals' | 'planBuildState' | 'recordPlanNotice' | 'answerPlanQuestion'
     | 'listApprovedIntakeReviews' | 'getJob' | 'planConflictHeld' | 'heldPlanConflictKey' | 'planConflictRaisers' | 'addJobAmendment' | 'effectiveContract' | 'recordPlanBuildAmended' | 'holdPlanHandOvers'
-    | 'holdPlanHandOvers' | 'recordPlanRepoCreated' | 'recordPlanRepoFailed' | 'latestPlanRepoFailure' | 'planRepoCreation' | 'latestJobEvent'
+    | 'recordPlanRepoCreated' | 'recordPlanRepoFailed' | 'latestPlanRepoFailure' | 'planRepoCreation' | 'latestJobEvent'
     | 'agreePlanBlueprint' | 'planBlueprintAgreeable' | 'planBlueprintAgreedFrom' | 'atomically'>;
   readonly intake: Pick<IntakeService, 'previewPlan' | 'workflow' | 'previewRequestFolder' | 'holdPreview' | 'markPreviewRefused'>;
   readonly approval: Pick<IntakeApprovalService, 'preparePlan' | 'commitPlan'>;
