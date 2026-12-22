@@ -3118,8 +3118,8 @@ entry (from the newest approval that handed it over):
   finishes as approved, and approving it queues this version as a
   follow-up waiting for the started base to merge (at once when it is
   merged already);
-- `failed`: its entry failed, was cancelled or its job binned, or it is a
-  follow-up whose base died: approving it cancels the waiting follow-up
+- `failed`: its entry failed or was cancelled, its job was binned or ended
+  without a merge (`done`), or it is a follow-up whose base died: approving it cancels the waiting follow-up
   and hands over against the next live started entry, or fresh when there
   is none.
 
@@ -3337,8 +3337,10 @@ reply to her Blueprint write, so she can fix them; nothing is ever cut.
 **Approvals over the years.** Each approval has an intake id of its own,
 `<planId>.<approvalId>`, so intake's bound of 4 096 decisions and 8 MiB
 per intake id never fills with a plan's past. The plan's newest
-`plan.build-approved` event keeps, for each heist, its newest hand-over and
-the newest one that had started before it (entry, identity, title, what it
+`plan.build-approved` event keeps, for each heist, its newest hand-over,
+the newest one that had started before it, and the newest merged one unless
+a merged take-out removed it, so that binning a started follow-up leaves
+the merged work as the next base (entry, identity, title, what it
 waits on; never the briefing, which intake's record of that approval
 keeps). The build view and the next approval read only that event and
 those entries' rows, so they take as long after 500 approvals as after 5,
@@ -3829,6 +3831,8 @@ plan, but its pull request is ready for you to merge: merge it to keep the
 work, or close it to let it go: <link>." One that started stays while a
 take-out may be approved; once a take-out is handed over its entries are
 shown as that change, and a merged take-out lets the dropped heist leave.
+A take-out waiting on a follow-up that died can never start: the tick comes
+back for the merged work under it, and approving it replaces that take-out.
 Once it is merged or stopped it leaves the status. The counts and the
 requirements' and steps' states are the newest version's heists only, but
 for `ready`: it counts every pull request of the plan ready for the owner,

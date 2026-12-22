@@ -1858,6 +1858,140 @@ describe('changes after building started (#693 step 6)', () => {
     f.dispose();
   });
 
+  /** Shared list handed over, with Live updates waiting on it, and what a
+   * plan does next: versions, approvals, how its jobs end, and the page's
+   * and the summary's answers. */
+  const sharedList = async () => {
+    const h = await fixture();
+    const planId = h.agreedPlan();
+    const key = 'shared-list';
+    const reader = createBuildStatusReader({ ledger: h.ledger, repoPath: h.repos.pathOf, workflow: () => h.intake.workflow() });
+    const ok = async (selected: readonly string[]): Promise<void> => {
+      const reply = await h.approve(planId, selected, { blueprintFile: false });
+      expect(reply.status, JSON.stringify(reply.body)).toBe(200);
+    };
+    const newest = (id = key) => entriesFor(h, id).at(-1)! as ReturnType<typeof entriesFor>[number] & { readonly title: string };
+    const job = (id: string, status: string): void => { h.db.handle.prepare('UPDATE jobs SET status = ? WHERE id = ?').run(status, id); };
+    /** The next version changes Shared list, and its change is approved. */
+    const change = async (goal: string) => {
+      writeVersion(h, planId, goalOf(key, goal));
+      await ok([key]);
+      return newest();
+    };
+    /** The next version has the same work under another key. */
+    const drop = (): void => writeVersion(h, planId, (doc) => {
+      const heists = (doc['build'] as { heists: Record<string, unknown>[] }).heists;
+      return { ...doc, build: { heists: heists.map((heist) => ({ ...heist, ...(heist['key'] === key ? { key: 'one-list', title: 'One list' } : {}), ...(heist['after'] === undefined ? {} : { after: (heist['after'] as string[]).map((after) => (after === key ? 'one-list' : after)) }) })) } };
+    });
+    const read = async () => {
+      const view = await h.buildView(planId) as unknown as BuildView;
+      const { plan, blueprint } = h.ledger.getPlanView(planId);
+      const document = blueprint?.format === 2 ? blueprint.document : null;
+      const status = reader.status(plan)!;
+      expect(status.summary.unreadable).toBe(false);
+      expect(status.summary.approvable).toBe(canApprove(buildFactsOf(document!.build!, view, true), { agreed: document!.shape === 'agreed', repo: true }));
+      return { view, heist: view.heists.find((heist) => heist.key === key), dropped: view.dropped, status: status.heists.find((heist) => heist.key === key) };
+    };
+    const kept = (): readonly string[] => h.ledger.planBuildState(planId)!.handOvers.filter((item) => item.key === key).map((item) => item.entryId);
+    await ok([key, 'live-updates']);
+    return { h, planId, key, first: newest(), ok, newest, job, change, drop, read, kept, dispose: () => reader.dispose() };
+  };
+  const hasFollowUp = (entry: { readonly briefing: string }): boolean => (JSON.parse(entry.briefing) as { plan: Record<string, unknown> }).plan['followUp'] !== undefined;
+
+  it('a heist whose job ended without a merge goes again from the start, and what waited on it moves onto the new try (#817)', async () => {
+    const f = await sharedList();
+    start(f.h, f.first, 'done');
+    const ended = await f.read();
+    expect(ended.heist).toMatchObject({ handover: 'failed', base: null, moves: ['live-updates'] });
+    expect(ended.status).toMatchObject({ state: 'failed', words: 'Failed: it ended without a pull request to merge' });
+    const stuck = f.newest('live-updates');
+    await f.ok([f.key]);
+    const retry = f.newest();
+    expect([retry.state, retry.prerequisites, hasFollowUp(retry)]).toEqual(['ready', [], false]);
+    expect(f.h.pipeline.entry(stuck.id)?.state).toBe('cancelled');
+    expect(f.newest('live-updates').prerequisites).toEqual([{ id: retry.id, milestone: 'merged' }]);
+    f.dispose();
+  });
+
+  it('a follow-up waiting on work that ended without a merge reads failed, and its next try waits for nothing (#817)', async () => {
+    const f = await sharedList();
+    start(f.h, f.first);
+    const follow = await f.change('One list on a server.');
+    expect(follow.prerequisites).toEqual([{ id: f.first.id, milestone: 'merged' }]);
+    f.job(f.first.id, 'done');
+    const ended = await f.read();
+    expect(ended.heist).toMatchObject({ handover: 'failed', base: null });
+    expect(ended.status).toMatchObject({ state: 'failed' });
+    await f.ok([f.key]);
+    expect(f.h.pipeline.entry(follow.id)?.state).toBe('cancelled');
+    expect([f.newest().state, f.newest().prerequisites, hasFollowUp(f.newest())]).toEqual(['ready', [], false]);
+    f.dispose();
+  });
+
+  it('offers no take-out of a dropped heist whose job ended without a merge (#817)', async () => {
+    const f = await sharedList();
+    start(f.h, f.first, 'done');
+    f.drop();
+    const dropped = await f.read();
+    expect(dropped.dropped).toEqual([]);
+    expect(dropped.status).toBeUndefined();
+    f.dispose();
+  });
+
+  it('a binned follow-up leaves the merged work under it: the next try changes that, not builds it again (#817)', async () => {
+    const f = await sharedList();
+    start(f.h, f.first, 'merged');
+    const second = await f.change('One list on a server.');
+    start(f.h, second);
+    const third = await f.change('One list on a server, take three.');
+    expect(f.kept()).toEqual([f.first.id, second.id, third.id]);
+    f.job(second.id, 'binned');
+    const binned = await f.read();
+    expect(binned.heist).toMatchObject({ handover: 'failed', base: { id: f.first.id, job: 'merged' } });
+    expect(binned.status).toMatchObject({ state: 'failed' });
+    await f.ok([f.key]);
+    const retry = f.newest();
+    expect([retry.state, retry.prerequisites, hasFollowUp(retry)]).toEqual(['ready', [{ id: f.first.id, milestone: 'merged' }], true]);
+    expect(f.kept()).toEqual([f.first.id, retry.id]);
+    f.dispose();
+  });
+
+  it('offers the take-out of the merged work again when the one waiting on a binned follow-up can never start (#817)', async () => {
+    const f = await sharedList();
+    start(f.h, f.first, 'merged');
+    const second = await f.change('One list on a server.');
+    start(f.h, second);
+    f.drop();
+    const takeOutId = takeOutHeistId(f.key);
+    await f.ok([takeOutId, 'one-list', 'live-updates']);
+    const out = f.newest(takeOutId);
+    expect(out.prerequisites).toEqual([{ id: second.id, milestone: 'merged' }]);
+    expect((await f.read()).dropped).toEqual([expect.objectContaining({ key: f.key, entryId: second.id, takeOut: true })]);
+    f.job(second.id, 'binned');
+    const binned = await f.read();
+    expect(binned.dropped).toEqual([expect.objectContaining({ key: f.key, entryId: f.first.id, started: true, takeOut: false })]);
+    expect(binned.status).toMatchObject({ state: 'failed' });
+    await f.ok([takeOutId]);
+    expect(f.h.pipeline.entry(out.id)?.state).toBe('cancelled');
+    expect([f.newest(takeOutId).state, f.newest(takeOutId).prerequisites]).toEqual(['ready', [{ id: f.first.id, milestone: 'merged' }]]);
+    f.dispose();
+  });
+
+  it('forgets merged work a merged take-out removed: a new build of it that is binned starts from the beginning (#817)', async () => {
+    const f = await broughtBack();
+    f.job(f.out.id, 'merged');
+    await f.ok([f.key]);
+    const again = entriesFor(f.h, f.key).at(-1)!;
+    start(f.h, { ...again, title: 'Offline ticks' });
+    writeVersion(f.h, f.planId, goalOf(f.key, 'Ticking off works with no signal, on both phones.'));
+    await f.ok([f.key]);
+    const kept = f.h.ledger.planBuildState(f.planId)!.handOvers.filter((item) => item.key === f.key).map((item) => item.entryId);
+    expect(kept).toEqual([again.id, entriesFor(f.h, f.key).at(-1)!.id]);
+    f.job(again.id, 'binned');
+    expect((await f.read()).heist).toMatchObject({ handover: 'failed', base: null });
+    f.dispose();
+  });
+
   it('keeps a dead base for a waiting take-out too, so status stays readable and tells the failed take-out', async () => {
     const h = await fixture();
     const planId = h.agreedPlan();

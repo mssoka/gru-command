@@ -223,7 +223,7 @@ export class IntakeApprovalService {
   }
   /** The entry a plan heist was built from before (`builtOn`, by heist): an
    * entry of an earlier approval of this intake, of the same heist, started
-   * and neither failed, cancelled nor binned. Its frozen briefing is what the
+   * and neither failed, cancelled, binned nor ended without a merge. Its frozen briefing is what the
    * new hand-over changes. Refused by name otherwise: an entry that never
    * comes would hold its follow-up for good. */
   private builtBefore(input: Decision, heistId: string, entryId: string): FrozenIntakeEntry {
@@ -243,7 +243,7 @@ export class IntakeApprovalService {
         if (review.selected[index] !== heistId && takenOutKey(review.selected[index]!) !== heistId) break;
         const entry = review.entries[index]!;
         const row = this.options.pipeline.entry(entry.id);
-        const dead = row === null || handOverDead(row.state, this.options.ledger.getJob(row.jobId ?? entry.id)?.status, takenOutKey(review.selected[index]!) !== null);
+        const dead = row === null || handOverDead(row.state, this.options.ledger.getJob(row.jobId ?? entry.id)?.status);
         if (dead || (row.state !== 'admitting' && row.state !== 'admitted')) {
           throw new IntakeError('intake_follow_up_base', `Heist ${heistId} would change the work of entry ${entryId}, which ${dead ? 'failed, was cancelled or never reached the pipeline' : 'has not started'}: hand the heist over as it reads now instead`, 409);
         }

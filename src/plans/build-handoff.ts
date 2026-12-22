@@ -13,7 +13,7 @@ import type { TaskProfileChoice } from '../task-profiles.js';
 import type { BlueprintDocument, BuildHeistProfileName, BuildPlan } from './blueprint-doc.js';
 import { isBoardCard, boardReleasesOf, unknownBoardReleases, type PendingBoardChoice } from './board.js';
 import { BUILD_HEIST_PROFILES } from './profile-names.js';
-import { handOverDead, takeOutHeistId, takenOutKey, type BuildApproved, type BuildDropped, type BuildHeistChange, type BuildHeistView, type BuildLimit, type BuildView, type HandedOver, type NewRepositoryView, type RepoCreating } from './build-status-types.js';
+import { droppedNewest, handOverDead, takeOutHeistId, takenOutKey, type BuildApproved, type BuildDropped, type BuildHeistChange, type BuildHeistView, type BuildLimit, type BuildView, type HandedOver, type NewRepositoryView, type RepoCreating } from './build-status-types.js';
 import { NewRepoError, suggestRepoName, type NewRepoCheck, type NewRepoService, type NewRepoStep } from './new-repo.js';
 
 import { noteOnName, type PlanNote } from './notes.js';
@@ -606,7 +606,7 @@ export function createBuildHandoff(options: BuildHandoffOptions): BuildHandoff {
   function handedOf(item: PlanHandOver): Handed {
     const row = options.pipeline.entry(item.entryId);
     if (row === null) throw new BuildHandoffError('build_refused', BUILD_REFUSAL_WORDS.entryMissing(item.entryId), {}, 500);
-    const dead = handOverDead(row.state, ledger.getJob(row.jobId ?? item.entryId)?.status, item.takeOut === true);
+    const dead = handOverDead(row.state, ledger.getJob(row.jobId ?? item.entryId)?.status);
     return { ...item, row, dead, started: !dead && (row.state === 'admitting' || row.state === 'admitted') };
   }
 
@@ -725,7 +725,7 @@ export function createBuildHandoff(options: BuildHandoffOptions): BuildHandoff {
     const keys = [...new Set(state.handed.map((item) => item.key))];
     return keys.flatMap((key) => {
       if (key === BLUEPRINT_FILE_HEIST || inPlan.has(key)) return [];
-      const newest = entriesOf(state, key).filter((item) => !item.dead).at(-1);
+      const newest = droppedNewest(entriesOf(state, key), (item) => item);
       if (newest === undefined) return [];
       if (newest.takeOut === true && jobOf(newest) === 'merged') return [];
       const base = droppedBaseOf(state, key, newest);
@@ -740,7 +740,7 @@ export function createBuildHandoff(options: BuildHandoffOptions): BuildHandoff {
     const keys = [...new Set(state.handed.map((item) => item.key))];
     return keys.flatMap((key) => {
       if (key === BLUEPRINT_FILE_HEIST || inPlan.has(key)) return [];
-      const newest = entriesOf(state, key).filter((item) => !item.dead).at(-1);
+      const newest = droppedNewest(entriesOf(state, key), (item) => item);
       if (newest === undefined) return [];
       // A finished take-out settles the dropped heist: the view and page
       // stop showing it (status already leaves it).
@@ -861,9 +861,10 @@ export function createBuildHandoff(options: BuildHandoffOptions): BuildHandoff {
     };
   }
   /** What the plan keeps after an approval, oldest first: by heist, the
-   * newest hand-over, and the newest one that had started before it (what a
-   * follow-up changes); a heist no longer in the plan only while one of its
-   * hand-overs is alive. */
+   * newest hand-over, the newest one that had started before it (what a
+   * follow-up changes), and the newest merged one, which still stands when
+   * that follow-up is binned (#817); a heist no longer in the plan only while
+   * one of its hand-overs is alive. */
   function keptAfter(state: BuildState, cancelled: ReadonlySet<string>, added: readonly PlanHandOver[], inPlan: ReadonlySet<string>): readonly PlanHandOver[] {
     const all = [
       ...state.handed.filter((item) => !cancelled.has(item.entryId)),
@@ -877,6 +878,9 @@ export function createBuildHandoff(options: BuildHandoffOptions): BuildHandoff {
       keep.add(newest.entryId);
       const base = own.slice(0, -1).reverse().find((item) => item.started && !item.dead);
       if (base !== undefined) keep.add(base.entryId);
+      // Merged work a merged take-out removed no longer stands.
+      const merged = state.handed.filter((item) => item.key === key && jobOf(item) === 'merged').at(-1);
+      if (merged !== undefined && merged.takeOut !== true) keep.add(merged.entryId);
       // The work a take-out under way takes out still stands if that fails.
       if (base?.takeOut === true) for (const item of own) if (base.prerequisites.includes(item.entryId)) keep.add(item.entryId);
       // Keep the base a live follow-up or take-out names even after it died,
