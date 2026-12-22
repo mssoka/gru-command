@@ -707,9 +707,18 @@ export function createBuildHandoff(options: BuildHandoffOptions): BuildHandoff {
         base: base === undefined ? null : { id: base.entryId, job: jobOf(base), ...(base.takeOut === true ? { takeOut: true as const } : {}) },
         changes: changes.get(heist.key) ?? [],
         moves: movesOf(state, heist.key),
-        ...((handover === 'started' || handover === 'changed') && base !== undefined && base.takeOut !== true && raising.has(heist.key) ? { amend: true as const } : {}),
+        ...(amendBaseOf(state, heist.key, handover, raising) === undefined ? {} : { amend: true as const }),
       };
     });
+  }
+
+  /** The held or working job a raising heist's change goes to in place
+   * (#693 phase 6), or undefined when it gets an ordinary follow-up or a new
+   * try: its base merged takes no amendment (#817). */
+  function amendBaseOf(state: BuildState, key: string, handover: BuildHandover, raising: ReadonlySet<string>): Handed | undefined {
+    if ((handover !== 'started' && handover !== 'changed') || !raising.has(key)) return undefined;
+    const base = baseOf(state, key);
+    return base === undefined || base.takeOut === true || jobOf(base) === 'merged' ? undefined : base;
   }
 
   /** The heists whose newest version is drawn from an answered conflict
@@ -1355,14 +1364,12 @@ export function createBuildHandoff(options: BuildHandoffOptions): BuildHandoff {
     // directive resumes it. A follow-up would wait on its own blocked base.
     const amended = new Map<string, { readonly base: Handed; readonly reportKey: string; readonly identity: string; readonly body: string }>();
     const raisers = ledger.planConflictRaisers(planId);
+    const raising = new Set(raisers.map((raiser) => raiser.heistKey));
     for (const key of planned.ticked) {
       if (key === BLUEPRINT_FILE_HEIST || takenOutKey(key) !== null) continue;
-      const base = baseOf(state, key);
-      if (base === undefined || base.takeOut === true) continue;
-      const now = handover(key);
-      if (now !== 'started' && now !== 'changed') continue;
-      const raiser = raisers.find((candidate) => candidate.heistKey === key && (candidate.jobId === base.entryId || candidate.heistKey === key));
-      if (raiser === undefined) continue;
+      const base = amendBaseOf(state, key, handover(key), raising);
+      if (base === undefined) continue;
+      const raiser = raisers.find((candidate) => candidate.heistKey === key)!;
       const reportKey = raiser.conflictKey;
       const card = view.questions.find((question) => question.key === reportKey);
       if (card === undefined || card.status !== 'answered' || card.answer === null || conflictLeftAsIs(card.card, card.answer)) continue;

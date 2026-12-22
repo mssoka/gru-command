@@ -662,6 +662,38 @@ describe('plan conflicts: the answer turn and the amendment', () => {
     expect(h.ledger.listPlanConflictReports(planId).filter((report) => report.key === newReport.key).at(-1)?.revision).toBe(2);
   });
 
+  it('hands a raising heist whose job has merged an ordinary follow-up, never an amendment (#817)', async () => {
+    const h = await handoffFixture();
+    const planId = h.agreedPlan();
+    expect((await h.approve(planId, ALL)).status).toBe(200);
+    const quick = start(h, 'quick-add');
+    const outcome = h.ledger.reportPlanConflict({ jobId: quick.id, by: 'minion', body: REPORT });
+    const card = h.ledger.getPlanView(planId).questions.find((question) => question.key === outcome.key)!;
+    h.ledger.answerPlanQuestion(planId, outcome.key, { answer: { kind: 'change', text: 'Typing is enough for now.' }, cardRevision: card.cardRevision });
+    writeVersion(h, planId, (doc) => {
+      const typed = doc as Doc;
+      typed.requirements = typed.requirements.map((requirement) => (requirement.id === 'R3' ? { ...requirement, text: 'Adding something takes a few typed letters.' } : requirement));
+      typed.flow!.steps = typed.flow!.steps.map((step) => (step.id === 'add' ? { ...step, decidedBy: [...step.decidedBy, outcome.key] } : step));
+      return typed;
+    });
+    const quickAdd = async () => (await h.buildView(planId)).heists.find((heist) => heist.key === 'quick-add')!;
+    expect(await quickAdd()).toMatchObject({ handover: 'started', amend: true });
+    h.ledger.setJobStatus(quick.id, 'in-review');
+    h.ledger.setJobStatus(quick.id, 'merged');
+    const merged = await quickAdd();
+    expect(merged).toMatchObject({ handover: 'started', base: { id: quick.id, job: 'merged' } });
+    const reply = await h.approve(planId, ['quick-add', 'barcode-scanning']);
+    expect(reply.status, JSON.stringify(reply.body)).toBe(200);
+    expect(merged).not.toHaveProperty('amend');
+    expect(h.ledger.listJobAmendments(quick.id)).toEqual([]);
+    expect(h.ledger.listPlanBuildAmendments(planId)).toEqual([]);
+    const follow = entriesByHeist(h).get('quick-add')!;
+    expect(follow.id).not.toBe(quick.id);
+    expect(follow.prerequisites).toContainEqual({ id: quick.id, milestone: 'merged' });
+    expect((JSON.parse(follow.briefing) as { plan: Record<string, unknown> }).plan).toHaveProperty('followUp');
+    expect(await quickAdd()).toMatchObject({ handover: 'handed-over', entry: { id: follow.id } });
+  });
+
   it('approves a change while the raising minion is still working: one amendment, no follow-up, and the turn end does not deadlock', async () => {
     const h = await handoffFixture();
     const planId = h.agreedPlan();

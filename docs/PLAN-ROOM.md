@@ -2946,7 +2946,8 @@ its `planChanges(base, new)` lines go to the running job as an amendment
 (`POST /api/dispatch/amendment`, the #640 machinery, effect `material`,
 approved `{by: "owner", reference: <approval id>}`), a
 `plan.build-amended` event records the new identity so the heist reads
-`handed-over`, and a directive turn resumes the minion in its worktree.
+`handed-over`, and a directive turn resumes the minion in its worktree. If
+its job has merged meanwhile, the change is an ordinary follow-up.
 Once the owner answers a change, the held job's words stop saying "decide
 on the Plan page" and say the change waits for approval on the Plan page;
 the Waves tick reads "Send the change now".
