@@ -1092,6 +1092,8 @@
   inset: 0;
   z-index: 60;
   display: grid;
+  /* Never wider than the window: a board's 96vw grew an auto column. */
+  grid-template-columns: minmax(0, 1fr);
   place-items: center;
   padding: 16px;
   /* Solid, not a see-through scrim: the page's yellows seen through a dark

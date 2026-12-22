@@ -114,7 +114,7 @@ function room(options: { deckAsked?: boolean; path?: string | null; views?: Map<
   const mountDeck: PlanDeckMount = (root, deckOptions) => {
     mounts.push(deckOptions);
     root.append(Object.assign(document.createElement('div'), { className: 'plan-deck__card', tabIndex: -1 }));
-    return { update: vi.fn(), destroy: vi.fn(), drafts: () => ({}), notices: () => ({}), asked: vi.fn() };
+    return { update: vi.fn(), destroy: vi.fn(), drafts: () => ({}), notices: () => ({}), asked: vi.fn(), sending: vi.fn() };
   };
   const view$ = vi.fn(async (planId: string) => views.get(planId)!);
   const client = {

@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { OwnerPrView, PlanBoardView } from './board-protocol.js';
 import { PLAN_AGREE_ROW_CONSEQUENCE, PLAN_BUILD_ROW_CONSEQUENCE, PLAN_CONFLICT_ROW_CONSEQUENCE, PLAN_ROW_CONSEQUENCE, ownerAttention, ownerPlanRows, type OwnerPrRow, type OwnerRow } from './owner-band.js';
+import type { PlanCardJson, PlanQuestionJson } from './plan-deck.js';
 import { planBuildHref } from './plan-stage.js';
 import {
   PR_READY_WORDS,
@@ -11,6 +12,7 @@ import {
   buildMoreWords,
   countAnnouncement,
   deckAnswerWords,
+  firstWithoutRow,
   forYouHeadline,
   ownerRowPlanId,
   pickerCountWords,
@@ -200,5 +202,26 @@ describe('FOR YOU on PLAN: an answer given here, yellow until GC takes it on', (
     expect(approvalAnswerWords('GC hands 2 heists to the minions.', 'A list')).toBe('You chose “A list”. GC hands 2 heists to the minions.');
     expect(approvalAnswerWords('GC hands 2 heists to the minions.', null)).toBe('GC hands 2 heists to the minions.');
     expect([pickerCountWords(2, true), pickerCountWords(0, true), pickerCountWords(undefined, true), pickerCountWords(2, false)]).toEqual([' · 2 for you', ' · nothing waits', ' · nothing waits', '']);
+  });
+});
+
+describe('where the "more questions" row opens the deck (#820)', () => {
+  const waits = (key: string, seq: number, kind: PlanCardJson['kind'], board = false): PlanQuestionJson => ({
+    planId: PANTRY, key, seq, status: 'open', cardRevision: 1, answer: null, note: null, answeredBy: null, askedAt: '2026-12-19T09:00:00.000Z', answeredAt: null, parkedAt: null,
+    card: { kind, question: `${key}?`, context: '', tag: null, options: [], recommendedOption: null, recommendation: null, keep: null, ...(board ? { board: { releases: [] } } : {}) },
+  });
+
+  it('is the first waiting card that is no conflict and not the board asked first; none when each has its own row', () => {
+    const conflict = waits('conflict-r3', 1, 'conflict');
+    const layout = waits('layout', 2, 'options', true);
+    const color = waits('color', 3, 'options', true);
+    const sign = waits('sign-in', 4, 'keep');
+    expect(firstWithoutRow([conflict, layout, color, sign])).toBe('color');
+    expect(firstWithoutRow([conflict, layout, sign])).toBe('sign-in');
+    // The board asked first is parked at the back: it still has the row.
+    expect(firstWithoutRow([color, sign, layout])).toBe('color');
+    expect(firstWithoutRow([sign, layout])).toBe('sign-in');
+    expect(firstWithoutRow([conflict, layout])).toBeNull();
+    expect(firstWithoutRow([])).toBeNull();
   });
 });

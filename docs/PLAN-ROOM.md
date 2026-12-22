@@ -415,6 +415,24 @@ time:
   Locked in, Kept, Changed, Noted, Margo's call or Parked), flies off and
   the next one comes up. **Your call, Margo** and **Park it** are always
   there. A parked card goes to the back and comes round again at the end.
+- **Move to any question (#820).** The dots at the top are buttons, one a
+  question, with **Previous** and **Next** beside them; they work on
+  decision boards too. Moving answers nothing, parks nothing and changes no
+  order, and what the owner chose or typed stays on both cards (a board's
+  words for another take included). While a card is being sent or flies
+  off they do nothing. One list (`deckPlaces`) gives the dots, "Question N
+  of M", Previous and Next: never-parked questions as asked, then the
+  parked ones; an answered one keeps its place, with a green ticked dot. A
+  parked dot has a dashed edge and the shown one a ring, so no state is
+  told by color alone, and each dot's name says it ("Question 3 of 4:
+  Which layout should the list use? Waiting."). The focus goes to the card.
+  With one question there are no dots.
+- **After an answer or a park** the next question that waits after that one
+  comes up, then round to the ones skipped earlier.
+- **An answered dot** opens the answer as Change does; locked in or kept,
+  the owner is back at the card they left. A change left half made is
+  there on coming back. A decision board already answered opens to read
+  only.
 - **One box, Add context or ask.** Words in it go with the answer as its
   note when the card is locked in; **Ask Margo first** sends them instead as
   a message about that card (with its `questionKey`), and the card stays
@@ -453,8 +471,13 @@ The page hands the deck every card of the plan, whatever its status, on
 opening and after every read: the deck decides what it shows, and reads a
 card missing from its list as taken back.
 
+FOR YOU's questions row opens the deck at the first waiting question with
+no row of its own (`firstWithoutRow` in `web/src/lib/plan-for-you.ts`): not
+a conflict card, nor the board asked first. When each has its own row the
+deck opens at its first.
+
 **`/plan/<planId>?deck=1`** (the board's **Open the deck**) opens that
-plan's deck after its first read, once, when a card of it waits and the
+plan's deck, where the questions row does, after its first read, once, when a card of it waits and the
 plan is not archived; otherwise the page opens as usual. The page takes
 `deck=1` out of the address as it starts (`history.replaceState`), so a
 reload or a copied link does not open the deck again. A bare

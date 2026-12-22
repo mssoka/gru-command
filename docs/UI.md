@@ -1021,6 +1021,9 @@ wording.
   `keep` card): **Lock it in** stamps it and it flies off; **Your call,
   Margo** and **Park it** are always there, and a parked card comes round
   again at the end.
+- The dots, **Previous** and **Next** move to any question of the sitting
+  without answering or parking (#820; PLAN-ROOM.md, "Move to any
+  question"). On a phone or a touch screen each is at least 44 px.
 - **Add context or ask** is the one box: its words go with the answer as
   the note, or **Ask Margo first** sends them as a question and the card
   stays. On an `open` card the answer has its own field and the box only

@@ -14,6 +14,7 @@
 import type { BuildPlan } from '../../../src/plans/blueprint-doc.js';
 import { buildFactsOf, firstTicks, type BuildViewFacts } from '../../../src/plans/build-rules.js';
 import { formatAge } from './board-time.js';
+import { isBoard, type PlanQuestionJson } from './plan-deck.js';
 import {
   PLAN_AGREE_ROW_CONSEQUENCE,
   PLAN_BUILD_ROW_CONSEQUENCE,
@@ -41,6 +42,17 @@ export function ownerRowPlanId(row: OwnerRow): string | null {
 /** BUILD's rows that belong to one plan, in BUILD's order. */
 export function planOwnerRows(rows: readonly OwnerRow[], planId: string): readonly (OwnerPlanRow | OwnerPrRow)[] {
   return rows.filter((row): row is OwnerPlanRow | OwnerPrRow => ownerRowPlanId(row) === planId);
+}
+
+/** Where "Margo has N more questions" opens the deck (#820): the first
+ * waiting card with no FOR YOU row of its own. The rows of their own are
+ * those of `ownerPlanRows` (owner-band.ts): each conflict card, and the
+ * board asked first. Null when every card has one, so the deck opens at its
+ * first. `waiting`: the plan's waiting cards in deck order. */
+export function firstWithoutRow(waiting: readonly PlanQuestionJson[]): string | null {
+  const boards = waiting.filter((question) => isBoard(question.card));
+  const rowed = boards.reduce<PlanQuestionJson | null>((first, board) => (first === null || board.seq < first.seq ? board : first), null);
+  return waiting.find((question) => question.card.kind !== 'conflict' && question !== rowed)?.key ?? null;
 }
 
 export interface RoomCounts {

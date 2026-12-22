@@ -248,7 +248,7 @@ test('Change my answer opens the deck at the card, and "Your answer is newer" sh
   await watchTurns(page);
   await panel(page).getByRole('button', { name: 'Change my answer to: How do you two sign in?' }).click();
   await expect(layer).toBeVisible();
-  await expect(layer.locator('.plan-deck__head .lbl').first()).toHaveText('Changing your answer');
+  await expect(layer.locator('.plan-deck__head .lbl').first()).toHaveText('Question 2 of 2 · Changing your answer');
   await expect(layer.locator('.plan-deck__question')).toHaveText('How do you two sign in?');
   await layer.locator('[data-choice="change"]').click();
   await layer.locator('[data-deck-field="words"]').fill('A four-digit code');

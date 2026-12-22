@@ -9,7 +9,8 @@
  * takes the owner's own words: they go along with the answer as its note,
  * or "Ask Margo first" sends them as a question about the card without
  * answering it. The end screen lists every answer of the sitting, each with
- * Change.
+ * Change. The dots at the top, Previous and Next move to any question
+ * without answering or parking the one left (#820).
  *
  * The page owns the network: every answer, park and question goes through
  * its handlers, and a card leaves the deck only once its handler resolved.
@@ -38,9 +39,12 @@ import {
   createDeck,
   deckKeyCommand,
   deckOrder,
+  deckPlaces,
   deckScreen,
   describeAnswer,
   draftFor,
+  isBoard,
+  jumpTo,
   mergeQuestions,
   parkSaved,
   pendingAnswer,
@@ -55,6 +59,8 @@ import {
   type CardDraft,
   type CardNotice,
   type DeckCommand,
+  type DeckPlace,
+  type DeckPlaceStatus,
   type DeckScreen,
   type PlanAnswerJson,
   type PlanDeckState,
@@ -134,6 +140,10 @@ export interface PlanDeckHandle {
    * still holds them, and the card says Margo was asked. A deck destroyed
    * since still settles it, for the sitting that starts from it. */
   asked(question: PlanQuestionJson, text: string): void;
+  /** A decision board in the deck is sending its approval or question
+   * (true), and has settled (false): the page sends for it, and the deck
+   * moves nowhere meanwhile. */
+  sending(on: boolean): void;
   destroy(): void;
 }
 
@@ -186,6 +196,16 @@ function plural(count: number, one: string, many: string): string {
   return `${count} ${count === 1 ? one : many}`;
 }
 
+/** A dot's state in words, the end of its name. */
+const PLACE_WORDS: Readonly<Record<DeckPlaceStatus, string>> = {
+  waiting: 'Waiting', parked: 'Parked', answered: 'Answered', gone: 'Taken back',
+};
+
+function placeName(place: DeckPlace, position: number, total: number): string {
+  const asked = place.question.card.question.trim();
+  return `Question ${position} of ${total}: ${asked}${/[.?!…]$/u.test(asked) ? '' : '.'} ${PLACE_WORDS[place.status]}.`;
+}
+
 /** The parts of the card on screen that change without drawing it again. */
 interface CardParts {
   readonly card: HTMLElement;
@@ -210,7 +230,11 @@ class PlanDeck implements PlanDeckHandle {
   private readonly uid = (mounts += 1);
   private readonly host = el('section', 'plan-deck');
   private readonly title = el('span', 'lbl plan-deck__title');
+  private readonly nav = el('div', 'plan-deck__nav');
+  private readonly previousStep = button('plan-deck__step', 'Previous', '‹');
+  private readonly nextStep = button('plan-deck__step', 'Next');
   private readonly dots = el('div', 'plan-deck__dots');
+  private readonly dotOf = new Map<string, HTMLButtonElement>();
   private readonly stage = el('div', 'plan-deck__stage');
   private readonly live = el('p', 'plan-deck__live');
   private readonly keys = el('p', 'plan-deck__keys');
@@ -219,6 +243,8 @@ class PlanDeck implements PlanDeckHandle {
   private shownId = '';
   private boxOpen = false;
   private animating = false;
+  /** A decision board's approval or question is on its way (`sending`). */
+  private boardSends = false;
   private destroyed = false;
   /** The owner has pointed or typed in the deck: their own actions move
    * focus with the card (a click does not focus a button everywhere). */
@@ -236,16 +262,23 @@ class PlanDeck implements PlanDeckHandle {
     this.hasFlow = options.hasFlow;
     this.host.setAttribute('aria-label', `${PLANNER_NAME}'s questions on ${options.planName}`);
     this.host.dataset['flow'] = String(options.hasFlow);
-    this.dots.setAttribute('aria-hidden', 'true');
+    this.nav.setAttribute('role', 'group');
+    this.nav.setAttribute('aria-label', 'Questions');
+    this.previousStep.setAttribute('aria-label', 'Previous question');
+    this.nextStep.setAttribute('aria-label', 'Next question');
+    const after = el('span', 'plan-deck__glyph', '›');
+    after.setAttribute('aria-hidden', 'true');
+    this.nextStep.append(' ', after);
+    this.previousStep.addEventListener('click', () => this.stepBy(-1));
+    this.nextStep.addEventListener('click', () => this.stepBy(1));
+    this.nav.append(this.previousStep, this.nextStep, this.dots);
     this.live.setAttribute('role', 'status');
     this.live.setAttribute('aria-live', 'polite');
     this.live.setAttribute('aria-atomic', 'true');
     const close = button('plan-deck__btn plan-deck__btn--quiet plan-deck__close', 'Close');
     close.addEventListener('click', () => this.options.onClose());
     const top = el('div', 'plan-deck__top');
-    const heading = el('div', 'plan-deck__heading');
-    heading.append(this.title, this.dots);
-    top.append(heading, close);
+    top.append(this.title, close, this.nav);
     this.host.append(top, this.stage, this.keys, this.live);
     this.host.addEventListener('pointerdown', () => this.touch(), true);
     this.host.addEventListener('keydown', (event) => this.onTab(event), true);
@@ -291,6 +324,12 @@ class PlanDeck implements PlanDeckHandle {
     this.announce(this.state.notices[question.key]?.text ?? '');
   }
 
+  sending(on: boolean): void {
+    this.boardSends = on;
+    if (this.destroyed || this.animating) return;
+    this.paint();
+  }
+
   destroy(): void {
     if (this.destroyed) return;
     this.destroyed = true;
@@ -320,7 +359,7 @@ class PlanDeck implements PlanDeckHandle {
    * fallback conflict card. */
   private paintKeys(): void {
     const screen = deckScreen(this.state);
-    if (screen.kind === 'card' && screen.question.card.kind === 'options' && screen.question.card.board !== undefined) {
+    if (screen.kind === 'card' && isBoard(screen.question.card)) {
       this.keys.textContent = 'Keys: the board has its own controls · Escape closes the deck';
       return;
     }
@@ -363,8 +402,13 @@ class PlanDeck implements PlanDeckHandle {
     }
   }
 
+  /** A card is being sent or is flying off: nothing else is taken. */
+  private busy(): boolean {
+    return this.animating || this.boardSends || this.state.busy !== null;
+  }
+
   private blocked(): boolean {
-    return this.destroyed || this.animating || this.state.busy !== null;
+    return this.destroyed || this.busy();
   }
 
   /* ---------------------------------------------------------------- */
@@ -374,15 +418,17 @@ class PlanDeck implements PlanDeckHandle {
   /** Draw the screen again. `owned`: the owner's own action did this, so
    * focus goes to the new card; otherwise focus is only kept where it was. */
   private render(owned: boolean): void {
+    this.paintTop();
+    // A dot in focus keeps it while the page reads the cards again; the
+    // owner's own move takes it to the new card.
     const active = document.activeElement;
-    const hadFocus = active instanceof HTMLElement && this.host.contains(active);
+    const hadFocus = active instanceof HTMLElement && this.host.contains(active) && (owned || !this.nav.contains(active));
     const screen = deckScreen(this.state);
     // A field the owner was typing in keeps the focus when the same card is
     // drawn again (reworded); a new card takes the focus itself.
     const sameCard = screen.kind === 'card' && this.parts?.card.dataset['key'] === screen.question.key;
     const field = hadFocus && sameCard ? active.dataset['deckField'] ?? null : null;
     this.shownId = screenId(screen);
-    this.paintTop();
     this.paintKeys();
     // More cards wait behind this one: their edges show under it.
     this.stage.classList.toggle('plan-deck__stage--stacked', screen.kind === 'card' && !screen.last);
@@ -391,6 +437,7 @@ class PlanDeck implements PlanDeckHandle {
       const card = this.endCard(screen.answers);
       this.stage.replaceChildren(card);
       if (hadFocus || (owned && this.touched)) card.focus({ preventScroll: true });
+      if (owned) this.toTop();
       return;
     }
     const draft = draftFor(this.state, screen.question);
@@ -403,6 +450,13 @@ class PlanDeck implements PlanDeckHandle {
     if (again !== null && field === 'note') this.openBox();
     if (again !== null && again.closest('[hidden]') === null) again.focus({ preventScroll: true });
     else if (hadFocus || (owned && this.touched)) parts.card.focus({ preventScroll: true });
+    if (owned) this.toTop();
+  }
+
+  /** A new card starts at its question: left scrolled down a tall board,
+   * the deck comes back to its top. */
+  private toTop(): void {
+    if (this.host.getBoundingClientRect().top < 0) this.host.scrollIntoView?.({ block: 'start' });
   }
 
   private paintTop(): void {
@@ -411,14 +465,58 @@ class PlanDeck implements PlanDeckHandle {
       ? `${this.options.planName} · no questions waiting`
       : `${this.options.planName} · ${PLANNER_NAME} has ${plural(waiting, 'question', 'questions')} for you`;
     const screen = deckScreen(this.state);
-    const shownKey = screen.kind === 'card' && screen.mode === 'ask' ? screen.question.key : null;
-    const keys = deckOrder(this.state).map((question) => question.key);
-    if (shownKey !== null && !keys.includes(shownKey)) keys.unshift(shownKey);
-    const dots = [
-      ...this.state.answeredHere.map(() => 'plan-deck__dot plan-deck__dot--done'),
-      ...keys.map((key) => (key === shownKey ? 'plan-deck__dot plan-deck__dot--now' : 'plan-deck__dot')),
-    ];
-    this.dots.replaceChildren(...dots.map((className) => el('i', className)));
+    const shownKey = screen.kind === 'card' ? screen.question.key : null;
+    const places = deckPlaces(this.state);
+    const active = document.activeElement;
+    const hadFocus = active instanceof HTMLElement && this.nav.contains(active);
+    for (const [key, dot] of this.dotOf) {
+      if (places.some((place) => place.key === key)) continue;
+      dot.remove();
+      this.dotOf.delete(key);
+    }
+    places.forEach((place, index) => {
+      const dot = this.dotFor(place.key);
+      const now = place.key === shownKey;
+      dot.className = `plan-deck__dot plan-deck__dot--${place.status === 'answered' ? 'done' : place.status}${now ? ' plan-deck__dot--now' : ''}`;
+      dot.setAttribute('aria-label', placeName(place, index + 1, places.length));
+      if (now) dot.setAttribute('aria-current', 'step');
+      else dot.removeAttribute('aria-current');
+      // The tick says answered without the color.
+      dot.firstElementChild!.textContent = place.status === 'answered' ? '✓' : '';
+      // Moved only when its place changed: a moved node loses the focus.
+      if (this.dots.children[index] !== dot) this.dots.insertBefore(dot, this.dots.children[index] ?? null);
+    });
+    const at = places.findIndex((place) => place.key === shownKey);
+    this.nav.hidden = places.length < 2;
+    // The end screen lists the answers itself; its dots still open them.
+    this.previousStep.hidden = this.nextStep.hidden = at < 0;
+    this.previousStep.disabled = at <= 0;
+    this.nextStep.disabled = at < 0 || at === places.length - 1;
+    this.paintBusy();
+    if (!hadFocus) return;
+    // A dot moved to its new place keeps the focus; one that went, or a
+    // step at its end, hands it to the card.
+    const kept = this.nav.contains(active) && active.closest('[hidden]') === null && !active.hasAttribute('disabled');
+    if (kept) active.focus({ preventScroll: true });
+    else this.stage.querySelector<HTMLElement>('.plan-deck__card')?.focus({ preventScroll: true });
+  }
+
+  private dotFor(key: string): HTMLButtonElement {
+    const known = this.dotOf.get(key);
+    if (known !== undefined) return known;
+    const dot = el('button', 'plan-deck__dot');
+    dot.type = 'button';
+    const mark = el('span', 'plan-deck__dot-mark');
+    mark.setAttribute('aria-hidden', 'true');
+    dot.append(mark);
+    dot.addEventListener('click', () => this.jump(key));
+    this.dotOf.set(key, dot);
+    return dot;
+  }
+
+  private paintBusy(): void {
+    const busy = String(this.busy());
+    for (const control of [this.previousStep, this.nextStep, ...this.dotOf.values()]) control.setAttribute('aria-disabled', busy);
   }
 
   private questionCard(screen: Extract<DeckScreen, { kind: 'card' }>): CardParts {
@@ -432,7 +530,7 @@ class PlanDeck implements PlanDeckHandle {
     const described: string[] = [`${id}-context`];
 
     const head = el('div', 'plan-deck__head');
-    const place = el('span', 'lbl', mode === 'change' ? 'Changing your answer' : `Question ${screen.position} of ${screen.total}`);
+    const place = el('span', 'lbl', `Question ${screen.position} of ${screen.total}${mode === 'change' ? ' · Changing your answer' : mode === 'read' ? ' · Answered' : ''}`);
     place.id = `${id}-place`;
     head.append(place);
     if (content.tag !== null && content.tag !== '') head.append(el('span', 'pp-chip plan-deck__tag', content.tag));
@@ -447,7 +545,7 @@ class PlanDeck implements PlanDeckHandle {
     // the native board (#745); its own Ask and Approve controls sit inside.
     // The deck's head, question and context stay above it once (the board is
     // mounted embedded, without its own duplicate head).
-    if (content.kind === 'options' && content.board !== undefined && this.options.board !== undefined) {
+    if (isBoard(content) && this.options.board !== undefined) {
       card.classList.add('plan-deck__card--board');
       const boardActions: HTMLButtonElement[] = [];
       if (gone !== null) {
@@ -455,7 +553,7 @@ class PlanDeck implements PlanDeckHandle {
           ? `${PLANNER_NAME} took this card back, so there is nothing to answer here.`
           : gone.by === 'planner'
             ? `${PLANNER_NAME} recorded your answer from the conversation: ${gone.says}.`
-            : `This card was answered somewhere else: ${gone.says}.`;
+            : `You chose: ${gone.says}.`;
         const line = el('p', 'plan-deck__gone', says);
         line.id = `${id}-gone`;
         described.push(line.id);
@@ -463,7 +561,15 @@ class PlanDeck implements PlanDeckHandle {
         const nextCard = button('plan-deck__btn', 'Next card');
         nextCard.addEventListener('click', () => this.next());
         boardActions.push(nextCard);
-      } else if (mode !== 'change' && !(this.options.readOnly?.() ?? false)) {
+      } else if (mode === 'read') {
+        // Read only: on to the card left, or back to the end screen.
+        const waits = deckOrder(this.state).length > 0;
+        if (waits || this.state.answeredHere.length > 0) {
+          const on = button('plan-deck__btn', waits ? 'Next card' : 'Back to your answers');
+          on.addEventListener('click', () => this.keepAnswer());
+          boardActions.push(on);
+        }
+      } else if (!(this.options.readOnly?.() ?? false)) {
         const park = button('plan-deck__btn plan-deck__btn--quiet', 'Park it');
         park.addEventListener('click', () => void this.park());
         boardActions.push(park);
@@ -851,6 +957,7 @@ class PlanDeck implements PlanDeckHandle {
   /** Bring the card on screen up to date without drawing it again, so a
    * field being typed in keeps its caret. */
   private paint(): void {
+    this.paintBusy();
     const parts = this.parts;
     const screen = deckScreen(this.state);
     if (parts === null || screen.kind !== 'card') return;
@@ -863,7 +970,7 @@ class PlanDeck implements PlanDeckHandle {
       tile.tabIndex = on ? 0 : -1;
     }
     if (parts.wordsWrap !== null) parts.wordsWrap.hidden = selected !== 'change';
-    const busy = this.state.busy !== null || this.animating;
+    const busy = this.busy();
     parts.card.setAttribute('aria-busy', String(busy));
     for (const action of [...parts.actions, ...parts.tiles.values()]) action.setAttribute('aria-disabled', String(busy));
     this.paintNotice();
@@ -922,7 +1029,7 @@ class PlanDeck implements PlanDeckHandle {
     // On a board card the deck's shortcuts are off even when the focus starts
     // on the card itself: Enter or a number key must never answer a board
     // without the one-approval hand-over (#745).
-    if (screen.kind === 'card' && screen.question.card.kind === 'options' && screen.question.card.board !== undefined) return;
+    if (screen.kind === 'card' && isBoard(screen.question.card)) return;
     if (target instanceof HTMLTextAreaElement || target instanceof HTMLInputElement) {
       if (event.key !== 'Enter' || event.shiftKey || event.altKey) return;
       const withMod = event.metaKey || event.ctrlKey;
@@ -1097,6 +1204,7 @@ class PlanDeck implements PlanDeckHandle {
     // The state has moved on to the next card: the leaving one is no longer
     // painted from it, only taken out of reach while it flies.
     this.animating = true;
+    this.paintBusy();
     card.setAttribute('aria-busy', 'true');
     card.setAttribute('inert', '');
     const mark = el('div', `plan-deck__stamp plan-deck__stamp--${stamp.tone}`, stamp.text);
@@ -1125,6 +1233,23 @@ class PlanDeck implements PlanDeckHandle {
     this.render(true);
   }
 
+  /** Show another question: the owner's own move, so the focus goes to its
+   * card however the press came (a screen reader's click points nowhere). */
+  private jump(key: string): void {
+    if (this.blocked()) return;
+    this.touch();
+    this.state = jumpTo(this.state, key);
+    this.render(true);
+  }
+
+  /** Previous and Next, through the dots' own list; no way round the ends. */
+  private stepBy(by: -1 | 1): void {
+    const screen = deckScreen(this.state);
+    if (screen.kind !== 'card') return;
+    const target = deckPlaces(this.state)[screen.position - 1 + by];
+    if (target !== undefined) this.jump(target.key);
+  }
+
   private keepAnswer(): void {
     if (this.blocked()) return;
     this.state = cancelChange(this.state);
@@ -1140,6 +1265,7 @@ export function mountPlanDeck(root: HTMLElement, options: PlanDeckOptions): Plan
     drafts: () => deck.drafts(),
     notices: () => deck.notices(),
     asked: (question, text) => deck.asked(question, text),
+    sending: (on) => deck.sending(on),
     destroy: () => deck.destroy(),
   };
 }

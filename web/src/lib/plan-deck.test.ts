@@ -12,9 +12,11 @@ import {
   createDeck,
   deckKeyCommand,
   deckOrder,
+  deckPlaces,
   deckScreen,
   describeAnswer,
   draftFor,
+  jumpTo,
   mergeQuestions,
   parkSaved,
   pendingAnswer,
@@ -717,5 +719,122 @@ describe('stamps and words', () => {
     expect(describeAnswer(KEEP_CARD, { kind: 'your-call' })).toBe("A web app · Margo's call");
     expect(describeAnswer(OPEN_CARD, { kind: 'your-call' })).toBe("Margo's call");
     expect(describeAnswer(KEEP_CARD, { kind: 'change', text: 'a phone app' })).toBe('Change to: a phone app');
+  });
+});
+
+describe('moving between the questions (#820)', () => {
+  const FOURTH = question('fourth', 4, OPTIONS_CARD);
+  const FOUR = [DATA, WEB, NEVER, FOURTH] as const;
+  const BOARD = question('layout', 5, { ...OPTIONS_CARD, board: { releases: [] } });
+  const answeredAs = (card: PlanQuestionJson, optionId = 'local'): PlanQuestionJson =>
+    ({ ...card, status: 'answered', answer: { kind: 'option', optionId }, answeredBy: 'owner', parkedAt: null });
+  const places = (state: PlanDeckState): readonly string[] => deckPlaces(state).map((place) => `${place.key}:${place.status}`);
+  const at = (state: PlanDeckState): readonly [number, number] => {
+    const screen = deckScreen(state);
+    if (screen.kind !== 'card') throw new Error('expected a card on screen');
+    // The count is the shown card's place in the list the dots are drawn from.
+    expect(deckPlaces(state)[screen.position - 1]?.key).toBe(screen.question.key);
+    expect(deckPlaces(state).length).toBe(screen.total);
+    return [screen.position, screen.total];
+  };
+
+  it('a jump changes only the card shown: order, drafts, parks and answers stay', () => {
+    const typed = setNote(chooseNumber(createDeck(FOUR), 2), 'half a tho');
+    const jumped = jumpTo(typed, 'never');
+    expect(jumped).toEqual({ ...typed, current: 'never' });
+    expect(at(jumped)).toEqual([3, 4]);
+    const written = setWords(jumped, 'never sell');
+    const back = jumpTo(written, 'data-storage');
+    expect(draftFor(back, DATA)).toMatchObject({ choice: 'local', note: 'half a tho' });
+    expect(draftFor(jumpTo(back, 'never'), NEVER).words).toBe('never sell');
+  });
+
+  it('does nothing while a card is being sent, for the card already shown, or for a key with no place', () => {
+    const state = createDeck(FOUR);
+    const busy = beginAction(state, 'data-storage', 'answer');
+    expect(jumpTo(busy, 'never')).toBe(busy);
+    expect(jumpTo(state, 'data-storage')).toBe(state);
+    expect(jumpTo(state, 'nothing')).toBe(state);
+  });
+
+  it('counts the shown card by its place, opened at a card that is not first too', () => {
+    expect(at(createDeck(FOUR, {}, {}, 'never'))).toEqual([3, 4]);
+    expect(at(createDeck(FOUR))).toEqual([1, 4]);
+  });
+
+  it('goes on to the next question that waits after the one answered, then wraps round to the skipped ones', () => {
+    let state = lockIn(jumpTo(createDeck(FOUR), 'web-app'));
+    expect([shownKey(state), at(state)]).toEqual(['never', [3, 4]]);
+    state = lockIn(jumpTo(state, 'fourth'));
+    expect([shownKey(state), at(state)]).toEqual(['data-storage', [1, 4]]);
+    state = lockIn(state);
+    expect(shownKey(state)).toBe('never');
+    expect(places(state)).toEqual(['data-storage:answered', 'web-app:answered', 'never:waiting', 'fourth:answered']);
+  });
+
+  it('a park goes to the back and the next one after it is up', () => {
+    const state = park(jumpTo(createDeck(FOUR), 'web-app'));
+    expect(places(state)).toEqual(['data-storage:waiting', 'never:waiting', 'fourth:waiting', 'web-app:parked']);
+    expect([shownKey(state), at(state)]).toEqual(['never', [2, 4]]);
+  });
+
+  it('a parked card keeps its place at the back once answered, parked in this sitting or before it', () => {
+    const before = { ...DATA, parkedAt: '2026-12-15T09:00:00.000Z' };
+    let state = park(createDeck([before, WEB, NEVER]));
+    expect(places(state)).toEqual(['never:waiting', 'data-storage:parked', 'web-app:parked']);
+    state = lockIn(jumpTo(state, 'web-app'));
+    state = lockIn(jumpTo(state, 'data-storage'));
+    state = mergeQuestions(state, [answeredAs(before), answeredAs(WEB), NEVER]);
+    expect(places(state)).toEqual(['never:waiting', 'data-storage:answered', 'web-app:answered']);
+    expect(at(state)).toEqual([1, 3]);
+  });
+
+  it('new questions, withdrawn ones and ones answered elsewhere keep the count and the list together', () => {
+    let state = jumpTo(createDeck([DATA, NEVER, FOURTH]), 'never');
+    state = mergeQuestions(state, [DATA, WEB, NEVER, FOURTH]);
+    expect(at(state)).toEqual([3, 4]);
+    state = mergeQuestions(state, [{ ...DATA, status: 'withdrawn' }, WEB, NEVER, FOURTH]);
+    expect(at(state)).toEqual([2, 3]);
+    state = mergeQuestions(state, [{ ...DATA, status: 'withdrawn' }, WEB, NEVER, answeredAs(FOURTH)]);
+    expect(places(state)).toEqual(['web-app:waiting', 'never:waiting', 'fourth:answered']);
+    // Taken back while shown: it keeps its place until the owner moves on.
+    state = mergeQuestions(state, [{ ...DATA, status: 'withdrawn' }, WEB, { ...NEVER, status: 'withdrawn' }, answeredAs(FOURTH)]);
+    expect([places(state), at(state)]).toEqual([['web-app:waiting', 'never:gone', 'fourth:answered'], [2, 3]]);
+    expect(places(jumpTo(state, 'web-app'))).toEqual(['web-app:waiting', 'fourth:answered']);
+  });
+
+  it('opens an answer as Change does, keeps a change half made, and comes back to the card left', () => {
+    const answered = lockIn(createDeck(FOUR));
+    const changing = chooseNumber(jumpTo(setNote(answered, 'web note'), 'data-storage'), 2);
+    expect(deckScreen(changing)).toMatchObject({ kind: 'card', mode: 'change', position: 1, total: 4 });
+    const away = jumpTo(changing, 'never');
+    expect([away.editing, shownKey(away)]).toEqual([null, 'never']);
+    const again = jumpTo(away, 'data-storage');
+    expect(draftFor(again, DATA).choice).toBe('local');
+    const saved = lockIn(again);
+    expect(shownKey(saved)).toBe('never');
+    expect(draftFor(saved, WEB).note).toBe('web note');
+    expect(saved.answeredHere.map((entry) => entry.answer)).toEqual([{ kind: 'option', optionId: 'local' }]);
+  });
+
+  it('keeps the answered card the deck was opened at in the list after a jump away', () => {
+    const state = createDeck([answeredAs(DATA), WEB, NEVER], {}, {}, 'data-storage');
+    expect(at(state)).toEqual([1, 3]);
+    const away = jumpTo(chooseNumber(state, 3), 'never');
+    expect(places(away)).toEqual(['data-storage:answered', 'web-app:waiting', 'never:waiting']);
+    expect(draftFor(jumpTo(away, 'data-storage'), DATA).choice).toBe('paper');
+  });
+
+  it('a board approved while the deck is up opens again to read only, and moving on leaves it behind', () => {
+    const approved = mergeQuestions(createDeck([DATA, BOARD], {}, {}, 'layout'), [DATA, answeredAs(BOARD)]);
+    expect(deckScreen(approved)).toMatchObject({ mode: 'ask', gone: { kind: 'answered' } });
+    const next = skipGone(approved);
+    expect(shownKey(next)).toBe('data-storage');
+    const reading = jumpTo(next, 'layout');
+    expect(deckScreen(reading)).toMatchObject({ kind: 'card', mode: 'read', gone: null, position: 2, total: 2 });
+    expect(shownKey(cancelChange(reading))).toBe('data-storage');
+    // Straight from the approved board to another answer: it is not come back to.
+    const other = mergeQuestions(createDeck([DATA, WEB, BOARD], {}, {}, 'layout'), [answeredAs(DATA), WEB, answeredAs(BOARD)]);
+    expect(shownKey(cancelChange(jumpTo(other, 'data-storage')))).toBe('web-app');
   });
 });

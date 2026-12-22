@@ -74,7 +74,7 @@ function deckDouble() {
   const mount: PlanDeckMount = (root, options) => {
     mounts.push({ root, options });
     root.append(Object.assign(document.createElement('div'), { className: 'deck-double' }));
-    return { update, destroy, drafts, notices, asked };
+    return { update, destroy, drafts, notices, asked, sending: vi.fn() };
   };
   return { mount, mounts, update, destroy };
 }
@@ -2915,7 +2915,7 @@ describe('the deck on the Plan room page', () => {
     expect([...layer.querySelectorAll('.plan-deck__sum-answer')].map((node) => node.textContent)).toEqual(['A shared account', 'A shared account', 'Emailed link · kept']);
     // Change reopens the first answer; another choice is recorded on it.
     await press('Change', 0);
-    expect(layer.querySelector('.plan-deck__head .lbl')!.textContent).toBe('Changing your answer');
+    expect(layer.querySelector('.plan-deck__head .lbl')!.textContent).toBe('Question 1 of 3 · Changing your answer');
     layer.querySelector<HTMLButtonElement>('[data-choice="local"]')!.click();
     await press('Lock it in');
     expect(h.client.answer).toHaveBeenLastCalledWith(PLAN, 'data-storage', { answer: { kind: 'option', optionId: 'local' }, note: null, cardRevision: 1 });
@@ -4691,5 +4691,83 @@ describe('BUILD\'s layout on PLAN (owner 2026-12-20)', () => {
     expect([h.forYouRoot.nextElementSibling === h.root, panes.contains(h.forYouRoot), document.activeElement === act]).toEqual([true, false, true]);
     resize(true);
     expect([h.forYouRoot.nextElementSibling === h.$('#plan-doc'), document.activeElement === act]).toEqual([true, true]);
+  });
+});
+
+describe('moving between the questions on the Plan page (#820)', () => {
+  const boardCard = (key: string, seq: number, asked: string): PlanViewQuestionJson => card(key, seq, {
+    card: {
+      kind: 'options', question: asked, context: 'Look.', tag: null,
+      options: [{ id: 'list', label: 'A list', consequence: 'One row each.' }, { id: 'grid', label: 'A grid', consequence: 'Cards.' }],
+      recommendedOption: 'list', recommendation: 'A list.', keep: null, board: { releases: [] },
+    },
+  });
+  const withCards = (h: ReturnType<typeof harness>, questions: readonly PlanViewQuestionJson[]): void => {
+    h.views.set(PLAN, { ...h.views.get(PLAN)!, questions: [...questions] });
+  };
+  const LAYOUT = boardCard('layout', 1, 'Which layout?');
+  const COLOR = boardCard('color', 2, 'Which color?');
+  const TYPE = boardCard('type', 3, 'Which type?');
+
+  it('FOR YOU\'s "more questions" row, and its link, open the deck at the first question with no row of its own', async () => {
+    const pressed = deckDouble();
+    const h = harness({ mountDeck: pressed.mount });
+    withCards(h, [LAYOUT, COLOR, TYPE]);
+    await h.view.start();
+    h.view.setOwnerRows(ownerRowsOf(boardPlanOf(h.views.get(PLAN)!)));
+    const row = h.fyRow('questions')!;
+    expect(row.textContent).toContain('Margo has 2 more questions');
+    row.querySelector<HTMLButtonElement>('.plan-fy__act')!.click();
+    expect(pressed.mounts.map((mount) => mount.options.startAt)).toEqual(['color']);
+    document.body.replaceChildren();
+
+    const linked = deckDouble();
+    const from = harness({ mountDeck: linked.mount, deckAsked: true });
+    withCards(from, [LAYOUT, COLOR, TYPE]);
+    await from.view.start();
+    expect(linked.mounts.map((mount) => mount.options.startAt)).toEqual(['color']);
+  });
+
+  it('keeps a board\'s choice, note and words for another take across a jump, and stays on a board while it is sent', async () => {
+    const h = harness({ mountDeck: mountPlanDeck, cardAsked: 'layout' });
+    withCards(h, [LAYOUT, COLOR]);
+    await h.view.start();
+    await h.settle();
+    const layer = h.$('#plan-deck-layer');
+    const asked = (): string | null => layer.querySelector('.plan-deck__question')!.textContent;
+    const dot = (index: number): HTMLButtonElement => layer.querySelectorAll<HTMLButtonElement>('.plan-deck__dot')[index]!;
+    const field = <T extends HTMLElement>(name: string): T => layer.querySelector<T>(`.plan-board__${name}`)!;
+    const write = (node: HTMLInputElement | HTMLTextAreaElement, words: string): void => {
+      node.value = words;
+      node.dispatchEvent(new Event('input', { bubbles: true }));
+    };
+    layer.querySelectorAll<HTMLButtonElement>('.plan-board__pick')[1]!.click();
+    write(field<HTMLTextAreaElement>('note'), 'Easier for Sam.');
+    write(field<HTMLInputElement>('ask-box'), 'A darker one');
+    dot(1).click();
+    expect(asked()).toBe('Which color?');
+    expect(field<HTMLInputElement>('ask-box').value).toBe('');
+    dot(0).click();
+    expect(asked()).toBe('Which layout?');
+    expect([field<HTMLTextAreaElement>('note').value, field<HTMLInputElement>('ask-box').value]).toEqual(['Easier for Sam.', 'A darker one']);
+    expect(layer.querySelectorAll('.plan-board__pick')[1]!.getAttribute('aria-checked')).toBe('true');
+
+    // The words are on their way: no other question comes up until they are.
+    let sent: () => void = () => undefined;
+    const say = h.client.say.getMockImplementation()!;
+    h.client.say.mockImplementationOnce(async (...args) => {
+      await new Promise<void>((done) => { sent = done; });
+      return say(...args);
+    });
+    field<HTMLButtonElement>('ask').click();
+    await h.settle();
+    dot(1).click();
+    expect([asked(), dot(1).getAttribute('aria-disabled')]).toEqual(['Which layout?', 'true']);
+    sent();
+    await h.settle();
+    dot(1).click();
+    expect(asked()).toBe('Which color?');
+    dot(0).click();
+    expect(field<HTMLInputElement>('ask-box').value).toBe('');
   });
 });
