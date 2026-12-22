@@ -3346,7 +3346,7 @@ per intake id never fills with a plan's past. The plan's newest
 the newest one that had started before it, and the newest merged one unless
 a merged take-out removed it, so that binning a started follow-up leaves
 the merged work as the next base; and, while a kept hand-over waits, the
-unmerged ones it names, however they ended, so its status can say what it
+ones it names, however they ended, so its status can say what it
 waits on (entry, identity, title, what it waits on; never the briefing, which intake's record of that approval
 keeps). The build view and the next approval read only that event and
 those entries' rows, so they take as long after 500 approvals as after 5,

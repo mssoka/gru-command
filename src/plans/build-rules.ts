@@ -457,7 +457,7 @@ export function approvalEffect(facts: BuildFacts, ticked: ReadonlySet<string>, c
     ...inOrder(new Set(tickedBuild)).filter((key) => tickKind(facts, key) !== 'build' && facts.standing.get(key)?.amend !== true).map((key) => ({ key, verb: 'hands over again' })),
     ...facts.dropped.filter((heist) => !heist.started).map((heist) => ({ key: heist.key, verb: 'cancels' })),
     ...facts.dropped.filter((heist) => heist.started && takeOuts.includes(heist.key)).map((heist) => ({ key: heist.key, verb: 'takes out' })),
-    ...facts.dropped.filter((heist) => heist.changeWaits === true && !takeOuts.includes(heist.key)).map((heist) => ({ key: heist.key, verb: 'cancels', change: true as const })),
+    ...facts.dropped.filter((heist) => heist.changeWaits === true).map((heist) => ({ key: heist.key, verb: 'cancels', change: true as const })),
   ];
   for (const { key, verb, change } of gone) {
     const movers = byKey.has(key) ? moversOf(facts, key) : facts.dropped.find((heist) => heist.key === key)!.moves.filter((other) => byKey.has(other));

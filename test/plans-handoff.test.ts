@@ -14,7 +14,7 @@ import { LedgerDb } from '../src/ledger/db.js';
 import { blueprintMarkdown, BLUEPRINT_SECTION_MAX_CHARS, parseBlueprintDocument, type BlueprintDocument } from '../src/plans/blueprint-doc.js';
 import { dashedHeistSteps, markdownLiteral } from '../src/plans/build-plan.js';
 import { approvalLimits, buildPlanSha256 } from '../src/plans/build-handoff.js';
-import { approvalEffect, buildFactsOf, canApprove, heldHeists } from '../src/plans/build-rules.js';
+import { approvalEffect, buildFactsOf, canApprove, firstTicks, heldHeists } from '../src/plans/build-rules.js';
 import type { BuildView } from '../src/plans/build-status-types.js';
 import { createBuildStatusReader } from '../src/plans/build-status-reader.js';
 import {
@@ -2068,6 +2068,37 @@ describe('changes after building started (#693 step 6)', () => {
     expect(f.newest('live-updates').prerequisites).toEqual([{ id: f.newest('one-list').id, milestone: 'merged' }]);
     expect((await f.read()).dropped).toEqual([expect.not.objectContaining({ changeWaits: true })]);
     f.dispose();
+  });
+
+  it('opens a stopped heist ticked, on the page and in the summary, when it waits on the change of a dropped heist (#817)', async () => {
+    const h = await fixture();
+    const list = { key: 'shared-list', title: 'Shared list', goal: 'One list.', verify: 'Both phones show it.', covers: ['R1'], after: [] };
+    const rest = { key: 'live-updates', title: 'Live updates', goal: 'Changes arrive.', verify: 'They arrive.', covers: ['R2', 'R3', 'R4'], after: ['shared-list'], because: 'it uses the list' };
+    const version = (...heists: Record<string, unknown>[]) => (doc: Record<string, unknown>): Record<string, unknown> => ({ ...doc, build: { heists } });
+    const planId = h.agreedPlan(REPO, version(list, rest)(pantryPalAgreedDocument()));
+    const ok = async (selected: readonly string[]): Promise<void> => {
+      const reply = await h.approve(planId, selected);
+      expect(reply.status, JSON.stringify(reply.body)).toBe(200);
+    };
+    await ok(['shared-list', 'live-updates']);
+    const [first, live] = [entriesFor(h, 'shared-list')[0]!, entriesFor(h, 'live-updates')[0]!];
+    start(h, { ...first, title: 'Shared list' });
+    start(h, { ...live, title: 'Live updates' });
+    writeVersion(h, planId, version({ ...list, goal: 'One list on a server.' }, { ...rest, goal: 'Changes arrive at once.' }));
+    await ok(['shared-list', 'live-updates']);
+    // Live updates' first work is binned, so its waiting change can't start;
+    // then the plan drops Shared list, whose own change waits too.
+    h.db.handle.prepare("UPDATE jobs SET status = 'binned' WHERE id = ?").run(live.id);
+    writeVersion(h, planId, (doc) => { const { because: _because, ...alone } = rest; return version({ ...alone, covers: ['R1', 'R2', 'R3', 'R4'], after: [] })(doc); });
+    const view = await h.buildView(planId) as unknown as BuildView;
+    const { plan, blueprint } = h.ledger.getPlanView(planId);
+    if (blueprint?.format !== 2) throw new Error('expected a Blueprint document');
+    const facts = buildFactsOf(blueprint.document.build!, view, true);
+    expect(view.heists[0]).toMatchObject({ key: 'live-updates', handover: 'failed' });
+    expect([...firstTicks(facts)]).toEqual(['live-updates']);
+    const reader = createBuildStatusReader({ ledger: h.ledger, repoPath: h.repos.pathOf, workflow: () => h.intake.workflow() });
+    expect([canApprove(facts, { agreed: true, repo: true }), reader.status(plan)!.summary.approvable]).toEqual([true, true]);
+    reader.dispose();
   });
 
   it('offers the Blueprint\'s copy again when its job ended without a merge, and asks for no approval by itself (#817)', async () => {

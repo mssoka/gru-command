@@ -883,8 +883,8 @@ export function createBuildHandoff(options: BuildHandoffOptions): BuildHandoff {
    * follow-up changes), and the newest merged one, which still stands when
    * that follow-up is binned (#817); a heist no longer in the plan only while
    * one of its hand-overs is alive. And whatever a kept entry that still
-   * waits names, of any heist and however it ended, while it is not merged:
-   * the status says what that entry waits on. */
+   * waits names, of any heist and however it ended: the status says what
+   * that entry waits on. */
   function keptAfter(state: BuildState, cancelled: ReadonlySet<string>, added: readonly PlanHandOver[], inPlan: ReadonlySet<string>): readonly PlanHandOver[] {
     const all = [
       ...state.handed.filter((item) => !cancelled.has(item.entryId)),
@@ -911,11 +911,10 @@ export function createBuildHandoff(options: BuildHandoffOptions): BuildHandoff {
       }
     }
     // One pass is enough: an entry kept only here has ended (or this approval
-    // cancels it), so nothing reads what it waited on. Merged work is no wait,
-    // and may be work a take-out removed.
+    // cancels it), so nothing reads what it waited on.
     for (const item of all) {
       if (!keep.has(item.entryId) || item.dead || item.started) continue;
-      for (const other of state.handed) if (item.prerequisites.includes(other.entryId) && jobOf(other) !== 'merged') keep.add(other.entryId);
+      for (const other of state.handed) if (item.prerequisites.includes(other.entryId)) keep.add(other.entryId);
     }
     return [...state.handed, ...added].filter((item) => keep.has(item.entryId)).map(({ key, title, entryId, identity, prerequisites, takeOut, approvalId }) => ({ key, title, entryId, identity, prerequisites, ...(takeOut === true ? { takeOut: true } : {}), approvalId }));
   }
