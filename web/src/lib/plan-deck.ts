@@ -573,7 +573,7 @@ export function answerSaved(state: PlanDeckState, question: PlanQuestionJson, an
     busy: null,
     editing: state.editing === question.key ? null : state.editing,
     answeredHere: answers,
-    drafts: without(state.drafts, question.key),
+    drafts: settledDrafts(state, question, answer, note, 'owner'),
     notices: without(state.notices, question.key),
   };
   return { ...next, current: state.current === question.key || state.current === null ? nextAfter(deckPlaces(next), question.key) : state.current };
@@ -751,6 +751,7 @@ function openChange(
   // they wait there, unless the recorded answer fills that field.
   const ownWords = wrote && (card.kind === 'open' || now.choice === 'change' || recorded.words === '');
   const ownChange = ownWords && now.choice === 'change';
+  const shownWords = ownWords && (card.kind === 'open' || ownChange);
   const draft: CardDraft = {
     ...recorded,
     ...(ownWords ? { words: now.words } : {}),
@@ -764,7 +765,11 @@ function openChange(
   const text = [
     ...(lost === undefined ? [] : [lost.text]),
     by === 'planner' ? `${PLANNER_NAME} recorded your answer from the conversation: ${says}.` : `This card was answered somewhere else: ${says}.`,
-    ...(ownNote || ownWords ? ['What you typed is still here: lock it in to change that answer.'] : []),
+    // Only what Lock it in would send is said to go with it.
+    ...(shownWords ? ['Your own answer is still here: lock it in to change that one.'] : []),
+    ...(ownNote && !boxIsNote(card) ? [`Your question is still in the box: Ask ${PLANNER_NAME} sends it.`] : []),
+    ...(ownNote && boxIsNote(card) ? [shownWords ? 'Your note goes with it.' : 'Your note is still here: lock it in to send it with the answer chosen here.'] : []),
+    ...(ownWords && !shownWords ? [`Your words “${now.words.trim()}” wait under “${card.kind === 'keep' ? 'Change it' : 'Change the plan'}”: choose it to send them.`] : []),
     ...(ownNote && recorded.note !== '' ? [`The note on that answer is: “${recorded.note}”`] : []),
     ...(wrote && !ownWords ? [`Your words “${now.words.trim()}” were replaced by that answer.`] : []),
     ...(picked ? ['Your earlier pick was replaced by that answer.'] : []),
@@ -772,23 +777,41 @@ function openChange(
   return { drafts, notices: { ...state.notices, [key]: { tone: 'info', text, code: null, cardRevision: question.cardRevision } } };
 }
 
-/** Change: reopen an answer, filled in as it was answered, or as the owner
- * left a change they began. */
-export function startChange(state: PlanDeckState, key: string): PlanDeckState {
+/** The answer the deck knows a card by: given in this sitting, else the one
+ * on record. */
+function answerOf(state: PlanDeckState, key: string): { readonly question: PlanQuestionJson; readonly answer: PlanAnswerJson; readonly note: string | null; readonly by: PlanAnswererJson | null } | null {
   const entry = answeredHere(state, key);
   const question = find(state, key) ?? entry?.question;
   const answer = entry?.answer ?? question?.answer ?? null;
-  if (question === undefined || answer === null || state.busy !== null) return state;
-  const opened = entry === undefined
-    ? openChange(state, question, answer, question.note, question.answeredBy)
-    : openChange(state, question, answer, entry.note, 'owner');
-  return { ...state, ...opened, editing: key };
+  if (question === undefined || answer === null) return null;
+  return entry === undefined ? { question, answer, note: question.note, by: question.answeredBy } : { question, answer, note: entry.note, by: 'owner' };
+}
+
+/** The drafts once a card's answer is settled: its draft goes. A question
+ * still in an open card's box was no part of the answer, so it stays with
+ * the answer as it stands, for when the owner opens it again (#820). */
+function settledDrafts(state: PlanDeckState, question: PlanQuestionJson, answer: PlanAnswerJson, note: string | null, by: PlanAnswererJson | null): PlanDeckState['drafts'] {
+  const drafts = without(state.drafts, question.key);
+  if (boxIsNote(question.card)) return drafts;
+  const draft = draftFor(state, question);
+  if (draft.note.trim() === '' || draft.note === filledFor(question, draft.changing).note) return drafts;
+  return { ...drafts, [question.key]: { ...draftFromAnswer(question, answer, note, answerOnRecord(answer, note, by)), note: draft.note } };
+}
+
+/** Change: reopen an answer, filled in as it was answered, or as the owner
+ * left a change they began. */
+export function startChange(state: PlanDeckState, key: string): PlanDeckState {
+  const known = answerOf(state, key);
+  if (known === null || state.busy !== null) return state;
+  return { ...state, ...openChange(state, known.question, known.answer, known.note, known.by), editing: key };
 }
 
 /** Keep the answer as it was and go back. */
 export function cancelChange(state: PlanDeckState): PlanDeckState {
   if (state.editing === null || state.busy !== null) return state;
-  const next = { ...state, editing: null, drafts: without(state.drafts, state.editing), notices: without(state.notices, state.editing) };
+  const known = answerOf(state, state.editing);
+  const drafts = known === null ? without(state.drafts, state.editing) : settledDrafts(state, known.question, known.answer, known.note, known.by);
+  const next = { ...state, editing: null, drafts, notices: without(state.notices, state.editing) };
   // Change was opened from the end screen: a card Margo asked meanwhile is
   // up next, not hidden behind "Deck cleared".
   return next.current === null ? { ...next, current: nextAfter(deckPlaces(next), state.editing) } : next;

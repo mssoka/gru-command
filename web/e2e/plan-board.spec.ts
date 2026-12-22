@@ -796,6 +796,87 @@ test('from the middle, Park it goes on to the next board; nothing moves while an
   await expect(dots.first()).toHaveAttribute('aria-disabled', 'false');
 });
 
+test('Tab from the card goes to its first control, and round the deck without leaving it: an open card with and without pictures, and a board', async ({ page, request }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  await pair(page);
+  const planId = await withBoard(page, request);
+  // Two open cards beside the board, one with a picture of the board's.
+  await page.route(`**/api/plans/${planId}`, async (route) => {
+    if (route.request().method() !== 'GET') return route.fallback();
+    const response = await route.fetch();
+    const view = (await response.json()) as { questions: Record<string, unknown>[] };
+    const from = view.questions.find((question) => question['key'] === 'board-layout')!;
+    const pictures = (from['card'] as { options: { pictures: string[] }[] }).options[0]!.pictures;
+    const card = { kind: 'open', question: 'Is there anything it must never do?', context: 'One line is enough.', tag: null, options: [], recommendedOption: null, recommendation: null, keep: null };
+    return route.fulfill({ response, json: { ...view, questions: [
+      ...view.questions, { ...from, key: 'open-plain', seq: 101, card }, { ...from, key: 'open-pictured', seq: 102, card: { ...card, pictures } },
+    ] } });
+  });
+  const sent: unknown[] = [];
+  await page.route(`**/api/plans/${planId}/questions/*/answer`, async (route) => {
+    sent.push([route.request().url().split('/').at(-2), route.request().postDataJSON()]);
+    await route.fulfill({ status: 409, json: { error: 'not in this test', code: 'question_closed' } });
+  });
+  await page.goto(`/plan/${planId}?card=board-layout&board=1`);
+  const layer = page.locator('#plan-deck-layer');
+  const card = layer.locator('.plan-deck__card');
+  const dots = layer.locator('.plan-deck__dot');
+  const keys = layer.locator('.plan-deck__keys');
+  await expect(dots).toHaveCount(3);
+  /** Where the focus is: in the deck or not, on the card or not, and which control. */
+  const focus = (): Promise<{ deck: boolean; card: boolean; at: string }> => page.evaluate(() => {
+    const active = document.activeElement as HTMLElement;
+    const all = [...document.querySelectorAll('.plan-deck *')];
+    return { deck: active.closest('.plan-deck') !== null, card: active.closest('.plan-deck__card') !== null, at: `${all.indexOf(active)} ${active.className}` };
+  });
+  /** From the card, press `key` until the first stop comes round again. */
+  const round = async (key: 'Tab' | 'Shift+Tab'): Promise<string[]> => {
+    await card.focus();
+    const stops: string[] = [];
+    for (let index = 0; index < 60; index += 1) {
+      await page.keyboard.press(key);
+      const now = await focus();
+      expect(now.deck, `${key} ${index}: ${now.at}`).toBe(true);
+      if (index === 0) expect(now.card, `the first ${key}`).toBe(key === 'Tab');
+      if (stops[0] === now.at) return stops;
+      expect(stops, `${key} ${index}`).not.toContain(now.at);
+      stops.push(now.at);
+    }
+    throw new Error(`${key} never came round: ${stops.join(', ')}`);
+  };
+  for (const [index, key] of ['board-layout', 'open-plain', 'open-pictured'].entries()) {
+    await dots.nth(index).click();
+    await expect(card).toHaveAttribute('data-key', key);
+    const forward = await round('Tab');
+    const order = forward.map((stop) => Number(stop.split(' ')[0]));
+    // One round in the page's own order, from the card's first control.
+    const cut = order.indexOf(Math.min(...order));
+    expect([...order.slice(cut), ...order.slice(0, cut)], key).toEqual([...order].sort((a, b) => a - b));
+    expect([...(await round('Shift+Tab'))].reverse(), key).toEqual(forward);
+  }
+
+  // As the line and the announcement say: Tab to the answer, then Ctrl+Enter.
+  const answer = layer.locator('.plan-deck__words textarea');
+  for (const [index, key] of [[1, 'open-plain'], [2, 'open-pictured']] as const) {
+    await dots.nth(index).focus();
+    await page.keyboard.press('Enter');
+    await expect(card).toHaveAttribute('data-key', key);
+    await expect(card).toBeFocused();
+    await expect(keys).toContainText('Tab to your answer, then Ctrl or Cmd+Enter locks it in');
+    await page.keyboard.press('Enter');
+    await expect(layer.locator('.plan-deck__live')).toHaveText('Not locked in. Tab to your answer, then Ctrl or Cmd+Enter locks it in.');
+    await page.keyboard.press('Tab');
+    if (key === 'open-plain') await expect(answer).toBeFocused();
+    for (let press = 0; press < 6 && !(await answer.evaluate((node) => node === document.activeElement)); press += 1) await page.keyboard.press('Tab');
+    await expect(answer).toBeFocused();
+    await page.keyboard.type(`No ads, ${key}.`);
+    await page.keyboard.press('Control+Enter');
+    await expect.poll(() => sent.at(-1)).toMatchObject([key, { answer: { kind: 'text', text: `No ads, ${key}.` } }]);
+    await expect(dots.first()).toHaveAttribute('aria-disabled', 'false');
+  }
+});
+
 /** The plan as the page reads it, with plain questions added up to `count`. */
 async function manyQuestions(page: Page, planId: string, count: number): Promise<void> {
   await page.route(`**/api/plans/${planId}`, async (route) => {

@@ -437,7 +437,10 @@ time:
   When Margo (or another page) answers a card the owner had written on, its
   dot opens the recorded answer with the owner's own note, and their words
   where they still have a field, to be locked in as a change; a line says
-  what was recorded. A pick, or words with no field left, give way, and the
+  what was recorded, and what **Lock it in** would send of the rest (words
+  left under "Change it" have to be chosen). A question in an open card's
+  box is no part of the answer: only **Ask Margo** sends it, and it stays in
+  the box when the answer is locked in or kept. A pick, or words with no field left, give way, and the
   line says so (words are quoted).
 - **One box, Add context or ask.** Words in it go with the answer as its
   note when the card is locked in; **Ask Margo first** sends them instead as
@@ -454,7 +457,8 @@ time:
   after card. After a move made with the keyboard (Previous, Next, a dot,
   Next card, Park it, Change, Keep my answer) Enter does not lock the card
   reached until the owner does something on it: another key, a press, or the
-  focus on one of its controls. The keys line says how to lock it meanwhile,
+  focus on one of its controls. Tab from the card goes to its first
+  control, Shift+Tab to the last one before it. The keys line says how to lock it meanwhile,
   and an Enter that locked nothing says so aloud.
 - **The end screen** lists every answer of the sitting, each with
   **Change**, which reopens the card at its current wording. Answers wake

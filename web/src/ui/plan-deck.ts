@@ -376,15 +376,18 @@ class PlanDeck implements PlanDeckHandle {
       return;
     }
     const noCall = screen.kind === 'card' && screen.question.card.kind === 'conflict' && screen.question.card.recommendedOption === null;
-    const lock = this.enterWaits && screen.kind === 'card' && screen.gone === null ? this.wayToLock(screen.question) : 'number keys choose · Enter locks it in';
-    this.keys.textContent = `Keys: ${lock} · C adds context or asks${noCall ? '' : ` · M leaves it to ${PLANNER_NAME}`}`;
+    const live = screen.kind === 'card' && screen.gone === null ? screen.question : null;
+    const open = live !== null && live.card.kind === 'open';
+    const lock = live !== null && this.enterWaits ? this.wayToLock(live)
+      : open ? 'Ctrl or Cmd+Enter in your answer locks it in' : 'number keys choose · Enter locks it in';
+    this.keys.textContent = `Keys: ${lock} · ${open ? `C asks ${PLANNER_NAME}` : 'C adds context or asks'}${noCall ? '' : ` · M leaves it to ${PLANNER_NAME}`}`;
   }
 
   /** How the keyboard locks a card in while Enter alone does not. */
   private wayToLock(question: PlanQuestionJson): string {
     return choicesOf(question.card).length > 0
       ? 'choose with a number key, then Enter locks it in'
-      : 'Tab goes to your answer, then Ctrl or Cmd+Enter locks it in';
+      : 'Tab to your answer, then Ctrl or Cmd+Enter locks it in';
   }
 
   /** The owner did something on the card: Enter locks it in again. */
@@ -421,8 +424,15 @@ class PlanDeck implements PlanDeckHandle {
       return;
     }
     if (!nodes.includes(active)) {
+      // The card itself, where a move puts the focus: on to its own first
+      // control, or back to the last one before it.
+      const beside = active === this.stage.querySelector('.plan-deck__card')
+        ? event.shiftKey
+          ? nodes.filter((node) => (active.compareDocumentPosition(node) & Node.DOCUMENT_POSITION_PRECEDING) !== 0).at(-1)
+          : nodes.find((node) => active.contains(node))
+        : undefined;
       event.preventDefault();
-      (event.shiftKey ? last : first).focus();
+      (beside ?? (event.shiftKey ? last : first)).focus();
       return;
     }
     if (!event.shiftKey && active === last) {

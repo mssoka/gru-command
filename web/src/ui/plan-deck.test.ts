@@ -1021,7 +1021,7 @@ describe('Enter never answers a card by accident (#820)', () => {
   it('an open card says the way to its answer; one opened by a mouse click takes Enter as usual', async () => {
     const { onAnswer } = mount([DATA, WEB, NEVER]);
     click(document.querySelectorAll<HTMLElement>('.plan-deck__dot')[2]!, 0);
-    expect(keys()).toBe('Keys: Tab goes to your answer, then Ctrl or Cmd+Enter locks it in · C adds context or asks · M leaves it to Margo');
+    expect(keys()).toBe('Keys: Tab to your answer, then Ctrl or Cmd+Enter locks it in · C asks Margo · M leaves it to Margo');
     click(document.querySelectorAll<HTMLElement>('.plan-deck__dot')[1]!, 1);
     press('Enter');
     await settle();
@@ -1037,7 +1037,7 @@ describe('Enter never answers a card by accident (#820)', () => {
     // On a card taken back Enter goes on, and the next Enter answers nothing.
     press('Enter');
     expect(shownQuestion()).toBe('Is there anything this must never do?');
-    expect(q('.plan-deck__keys').textContent).toContain('Tab goes to your answer');
+    expect(q('.plan-deck__keys').textContent).toContain('Tab to your answer');
     click(document.querySelectorAll<HTMLElement>('.plan-deck__dot')[1]!, 1);
     press('Enter');
     await settle();
@@ -1067,5 +1067,52 @@ describe('Enter never answers a card by accident (#820)', () => {
     press('Enter');
     await settle();
     expect(onAnswer).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('Tab from the card itself (#820)', () => {
+  const tab = (shiftKey = false): Element | null => {
+    press('Tab', document.activeElement!, { shiftKey });
+    return document.activeElement;
+  };
+
+  it('goes to the card\'s first control, on an open card its answer; Shift+Tab to the last one before the card', async () => {
+    const { onAnswer } = mount([DATA, NEVER]);
+    const last = [...document.querySelectorAll<HTMLElement>('.plan-deck__dot')].at(-1)!;
+    last.focus();
+    last.dispatchEvent(new MouseEvent('click', { bubbles: true, detail: 0 }));
+    expect(document.activeElement).toBe(q('.plan-deck__card'));
+    press('Enter');
+    expect(q('.plan-deck__live').textContent).toBe('Not locked in. Tab to your answer, then Ctrl or Cmd+Enter locks it in.');
+    expect(tab()).toBe(q('.plan-deck__words textarea'));
+    // The line is true on the answer too: Enter alone is a new line there.
+    expect(q('.plan-deck__keys').textContent).toBe('Keys: Ctrl or Cmd+Enter in your answer locks it in · C asks Margo · M leaves it to Margo');
+    type(q<HTMLTextAreaElement>('.plan-deck__words textarea'), 'no ads');
+    press('Enter', document.activeElement!, { ctrlKey: true });
+    await settle();
+    expect(onAnswer).toHaveBeenCalledWith(NEVER, { kind: 'text', text: 'no ads' }, null);
+  });
+
+  it('with pictures on an open card Tab goes to them first, and the keys line promises no more than the way', () => {
+    const figure = (): HTMLElement => {
+      const box = document.createElement('div');
+      box.innerHTML = '<button type="button" class="larger">Larger</button>';
+      return box;
+    };
+    mount([DATA, { ...NEVER, card: { ...NEVER.card, pictures: ['shelf@1'] } }], { figure });
+    const last = [...document.querySelectorAll<HTMLElement>('.plan-deck__dot')].at(-1)!;
+    last.dispatchEvent(new MouseEvent('click', { bubbles: true, detail: 0 }));
+    expect(q('.plan-deck__keys').textContent).toBe('Keys: Tab to your answer, then Ctrl or Cmd+Enter locks it in · C asks Margo · M leaves it to Margo');
+    expect(tab()).toBe(q('.larger'));
+    expect(q('.plan-deck__keys').textContent).toContain('Ctrl or Cmd+Enter in your answer locks it in');
+  });
+
+  it('Shift+Tab leaves the card for the last dot, and a card with choices starts at the chosen one', () => {
+    mount([DATA, NEVER]);
+    const dots = [...document.querySelectorAll<HTMLElement>('.plan-deck__dot')];
+    q('.plan-deck__card').focus();
+    expect(tab(true)).toBe(dots.at(-1));
+    q('.plan-deck__card').focus();
+    expect(tab()).toBe(q('.plan-deck__tile--on'));
   });
 });

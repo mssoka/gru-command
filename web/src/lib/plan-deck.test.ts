@@ -860,7 +860,7 @@ describe('moving between the questions (#820)', () => {
       const hers = recorded(NEVER, { kind: 'text', text: 'hers' });
       const state = jumpTo(mergeQuestions(typed, [hers, FOURTH]), 'never');
       expect(draftFor(state, hers)).toMatchObject({ words: 'my long answer', note: 'my question' });
-      const line = 'Margo recorded your answer from the conversation: hers. What you typed is still here: lock it in to change that answer.';
+      const line = 'Margo recorded your answer from the conversation: hers. Your own answer is still here: lock it in to change that one. Your question is still in the box: Ask Margo sends it.';
       expect(state.notices['never']).toMatchObject({ tone: 'info', text: line });
       // There on coming back, with its line; and in a deck opened at the card.
       const again = jumpTo(jumpTo(state, 'fourth'), 'never');
@@ -881,10 +881,67 @@ describe('moving between the questions (#820)', () => {
       const local = recorded(DATA, { kind: 'option', optionId: 'local' }, 'hers');
       const state = jumpTo(mergeQuestions(picked, [local, WEB]), 'data-storage');
       expect(draftFor(state, local)).toMatchObject({ choice: 'local', note: 'mine' });
-      expect(state.notices['data-storage']?.text).toBe('Margo recorded your answer from the conversation: On each phone. What you typed is still here: lock it in to change that answer. The note on that answer is: “hers” Your earlier pick was replaced by that answer.');
+      expect(state.notices['data-storage']?.text).toBe('Margo recorded your answer from the conversation: On each phone. Your note is still here: lock it in to send it with the answer chosen here. The note on that answer is: “hers” Your earlier pick was replaced by that answer.');
       const only = jumpTo(mergeQuestions(jumpTo(chooseNumber(createDeck([DATA, WEB]), 3), 'web-app'), [local, WEB]), 'data-storage');
       expect(draftFor(only, local)).toMatchObject({ choice: 'local', note: 'hers' });
       expect(only.notices['data-storage']?.text).toBe('Margo recorded your answer from the conversation: On each phone. Your earlier pick was replaced by that answer.');
+    });
+
+    it('says about what is kept only what Lock it in would do with it', () => {
+      const said = (typed: PlanDeckState, answered: PlanQuestionJson): [string, ReturnType<typeof pendingAnswer>, PlanDeckState] => {
+        const state = jumpTo(mergeQuestions(jumpTo(typed, 'fourth'), [answered, FOURTH]), answered.key);
+        return [state.notices[answered.key]!.text.replace(/^Margo recorded your answer from the conversation: [^.]*\. /u, ''), pendingAnswer(state), state];
+      };
+      const hers = recorded(NEVER, { kind: 'text', text: 'hers' });
+      const open = createDeck([NEVER, FOURTH]);
+      const keep = chooseNumber(createDeck([WEB, FOURTH]), 2);
+      const kept = recorded(WEB, { kind: 'keep' });
+      // Open card: the words are the answer; the box only asks.
+      expect(said(setWords(open, 'mine'), hers).slice(0, 2)).toEqual([
+        'Your own answer is still here: lock it in to change that one.', { ok: true, answer: { kind: 'text', text: 'mine' }, note: null },
+      ]);
+      expect(said(setNote(open, 'What does this cost?'), hers).slice(0, 2)).toEqual([
+        'Your question is still in the box: Ask Margo sends it.', { ok: true, answer: { kind: 'text', text: 'hers' }, note: null },
+      ]);
+      // Keep card: words under "Change it", chosen or not, and a note.
+      expect(said(setWords(keep, 'a phone app'), kept).slice(0, 2)).toEqual([
+        'Your own answer is still here: lock it in to change that one.', { ok: true, answer: { kind: 'change', text: 'a phone app' }, note: null },
+      ]);
+      const [line, pending, state] = said(chooseNumber(setWords(keep, 'a phone app'), 1), kept);
+      expect([line, pending]).toEqual([
+        'Your words “a phone app” wait under “Change it”: choose it to send them.', { ok: true, answer: { kind: 'keep' }, note: null },
+      ]);
+      expect(pendingAnswer(chooseNumber(state, 2))).toEqual({ ok: true, answer: { kind: 'change', text: 'a phone app' }, note: null });
+      expect(said(setNote(createDeck([WEB, FOURTH]), 'mine'), kept).slice(0, 2)).toEqual([
+        'Your note is still here: lock it in to send it with the answer chosen here.', { ok: true, answer: { kind: 'keep' }, note: 'mine' },
+      ]);
+      expect(said(setNote(setWords(keep, 'a phone app'), 'mine'), kept).slice(0, 2)).toEqual([
+        'Your own answer is still here: lock it in to change that one. Your note goes with it.', { ok: true, answer: { kind: 'change', text: 'a phone app' }, note: 'mine' },
+      ]);
+    });
+
+    it('a question in an open card\'s box outlives the answer: locked in, left to Margo or kept, it is there on coming back', () => {
+      const typed = jumpTo(setNote(createDeck([NEVER, FOURTH]), 'What does this cost?'), 'fourth');
+      const hers = recorded(NEVER, { kind: 'text', text: 'hers' });
+      const opened = jumpTo(mergeQuestions(typed, [hers, FOURTH]), 'never');
+      const text = { kind: 'text' as const, text: 'hers' };
+      const after = [
+        jumpTo(answerSaved(beginAction(opened, 'never', 'answer'), hers, text, null), 'never'),
+        jumpTo(cancelChange(opened), 'never'),
+        jumpTo(answerSaved(beginAction(setNote(createDeck([NEVER, FOURTH]), 'What does this cost?'), 'never', 'answer'), NEVER, { kind: 'your-call' }, null), 'never'),
+      ];
+      expect(after.map((state) => state.drafts['never']?.note)).toEqual(['What does this cost?', 'What does this cost?', 'What does this cost?']);
+      expect(after.map((state) => state.drafts['never']?.words)).toEqual(['hers', 'hers', '']);
+      // It is the owner's own answer, not one recorded over them: no line.
+      expect(after.map((state) => state.notices['never'])).toEqual([undefined, undefined, undefined]);
+      // Read again from the server, it is still taken up as it was left.
+      const read = mergeQuestions(jumpTo(after[0]!, 'fourth'), [{ ...hers, answeredBy: 'owner' }, FOURTH]);
+      expect(draftFor(jumpTo(read, 'never'), hers).note).toBe('What does this cost?');
+      // Sent, it is gone; a note is part of its answer, and a recorded one is no question.
+      expect(askSent(beginAction(opened, 'never', 'ask'), hers, 'What does this cost?').drafts['never']?.note).toBe('');
+      const noted = setNote(createDeck([WEB, FOURTH]), 'mine');
+      expect(answerSaved(beginAction(noted, 'web-app', 'answer'), WEB, { kind: 'keep' }, 'mine').drafts).toEqual({});
+      expect(cancelChange(createDeck([recorded(NEVER, text, 'said in passing'), FOURTH], {}, {}, 'never')).drafts).toEqual({});
     });
 
     it('says when words are replaced, keeps what a rewording cleared said, and says nothing when nothing was put on the card', () => {
