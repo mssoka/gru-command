@@ -433,6 +433,12 @@ time:
   the owner is back at the card they left. A change left half made is
   there on coming back. A decision board already answered opens to read
   only.
+- **An answer recorded meanwhile never drops the owner's words in silence.**
+  When Margo (or another page) answers a card the owner had written on, its
+  dot opens the recorded answer with the owner's own note, and their words
+  where they still have a field, to be locked in as a change; a line says
+  what was recorded. A pick, or words with no field left, give way, and the
+  line says so (words are quoted).
 - **One box, Add context or ask.** Words in it go with the answer as its
   note when the card is locked in; **Ask Margo first** sends them instead as
   a message about that card (with its `questionKey`), and the card stays
@@ -444,7 +450,12 @@ time:
 - **Keys:** 1–4 choose (on a `keep` card 1 is Keep it and 2 is Change it,
   which opens "What instead?"), Enter locks it in (Ctrl or Cmd+Enter from a
   text box), C opens the box, M answers Your call, Margo. Typing in a field
-  is never a shortcut.
+  is never a shortcut. A held Enter counts once, so it never answers card
+  after card. After a move made with the keyboard (Previous, Next, a dot,
+  Next card, Park it, Change, Keep my answer) Enter does not lock the card
+  reached until the owner does something on it: another key, a press, or the
+  focus on one of its controls. The keys line says how to lock it meanwhile,
+  and an Enter that locked nothing says so aloud.
 - **The end screen** lists every answer of the sitting, each with
   **Change**, which reopens the card at its current wording. Answers wake
   Margo in one coalesced turn per deck: at once when no card is left

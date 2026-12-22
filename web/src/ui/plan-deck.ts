@@ -142,7 +142,7 @@ export interface PlanDeckHandle {
   asked(question: PlanQuestionJson, text: string): void;
   /** A decision board in the deck is sending its approval or question
    * (true), and has settled (false): the page sends for it, and the deck
-   * moves nowhere meanwhile. */
+   * moves nowhere until each one sent has settled. */
   sending(on: boolean): void;
   destroy(): void;
 }
@@ -243,8 +243,12 @@ class PlanDeck implements PlanDeckHandle {
   private shownId = '';
   private boxOpen = false;
   private animating = false;
-  /** A decision board's approval or question is on its way (`sending`). */
-  private boardSends = false;
+  /** A decision board's approvals and questions on their way (`sending`):
+   * a board can send both at once. */
+  private boardSends = 0;
+  /** The owner came to this card with the keyboard and has done nothing on
+   * it yet: Enter, pressed again to go on, must not answer it (#820). */
+  private enterWaits = false;
   private destroyed = false;
   /** The owner has pointed or typed in the deck: their own actions move
    * focus with the card (a click does not focus a button everywhere). */
@@ -269,8 +273,8 @@ class PlanDeck implements PlanDeckHandle {
     const after = el('span', 'plan-deck__glyph', '›');
     after.setAttribute('aria-hidden', 'true');
     this.nextStep.append(' ', after);
-    this.previousStep.addEventListener('click', () => this.stepBy(-1));
-    this.nextStep.addEventListener('click', () => this.stepBy(1));
+    this.previousStep.addEventListener('click', (event) => this.stepBy(-1, event));
+    this.nextStep.addEventListener('click', (event) => this.stepBy(1, event));
     this.nav.append(this.previousStep, this.nextStep, this.dots);
     this.live.setAttribute('role', 'status');
     this.live.setAttribute('aria-live', 'polite');
@@ -281,7 +285,15 @@ class PlanDeck implements PlanDeckHandle {
     top.append(this.title, close, this.nav);
     this.host.append(top, this.stage, this.keys, this.live);
     this.host.addEventListener('pointerdown', () => this.touch(), true);
+    this.stage.addEventListener('pointerdown', () => this.acted());
+    this.stage.addEventListener('focusin', (event) => {
+      if (event.target !== this.parts?.card) this.acted();
+    });
     this.host.addEventListener('keydown', (event) => this.onTab(event), true);
+    this.host.addEventListener('keydown', (event) => {
+      // Held down, Enter would press a button again and again.
+      if (event.key === 'Enter' && event.repeat && event.target instanceof HTMLButtonElement) event.preventDefault();
+    }, true);
     this.host.addEventListener('keydown', (event) => this.onKey(event));
     root.append(this.host);
     this.paintKeys();
@@ -325,7 +337,7 @@ class PlanDeck implements PlanDeckHandle {
   }
 
   sending(on: boolean): void {
-    this.boardSends = on;
+    this.boardSends += on ? 1 : -1;
     if (this.destroyed || this.animating) return;
     this.paint();
   }
@@ -364,9 +376,29 @@ class PlanDeck implements PlanDeckHandle {
       return;
     }
     const noCall = screen.kind === 'card' && screen.question.card.kind === 'conflict' && screen.question.card.recommendedOption === null;
-    this.keys.textContent = noCall
-      ? 'Keys: number keys choose · Enter locks it in · C adds context or asks'
-      : `Keys: number keys choose · Enter locks it in · C adds context or asks · M leaves it to ${PLANNER_NAME}`;
+    const lock = this.enterWaits && screen.kind === 'card' && screen.gone === null ? this.wayToLock(screen.question) : 'number keys choose · Enter locks it in';
+    this.keys.textContent = `Keys: ${lock} · C adds context or asks${noCall ? '' : ` · M leaves it to ${PLANNER_NAME}`}`;
+  }
+
+  /** How the keyboard locks a card in while Enter alone does not. */
+  private wayToLock(question: PlanQuestionJson): string {
+    return choicesOf(question.card).length > 0
+      ? 'choose with a number key, then Enter locks it in'
+      : 'Tab goes to your answer, then Ctrl or Cmd+Enter locks it in';
+  }
+
+  /** The owner did something on the card: Enter locks it in again. */
+  private acted(): void {
+    if (!this.enterWaits) return;
+    this.enterWaits = false;
+    this.paintKeys();
+  }
+
+  /** The owner moved on to another card; `event` is the press that did it.
+   * A click made with the keyboard counts no presses (`detail` 0), so only
+   * a pointer's leaves Enter as it is. */
+  private movedBy(event: MouseEvent | null): void {
+    this.enterWaits = event === null || event.detail === 0;
   }
 
   /** Keep Tab inside the deck: the page behind is inert, and focus lands
@@ -404,7 +436,7 @@ class PlanDeck implements PlanDeckHandle {
 
   /** A card is being sent or is flying off: nothing else is taken. */
   private busy(): boolean {
-    return this.animating || this.boardSends || this.state.busy !== null;
+    return this.animating || this.boardSends > 0 || this.state.busy !== null;
   }
 
   private blocked(): boolean {
@@ -509,7 +541,7 @@ class PlanDeck implements PlanDeckHandle {
     const mark = el('span', 'plan-deck__dot-mark');
     mark.setAttribute('aria-hidden', 'true');
     dot.append(mark);
-    dot.addEventListener('click', () => this.jump(key));
+    dot.addEventListener('click', (event) => this.jump(key, event));
     this.dotOf.set(key, dot);
     return dot;
   }
@@ -559,19 +591,19 @@ class PlanDeck implements PlanDeckHandle {
         described.push(line.id);
         card.append(line);
         const nextCard = button('plan-deck__btn', 'Next card');
-        nextCard.addEventListener('click', () => this.next());
+        nextCard.addEventListener('click', (event) => this.next(event));
         boardActions.push(nextCard);
       } else if (mode === 'read') {
         // Read only: on to the card left, or back to the end screen.
         const waits = deckOrder(this.state).length > 0;
         if (waits || this.state.answeredHere.length > 0) {
           const on = button('plan-deck__btn', waits ? 'Next card' : 'Back to your answers');
-          on.addEventListener('click', () => this.keepAnswer());
+          on.addEventListener('click', (event) => this.keepAnswer(event));
           boardActions.push(on);
         }
       } else if (!(this.options.readOnly?.() ?? false)) {
         const park = button('plan-deck__btn plan-deck__btn--quiet', 'Park it');
-        park.addEventListener('click', () => void this.park());
+        park.addEventListener('click', (event) => void this.park(event));
         boardActions.push(park);
       }
       const host = el('div', 'plan-deck__board');
@@ -609,7 +641,7 @@ class PlanDeck implements PlanDeckHandle {
       described.push(line.id);
       card.append(line);
       const next = button('plan-deck__btn', 'Next card');
-      next.addEventListener('click', () => this.next());
+      next.addEventListener('click', (event) => this.next(event));
       actions.push(next);
     } else {
       if (content.kind === 'options') {
@@ -750,11 +782,11 @@ class PlanDeck implements PlanDeckHandle {
       }
       if (mode === 'change') {
         const keep = button('plan-deck__btn plan-deck__btn--quiet', 'Keep my answer');
-        keep.addEventListener('click', () => this.keepAnswer());
+        keep.addEventListener('click', (event) => this.keepAnswer(event));
         actions.push(keep);
       } else {
         const park = button('plan-deck__btn plan-deck__btn--quiet', 'Park it');
-        park.addEventListener('click', () => void this.park());
+        park.addEventListener('click', (event) => void this.park(event));
         actions.push(park);
         if (this.options.onResearch !== undefined) {
           const research = button('plan-deck__btn plan-deck__btn--quiet plan-deck__research', 'Research this');
@@ -916,7 +948,7 @@ class PlanDeck implements PlanDeckHandle {
       if (entry.note !== null) words.append(el('span', 'plan-deck__note-line', `Your note: ${entry.note}`));
       const change = button('plan-deck__btn plan-deck__btn--quiet', 'Change');
       change.setAttribute('aria-label', `Change your answer to: ${entry.question.card.question}`);
-      change.addEventListener('click', () => this.change(entry.key));
+      change.addEventListener('click', (event) => this.change(entry.key, event));
       row.append(words, change);
       list.append(row);
     });
@@ -1025,6 +1057,10 @@ class PlanDeck implements PlanDeckHandle {
     if (target === null) return;
     // A mounted decision board owns its keys (radios, note, Ask, Approve).
     if (target.closest('.plan-deck__board') !== null) return;
+    // Any key on the card but Enter, Space (it presses Next too) and the
+    // modifiers is the owner at work on it.
+    if (this.stage.contains(target) && !event.metaKey && !event.ctrlKey && !event.altKey
+      && !['Enter', ' ', 'Shift', 'Control', 'Alt', 'Meta', 'CapsLock'].includes(event.key)) this.acted();
     const screen = deckScreen(this.state);
     // On a board card the deck's shortcuts are off even when the focus starts
     // on the card itself: Enter or a number key must never answer a board
@@ -1036,6 +1072,7 @@ class PlanDeck implements PlanDeckHandle {
       const singleLine = target instanceof HTMLInputElement;
       if (!withMod && !singleLine) return;
       event.preventDefault();
+      if (event.repeat) return;
       const askOnly = target.dataset['deckField'] === 'note' && this.parts?.isNote === false;
       void (askOnly ? this.ask() : this.lock());
       return;
@@ -1050,6 +1087,13 @@ class PlanDeck implements PlanDeckHandle {
     const command = this.animating ? null : deckKeyCommand(this.state, event.key);
     if (command === null) return;
     event.preventDefault();
+    // A key held down is one press: it never goes on to answer more cards.
+    if (event.repeat) return;
+    if (command.kind === 'lock' && this.enterWaits && screen.kind === 'card') {
+      const way = this.wayToLock(screen.question);
+      this.announce(`Not locked in. ${way.charAt(0).toUpperCase()}${way.slice(1)}.`);
+      return;
+    }
     this.run(command, target.getAttribute('role') === 'radio');
   }
 
@@ -1077,7 +1121,7 @@ class PlanDeck implements PlanDeckHandle {
         void this.yourCall();
         return;
       case 'next':
-        this.next();
+        this.next(null);
         return;
     }
   }
@@ -1138,7 +1182,7 @@ class PlanDeck implements PlanDeckHandle {
     this.fly(stamp, `${stamp.text}: ${describeAnswer(question.card, answer)}`);
   }
 
-  private async park(): Promise<void> {
+  private async park(event: MouseEvent): Promise<void> {
     const question = this.shownQuestion();
     if (this.blocked() || question === null) return;
     this.state = beginAction(this.state, question.key, 'park');
@@ -1151,6 +1195,7 @@ class PlanDeck implements PlanDeckHandle {
     }
     this.state = parkSaved(this.state, question);
     if (this.destroyed) return;
+    this.movedBy(event);
     this.fly(stampFor(question.card, 'park'), `Parked: ${question.card.question} It comes back at the end of the deck.`);
   }
 
@@ -1220,37 +1265,41 @@ class PlanDeck implements PlanDeckHandle {
     });
   }
 
-  private next(): void {
+  private next(event: MouseEvent | null): void {
     if (this.blocked()) return;
+    this.movedBy(event);
     this.state = skipGone(this.state);
     this.render(true);
   }
 
-  private change(key: string): void {
+  private change(key: string, event: MouseEvent): void {
     if (this.blocked()) return;
+    this.movedBy(event);
     this.state = startChange(this.state, key);
     this.render(true);
   }
 
   /** Show another question: the owner's own move, so the focus goes to its
    * card however the press came (a screen reader's click points nowhere). */
-  private jump(key: string): void {
+  private jump(key: string, event: MouseEvent): void {
     if (this.blocked()) return;
+    this.movedBy(event);
     this.touch();
     this.state = jumpTo(this.state, key);
     this.render(true);
   }
 
   /** Previous and Next, through the dots' own list; no way round the ends. */
-  private stepBy(by: -1 | 1): void {
+  private stepBy(by: -1 | 1, event: MouseEvent): void {
     const screen = deckScreen(this.state);
     if (screen.kind !== 'card') return;
     const target = deckPlaces(this.state)[screen.position - 1 + by];
-    if (target !== undefined) this.jump(target.key);
+    if (target !== undefined) this.jump(target.key, event);
   }
 
-  private keepAnswer(): void {
+  private keepAnswer(event: MouseEvent): void {
     if (this.blocked()) return;
+    this.movedBy(event);
     this.state = cancelChange(this.state);
     this.render(true);
   }

@@ -608,6 +608,11 @@
   .plan-deck__step { min-height: 44px; }
 }
 
+/* Forced colors drop fills and shadows: the shown dot's ring is an outline. */
+@media (forced-colors: active) {
+  .plan-deck__dot--now .plan-deck__dot-mark { outline: 3px solid Highlight; outline-offset: 2px; }
+}
+
 /* ── Motion off when the system asks ── */
 
 @media (prefers-reduced-motion: reduce) {

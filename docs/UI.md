@@ -1032,7 +1032,9 @@ wording.
 - Keys: 1–4 choose (2 on a `keep` card is Change it, which focuses "What
   instead?"), Enter locks it in (Ctrl or Cmd+Enter from a text box), C
   opens the box, M is Your call. A key typed in a text field is text,
-  never a shortcut.
+  never a shortcut. A held Enter counts once, and after a move made
+  with the keyboard Enter waits until the owner does something on the card
+  (#820; PLAN-ROOM.md, "Keys").
 - The end screen lists the sitting's answers, each with **Change**, and a
   Done button. A refused action leaves the card with a plain line and the
   owner's words in place.

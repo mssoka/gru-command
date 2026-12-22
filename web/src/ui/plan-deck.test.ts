@@ -940,4 +940,132 @@ describe('moving between the questions (#820)', () => {
     expect(document.activeElement).toBe(q('.plan-deck__card'));
     expect(q('.plan-deck__nav').hidden).toBe(true);
   });
+
+  it('stays put until every send of a board has settled: an approval and a question at once', () => {
+    const { deck } = mount([LAYOUT, COLOR], { board: vi.fn() });
+    deck.sending(true);
+    deck.sending(true);
+    deck.sending(false);
+    dots()[1]!.click();
+    expect([shownQuestion(), dots()[1]!.getAttribute('aria-disabled')]).toEqual(['Which layout should the list use?', 'true']);
+    deck.sending(false);
+    dots()[1]!.click();
+    expect(shownQuestion()).toBe('Which color?');
+  });
+});
+
+describe('Enter never answers a card by accident (#820)', () => {
+  const CONFLICT = question('conflict-r3', 2, {
+    ...OPTIONS_CARD, kind: 'conflict', question: 'The plan and the code disagree?',
+    options: [{ id: 'server', label: 'Add a server', consequence: 'Costs more.' }, { id: 'leave', label: 'Leave the plan as it is', consequence: 'Nothing changes.' }],
+    recommendedOption: null, recommendation: null,
+  });
+  const click = (node: HTMLElement, detail: number): void => {
+    node.focus();
+    node.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, detail }));
+  };
+  const nextStep = (): HTMLButtonElement => q<HTMLButtonElement>('.plan-deck__step[aria-label="Next question"]');
+  const keys = (): string | null => q('.plan-deck__keys').textContent;
+
+  beforeEach(() => reduceMotion(true));
+
+  it('a held key answers nothing: on the card, on a button, or in the words field', async () => {
+    const { onAnswer } = mount([WEB, NEVER]);
+    press('Enter', q('.plan-deck__card'), { repeat: true });
+    press('m', q('.plan-deck__card'), { repeat: true });
+    // A held Enter on a button would press it again and again.
+    expect(press('Enter', buttonNamed('Lock it in'), { repeat: true }).defaultPrevented).toBe(true);
+    press('2');
+    const words = q<HTMLInputElement>('.plan-deck__words input');
+    type(words, 'a phone app');
+    press('Enter', words, { repeat: true });
+    await settle();
+    expect(onAnswer).not.toHaveBeenCalled();
+    press('c');
+    // Held in a box of several lines it is new lines.
+    expect(press('Enter', q('.plan-deck__box'), { repeat: true }).defaultPrevented).toBe(false);
+    press('Enter', words);
+    expect(onAnswer).toHaveBeenCalledTimes(1);
+  });
+
+  it('after a move with the keyboard a second Enter locks nothing and says how; any other key, a press or a control in focus gives Enter back', async () => {
+    const { onAnswer } = mount([DATA, CONFLICT, WEB, NEVER]);
+    const usual = keys();
+    click(nextStep(), 0);
+    expect(document.activeElement).toBe(q('.plan-deck__card'));
+    expect(keys()).toBe('Keys: choose with a number key, then Enter locks it in · C adds context or asks');
+    press('Enter');
+    press('Enter');
+    press('Shift');
+    press('Enter');
+    await settle();
+    expect(onAnswer).not.toHaveBeenCalled();
+    expect(q('.plan-deck__live').textContent).toBe('Not locked in. Choose with a number key, then Enter locks it in.');
+    // 1 takes the focus nowhere: the key itself gives Enter back.
+    press('1');
+    expect(document.activeElement).toBe(q('.plan-deck__card'));
+    expect(keys()).toBe('Keys: number keys choose · Enter locks it in · C adds context or asks');
+    // A pointer press on the next one.
+    click(nextStep(), 0);
+    press('Enter');
+    expect(onAnswer).not.toHaveBeenCalled();
+    q('.plan-deck__card').dispatchEvent(new Event('pointerdown', { bubbles: true }));
+    expect(keys()).toBe(usual);
+    // Focus on one of its controls.
+    click(q('.plan-deck__dot'), 0);
+    q('.plan-deck__tile--on').focus();
+    press('Enter', q('.plan-deck__tile--on'));
+    expect(onAnswer).toHaveBeenCalledWith(DATA, { kind: 'option', optionId: 'shared' }, null);
+  });
+
+  it('an open card says the way to its answer; one opened by a mouse click takes Enter as usual', async () => {
+    const { onAnswer } = mount([DATA, WEB, NEVER]);
+    click(document.querySelectorAll<HTMLElement>('.plan-deck__dot')[2]!, 0);
+    expect(keys()).toBe('Keys: Tab goes to your answer, then Ctrl or Cmd+Enter locks it in · C adds context or asks · M leaves it to Margo');
+    click(document.querySelectorAll<HTMLElement>('.plan-deck__dot')[1]!, 1);
+    press('Enter');
+    await settle();
+    expect(onAnswer).toHaveBeenCalledWith(WEB, { kind: 'keep' }, null);
+  });
+
+  it('Park it, and Enter on a card taken back, do the same', async () => {
+    const { deck, onAnswer } = mount([DATA, WEB, NEVER]);
+    click(buttonNamed('Park it'), 0);
+    await settle();
+    press('Enter');
+    deck.update([DATA, { ...WEB, status: 'withdrawn' }, NEVER], false);
+    // On a card taken back Enter goes on, and the next Enter answers nothing.
+    press('Enter');
+    expect(shownQuestion()).toBe('Is there anything this must never do?');
+    expect(q('.plan-deck__keys').textContent).toContain('Tab goes to your answer');
+    click(document.querySelectorAll<HTMLElement>('.plan-deck__dot')[1]!, 1);
+    press('Enter');
+    await settle();
+    expect(onAnswer).toHaveBeenCalledTimes(1);
+  });
+
+  it('Keep my answer pressed with the keyboard: Enter again does not answer the card come back to', async () => {
+    const { onAnswer } = mount([DATA, WEB]);
+    press('Enter');
+    await settle();
+    // Opened with the mouse, kept with the keyboard.
+    click(q('.plan-deck__dot'), 1);
+    click(buttonNamed('Keep my answer'), 0);
+    expect(shownQuestion()).toBe('Keep it as a web app?');
+    press('Enter');
+    await settle();
+    expect(onAnswer).toHaveBeenCalledTimes(1);
+  });
+
+  it('Change on the end screen pressed with the keyboard: Enter again does not send the answer once more', async () => {
+    const { onAnswer } = mount([WEB]);
+    press('Enter');
+    await settle();
+    expect(onAnswer).toHaveBeenCalledTimes(1);
+    click(document.querySelector<HTMLElement>('[aria-label^="Change your answer to"]')!, 0);
+    expect(shownQuestion()).toBe('Keep it as a web app?');
+    press('Enter');
+    await settle();
+    expect(onAnswer).toHaveBeenCalledTimes(1);
+  });
 });
