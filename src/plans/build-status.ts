@@ -112,8 +112,8 @@ export interface BuildStatusInput {
   /** `planVersionIdentities` of the newest version, by heist key. */
   readonly identities: ReadonlyMap<string, string>;
   /** The heists the plan keeps of its hand-overs (the newest approval's
-   * record: each heist's newest hand-over, and the newest that had started
-   * before it), oldest first (GC's own Blueprint heist left out). */
+   * record: each heist's newest hand-over, the newest that had started
+   * before it and the newest merged), oldest first (GC's own Blueprint heist left out). */
   readonly handedOver: readonly HandedOverHeist[];
   /** Their pipeline entries and jobs, by id. */
   readonly entries: ReadonlyMap<string, PipelineEntryStatus>;
