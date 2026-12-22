@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { planHeistPartHashes } from '../src/plans/build-slice.js';
 import { buildPlannerPrompt, changedSinceRead } from '../src/plans/planner.js';
-import { ALL, entriesByHeist, handoffFixture, REPO, writeVersion, type HandoffFixture } from './helpers/plans-handoff-fixture.js';
+import { ALL, entriesByHeist, handoffFixture, heistsWith, liveEntries, REPO, writeVersion, type HandoffFixture } from './helpers/plans-handoff-fixture.js';
 
 /** Decision boards after a hand-over (#745 review, 2026-12-19): a board's
  * choice reaches only the heists it releases, a heist-published board is
@@ -364,5 +364,236 @@ describe('Ask for another take on a heist\'s board tells Margo who published it 
     expect(prompt()).toContain('The owner says, about the card "board-colour":');
     h.db.handle.prepare("UPDATE jobs SET status = 'merged' WHERE id = ?").run(designer);
     expect(prompt()).toContain('The owner says, about the card "board-layout", a decision board the heist "shared-list" published, whose work has ended (');
+  });
+});
+
+// ---------------------------------------------------------------------
+// Several boards open at once (#819)
+// ---------------------------------------------------------------------
+
+const QUESTIONS: Readonly<Record<string, string>> = { 'board-a': 'How should A look?', 'board-b': 'How should B look?', 'board-c': 'How should C look?' };
+const holdOf = (key: string): string => `the board “${QUESTIONS[key]}” decides it: approve your choice to start it`;
+
+/** Margo's board `key`, releasing `releases`; asked again, it is reworded. */
+function ask(h: HandoffFixture, planId: string, key: string, releases: readonly string[]): void {
+  h.ledger.askPlanQuestions(planId, [{ ...BOARD_BODY, key, question: QUESTIONS[key], kind: 'options', board: { releases } }]);
+}
+
+/** Approve board `key` as its page does, over the route. */
+async function choose(h: HandoffFixture, planId: string, key: string, selected: readonly string[] = [], more: Record<string, unknown> = {}): Promise<Awaited<ReturnType<HandoffFixture['call']>>> {
+  const view = await h.buildView(planId);
+  const cardRevision = h.ledger.getPlanView(planId).questions.find((question) => question.key === key)!.cardRevision;
+  return h.call('POST', `/api/plans/${planId}/build/approve`, {
+    surface: 'plan-room', revision: view.revision, sha256: view.sha256, selected, blueprintFile: false,
+    decision: { key, optionId: 'grid', note: `Chosen on ${key}.`, cardRevision }, ...more,
+  });
+}
+const went = (reply: Awaited<ReturnType<HandoffFixture['call']>>): readonly string[] => {
+  expect(reply.status, JSON.stringify(reply.body)).toBe(200);
+  return (reply.body['handedOver'] as { key: string }[]).map((item) => item.key).sort();
+};
+const entryOf = (h: HandoffFixture, key: string) => h.ledger.getPipelineEntry(liveEntries(h).get(key)!.id)!;
+const stateOf = (h: HandoffFixture, key: string): string | undefined => h.pipeline.assess([entryOf(h, key).id]).get(entryOf(h, key).id);
+
+async function handedOverPlan(): Promise<{ readonly h: HandoffFixture; readonly planId: string }> {
+  const h = await handoffFixture();
+  const planId = h.agreedPlan();
+  expect((await h.approve(planId, ALL, { blueprintFile: false })).status).toBe(200);
+  return { h, planId };
+}
+
+/** Shared list and Barcode scanning run, and each publishes its board with
+ * its default releases: Quick add waits on both, so both release it. */
+async function twoDesigners(): Promise<{ readonly h: HandoffFixture; readonly planId: string }> {
+  const { h, planId } = await handedOverPlan();
+  for (const [key, heist, title] of [['board-a', 'shared-list', 'Shared list'], ['board-b', 'barcode-scanning', 'Barcode scanning']] as const) {
+    const entry = entriesByHeist(h).get(heist)!;
+    start(h, entry, title);
+    const published = await h.call('POST', `/api/jobs/${entry.id}/plan-board`, { ...BOARD_BODY, key, question: QUESTIONS[key] }, h.jobTokens.mint(entry.id).reveal());
+    expect(published.status, JSON.stringify(published.body)).toBe(201);
+  }
+  return { h, planId };
+}
+
+/** Both designers' boards approved, `first` first: Quick add waits for the
+ * second choice whatever merges, then starts with both. */
+async function bothOrders(first: 'board-a' | 'board-b', second: 'board-a' | 'board-b'): Promise<void> {
+  const { h, planId } = await twoDesigners();
+  expect(went(await choose(h, planId, first))).toContain('quick-add');
+  expect(entryOf(h, 'quick-add').holdReason).toBe(holdOf(second));
+  expect(entryOf(h, 'quick-add').briefing).toContain(`Chosen on ${first}.`);
+  for (const key of ['shared-list', 'barcode-scanning']) merge(h, entriesByHeist(h).get(key)!.id);
+  expect(stateOf(h, 'quick-add')).toBe('waiting');
+  expect(went(await choose(h, planId, second))).toContain('quick-add');
+  expect(entryOf(h, 'quick-add').holdReason).toBeNull();
+  expect(entryOf(h, 'quick-add').briefing).toContain('Chosen on board-a.');
+  expect(entryOf(h, 'quick-add').briefing).toContain('Chosen on board-b.');
+  expect(stateOf(h, 'quick-add')).toBe('ready');
+}
+
+describe('several boards open at once (#819)', () => {
+  it('two heist-published boards that release one heist: the first approved from Shared list\'s board, it starts only after both', async () => {
+    await bothOrders('board-a', 'board-b');
+  });
+
+  it('two heist-published boards that release one heist: the first approved from Barcode scanning\'s board, it starts only after both', async () => {
+    await bothOrders('board-b', 'board-a');
+  });
+
+  it('disjoint boards, one heist queued behind the other: the upstream board first hands the downstream heist over still held', async () => {
+    const { h, planId } = await handedOverPlan();
+    ask(h, planId, 'board-a', ['live-updates']);
+    ask(h, planId, 'board-b', ['offline-ticks']);
+    expect(went(await choose(h, planId, 'board-a'))).toEqual(['live-updates', 'offline-ticks']);
+    // Offline ticks only moved: the other board holds its new entry.
+    expect(entryOf(h, 'live-updates').holdReason).toBeNull();
+    expect(entryOf(h, 'offline-ticks').holdReason).toBe(holdOf('board-b'));
+    expect(went(await choose(h, planId, 'board-b'))).toEqual(['offline-ticks']);
+    expect(entryOf(h, 'offline-ticks').holdReason).toBeNull();
+    expect(entryOf(h, 'live-updates').briefing).toContain('Chosen on board-a.');
+  });
+
+  it('disjoint boards, one heist queued behind the other: the downstream board first goes through too', async () => {
+    const { h, planId } = await handedOverPlan();
+    ask(h, planId, 'board-a', ['live-updates']);
+    ask(h, planId, 'board-b', ['offline-ticks']);
+    expect(went(await choose(h, planId, 'board-b'))).toEqual(['offline-ticks']);
+    expect(entryOf(h, 'live-updates').holdReason).toBe(holdOf('board-a'));
+    expect(went(await choose(h, planId, 'board-a'))).toEqual(['live-updates', 'offline-ticks']);
+    for (const key of ['live-updates', 'offline-ticks']) expect(entryOf(h, key).holdReason, key).toBeNull();
+    expect(entryOf(h, 'offline-ticks').briefing).toContain('Chosen on board-b.');
+  });
+
+  it('a newer version that changes the released heist and one queued behind it: one approval of the board hands both over', async () => {
+    const { h, planId } = await handedOverPlan();
+    ask(h, planId, 'board-a', ['live-updates']);
+    writeVersion(h, planId, (doc) => ({ ...doc, build: { heists: (doc['build'] as { heists: Record<string, unknown>[] }).heists.map((heist) => (['live-updates', 'offline-ticks'].includes(heist['key'] as string) ? { ...heist, goal: `${heist['goal'] as string} And quickly.` } : heist)) } }));
+    expect((await heists(h, planId)).get('offline-ticks')!.handover).toBe('changed');
+    expect(went(await choose(h, planId, 'board-a'))).toEqual(['live-updates', 'offline-ticks']);
+    for (const key of ['live-updates', 'offline-ticks']) expect(entryOf(h, key).briefing, key).toContain('And quickly.');
+  });
+
+  it('disjoint boards and a newer version that changes the upstream heist: the downstream board takes it along, still held by its own board', async () => {
+    const { h, planId } = await handedOverPlan();
+    ask(h, planId, 'board-a', ['live-updates']);
+    ask(h, planId, 'board-b', ['offline-ticks']);
+    writeVersion(h, planId, (doc) => ({ ...doc, build: heistsWith('live-updates', (heist) => ({ ...heist, goal: 'Both phones update at once.' })) }));
+    expect(went(await choose(h, planId, 'board-b'))).toEqual(['live-updates', 'offline-ticks']);
+    expect(entryOf(h, 'live-updates').holdReason).toBe(holdOf('board-a'));
+    expect(entryOf(h, 'offline-ticks').holdReason).toBeNull();
+    expect(went(await choose(h, planId, 'board-a'))).toEqual(['live-updates', 'offline-ticks']);
+    expect(entryOf(h, 'live-updates').holdReason).toBeNull();
+  });
+
+  it('three boards on one heist never handed over: only the last choice starts it, with all three in its briefing', async () => {
+    const h = await handoffFixture();
+    const planId = h.agreedPlan();
+    for (const key of ['board-a', 'board-b', 'board-c']) ask(h, planId, key, ['shared-list']);
+    expect(went(await choose(h, planId, 'board-b', ['shared-list']))).toEqual(['shared-list']);
+    expect(entryOf(h, 'shared-list').holdReason).toBe(holdOf('board-a'));
+    expect(went(await choose(h, planId, 'board-a'))).toEqual(['shared-list']);
+    expect(entryOf(h, 'shared-list').holdReason).toBe(holdOf('board-c'));
+    expect(stateOf(h, 'shared-list')).toBe('waiting');
+    expect(went(await choose(h, planId, 'board-c'))).toEqual(['shared-list']);
+    expect(stateOf(h, 'shared-list')).toBe('ready');
+    for (const key of ['board-a', 'board-b', 'board-c']) expect(entryOf(h, 'shared-list').briefing).toContain(`Chosen on ${key}.`);
+  });
+
+  it('with minions free and everything it waits for merged, the pass after the first approval starts what is free and never the shared heist', async () => {
+    const { h, planId } = await twoDesigners();
+    for (const key of ['shared-list', 'barcode-scanning']) merge(h, entriesByHeist(h).get(key)!.id);
+    const started = (): readonly string[] => h.dispatch.mock.calls.map(([input]) => input.title);
+    h.room.free = 5;
+    expect(went(await choose(h, planId, 'board-a'))).toEqual(['live-updates', 'offline-ticks', 'quick-add']);
+    await h.pipeline.whenIdle();
+    expect(started()).toEqual(['Live updates']);
+    expect(went(await choose(h, planId, 'board-b'))).toEqual(['quick-add']);
+    await h.pipeline.whenIdle();
+    expect(started()).toEqual(['Live updates', 'Quick add']);
+  });
+
+  it('a shared heist stays held by the other board when the one that held it is withdrawn, or reworded to release less', async () => {
+    const { h, planId } = await handedOverPlan();
+    ask(h, planId, 'board-a', ['shared-list', 'barcode-scanning']);
+    ask(h, planId, 'board-b', ['shared-list', 'barcode-scanning']);
+    for (const key of ['shared-list', 'barcode-scanning']) expect(entryOf(h, key).holdReason, key).toBe(holdOf('board-a'));
+    ask(h, planId, 'board-a', ['barcode-scanning']);
+    expect(entryOf(h, 'shared-list').holdReason).toBe(holdOf('board-b'));
+    expect(entryOf(h, 'barcode-scanning').holdReason).toBe(holdOf('board-a'));
+    h.ledger.withdrawPlanQuestion(planId, 'board-a');
+    expect(entryOf(h, 'barcode-scanning').holdReason).toBe(holdOf('board-b'));
+    expect(stateOf(h, 'barcode-scanning')).toBe('waiting');
+    h.ledger.withdrawPlanQuestion(planId, 'board-b');
+    for (const key of ['shared-list', 'barcode-scanning']) expect(stateOf(h, key), key).toBe('ready');
+  });
+
+  it('a board answered on its own keeps the heist waiting for its choice, whichever board held it', async () => {
+    const { h, planId } = await handedOverPlan();
+    ask(h, planId, 'board-a', ['quick-add']);
+    ask(h, planId, 'board-b', ['quick-add']);
+    const answer = (key: string) => h.call('POST', `/api/plans/${planId}/questions/${key}/answer`, { answer: { kind: 'option', optionId: 'grid' }, note: null, cardRevision: 1 });
+    // B decides while A holds the entry; A goes away: the entry lacks B's choice.
+    expect((await answer('board-b')).status).toBe(200);
+    h.ledger.withdrawPlanQuestion(planId, 'board-a');
+    expect(entryOf(h, 'quick-add').holdReason).toBe(holdOf('board-b'));
+    // A board asked again holds with it; its approval carries B's choice too.
+    ask(h, planId, 'board-c', ['quick-add']);
+    expect(went(await choose(h, planId, 'board-c'))).toEqual(['quick-add']);
+    expect(entryOf(h, 'quick-add').holdReason).toBeNull();
+    expect(entryOf(h, 'quick-add').briefing).toContain(QUESTIONS['board-b']!);
+  });
+
+  it('answering the board that holds the heist on its own leaves it held, and the other board\'s approval carries both', async () => {
+    const { h, planId } = await handedOverPlan();
+    ask(h, planId, 'board-a', ['quick-add']);
+    ask(h, planId, 'board-b', ['quick-add']);
+    expect((await h.call('POST', `/api/plans/${planId}/questions/board-a/answer`, { answer: { kind: 'option', optionId: 'grid' }, note: null, cardRevision: 1 })).status).toBe(200);
+    expect(entryOf(h, 'quick-add').holdReason).toBe(holdOf('board-a'));
+    // The waves still wait for board B.
+    const waves = await h.approve(planId, ['quick-add'], { blueprintFile: false });
+    expect(waves.body).toMatchObject({ error: 'build_held' });
+    expect(went(await choose(h, planId, 'board-b'))).toEqual(['quick-add']);
+    expect(entryOf(h, 'quick-add').holdReason).toBeNull();
+    for (const key of ['board-a', 'board-b']) expect(entryOf(h, 'quick-add').briefing).toContain(QUESTIONS[key]!);
+  });
+
+  it('a hold Gru or the owner placed goes with the heist onto its new entry; let go, an open board holds it', async () => {
+    const { h, planId } = await handedOverPlan();
+    h.ledger.holdPipelineEntry({ id: entryOf(h, 'offline-ticks').id, reason: 'Wait for the new phone', by: 'gru' });
+    ask(h, planId, 'board-a', ['live-updates']);
+    ask(h, planId, 'board-b', ['offline-ticks']);
+    const before = entryOf(h, 'offline-ticks').id;
+    expect(went(await choose(h, planId, 'board-a'))).toEqual(['live-updates', 'offline-ticks']);
+    const moved = entryOf(h, 'offline-ticks');
+    expect(moved.id).not.toBe(before);
+    expect(moved.holdReason).toBe('Wait for the new phone');
+    expect(h.ledger.latestEventByPayloadField('pipeline.held', 'entry_id', moved.id)!.payload).toMatchObject({ by: 'gru', reason: 'Wait for the new phone' });
+    h.ledger.clearPipelineHold({ id: moved.id, by: 'gru' });
+    expect(entryOf(h, 'offline-ticks').holdReason).toBe(holdOf('board-b'));
+  });
+
+  it('archiving the plan lets go every board\'s hold', async () => {
+    const { h, planId } = await handedOverPlan();
+    ask(h, planId, 'board-a', ['shared-list']);
+    ask(h, planId, 'board-b', ['shared-list']);
+    h.ledger.archivePlan(planId);
+    expect(entryOf(h, 'shared-list').holdReason).toBeNull();
+  });
+
+  it('other holds still block a board: a conflict card on its heist, and the waves while a board is open', async () => {
+    const { h, planId } = await handedOverPlan();
+    ask(h, planId, 'board-a', ['live-updates']);
+    ask(h, planId, 'board-b', ['offline-ticks']);
+    // From the waves, a heist queued behind a board's heist waits as before.
+    writeVersion(h, planId, (doc) => ({ ...doc, build: heistsWith('offline-ticks', (heist) => ({ ...heist, goal: 'Ticks wait on the phone.' })) }));
+    expect((await h.approve(planId, ['offline-ticks'], { blueprintFile: false })).body).toMatchObject({ error: 'build_held' });
+    // An ordinary answer changed since the version holds its heists, whoever presses.
+    expect((await h.call('POST', `/api/plans/${planId}/questions/sign-in/answer`, { answer: { kind: 'text', text: 'A code on the fridge' }, note: null, cardRevision: 1 })).status).toBe(200);
+    const holds = (await h.buildView(planId)).holds.filter((hold) => hold.board !== true);
+    expect(holds.length).toBeGreaterThan(0);
+    ask(h, planId, 'board-c', [holds[0]!.heists[0]!]);
+    const refused = await choose(h, planId, 'board-c');
+    expect(refused.status).toBe(409);
+    expect(refused.body['detail']).toContain('for Margo to redraw it with your answer');
   });
 });

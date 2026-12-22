@@ -1,6 +1,6 @@
 import type { AgreeDraft, AgreeRead, BlueprintDocument, BuildHeistProfileName, BuildPlan } from './blueprint-doc.js';
 import { BUILD_HEIST_PROFILES } from './profile-names.js';
-import { holdWords, joinNames, type BuildHold } from './build-plan.js';
+import { dashedHeistSteps, holdWords, joinNames, type BuildHold } from './build-plan.js';
 import { parseBoardDecision, type PlanBoardDecisionChoice } from './board.js';
 import { takeOutHeistId, takenOutKey, type BuildHeistChange } from './build-status-types.js';
 export { takeOutHeistId, takenOutKey };
@@ -139,7 +139,7 @@ export interface BuildViewFacts {
   readonly heists: readonly {
     readonly key: string;
     readonly handover: string;
-    readonly entry: { readonly job: string | null } | null;
+    readonly entry: { readonly state?: string; readonly job: string | null } | null;
     readonly base?: { readonly job: string | null; readonly takeOut?: boolean } | null;
     readonly amend?: boolean;
     readonly changes?: readonly BuildHeistChange[];
@@ -491,6 +491,76 @@ export function approvalEffect(facts: BuildFacts, ticked: ReadonlySet<string>, c
     return refuse('There is nothing to approve: every heist is handed over as it reads in this version, and the repository\'s copy is current.', []);
   }
   return effect(moved, null);
+}
+
+/** A board whose choice an approval records: its card's key and the heists
+ * it releases. */
+export interface PressedBoard {
+  readonly key: string;
+  readonly releases: readonly string[];
+}
+
+/** What a build view says that a board press reads: the holds whole. */
+export type BoardViewFacts = Omit<BuildViewFacts, 'holds'> & { readonly holds: readonly BuildHold[] };
+
+/** What approving a decision board does before the rules judge it (#745,
+ * #819): one answer for the route, the board's page and the mock. */
+export interface BoardPress {
+  /** The facts with the choice made, and without the other boards' holds. */
+  readonly facts: BuildFacts;
+  /** The holds that still refuse a heist. */
+  readonly holds: readonly BuildHold[];
+  /** The heists the press ticks, with what has to go with them. */
+  readonly ticks: ReadonlySet<string>;
+  /** The released heists that can't go now, each with why. */
+  readonly blocked: ReadonlyMap<string, string>;
+}
+
+/**
+ * A board's press on the build as it reads with the choice made. It ticks
+ * every released heist that has not started, with what has to go with it,
+ * and what every approval moves (`droppedMovers`). One that started keeps
+ * its work: a change to it is a follow-up the owner ticks on the waves.
+ *
+ * Another open board's hold refuses none of them (#819): the heist is
+ * handed over with this choice, and GC holds its new entry until that board
+ * is chosen too (`holdPlanHandOvers`). Two of its heists it still refuses:
+ * one a dashed step holds, which is never handed over, and one amended in
+ * place, whose change would reach its running minion at once.
+ */
+export function boardPress(doc: BlueprintDocument, build: BuildPlan, view: BoardViewFacts, board: PressedBoard): BoardPress {
+  const read = buildFactsOf(build, view, true);
+  const dashed = dashedHeistSteps(doc);
+  const holds = view.holds.flatMap((hold): readonly BuildHold[] => {
+    if (hold.board !== true) return [hold];
+    const heists = hold.heists.filter((key) => dashed.has(key) || (hold.key !== board.key && read.standing.get(key)?.amend === true));
+    return heists.length === 0 ? [] : [{ ...hold, heists }];
+  });
+  const facts: BuildFacts = { ...read, held: heldHeists(holds, view.limits) };
+  const cannot = blockedTicks(facts);
+  const released = build.heists.map((heist) => heist.key).filter((key) => board.releases.includes(key) && notStarted(facts, key));
+  const seeds = [...released, ...[...droppedMovers(facts)].filter((key) => tickKind(facts, key) !== null)];
+  return {
+    facts, holds,
+    ticks: new Set(seeds.flatMap((key) => [...tickHeist(facts, new Set(), key)])),
+    blocked: new Map(released.flatMap((key) => { const why = cannot.get(key); return why === undefined ? [] : [[key, why] as const]; })),
+  };
+}
+
+/** A heist with a tick whose newest hand-over, if any, has not started. */
+function notStarted(facts: BuildFacts, key: string): boolean {
+  return tickKind(facts, key) !== null && handoverOf(facts, key) !== 'started';
+}
+
+/** A board's press read from the build view, while the board still waits
+ * (the page, before the press; the mock): the choice changes every heist it
+ * releases, so one handed over as it reads now goes again when it has not
+ * started, as the route finds with the choice in its briefing. */
+export function openBoardPress(doc: BlueprintDocument, build: BuildPlan, view: BoardViewFacts, board: PressedBoard): BoardPress {
+  const heists = view.heists.map((heist) => (heist.handover === 'handed-over' && board.releases.includes(heist.key)
+    ? { ...heist, handover: heist.entry?.state === 'waiting' || heist.entry?.state === 'ready' ? 'changed' : 'started' }
+    : heist));
+  return boardPress(doc, build, { ...view, heists }, board);
 }
 
 /** Whether the owner has something to approve of the newest version as the

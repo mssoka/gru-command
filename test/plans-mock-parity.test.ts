@@ -13,6 +13,8 @@ import { tmpdir } from 'node:os';
 import { assertNoRealHost, defaultSite, fakeCodeHost, fakeOrg } from './helpers/fake-code-host.js';
 import { managedRepoPathByName } from '../src/repos/managed-names.js';
 import { ALL, entriesByHeist, handoffFixture, REPO, writeVersion, type HandoffFixture } from './helpers/plans-handoff-fixture.js';
+import { approvalEffect, openBoardPress, type BoardViewFacts } from '../src/plans/build-rules.js';
+import type { BlueprintDocument } from '../src/plans/blueprint-doc.js';
 import { writePictureFile } from '../src/plans/picture-store.js';
 import { filmLabel, filmPictureDescription, filmPictures } from '../src/plans/film.js';
 
@@ -616,6 +618,141 @@ describe('the mock decision board against GC (#745)', () => {
     for (let at = 0; at < mockHistory.entries.length; at += 1) {
       expect(pathsOf(mockHistory.entries[at]), `entry ${at}`).toEqual(pathsOf(realEntries[at]));
     }
+  });
+});
+
+describe('several open boards: the page, GC and the mock agree on every press (#819)', () => {
+  interface Side {
+    readonly view: () => Promise<Record<string, unknown>>;
+    readonly document: () => Promise<BlueprintDocument>;
+    readonly approve: (body: Record<string, unknown>) => Promise<{ readonly status: number; readonly body: Record<string, unknown> }>;
+  }
+  interface Scene {
+    /** Each board by its key, with the heists it releases. */
+    readonly boards: Readonly<Record<string, readonly string[]>>;
+    /** Changed by a newer agreed version while the boards wait. */
+    readonly changed?: readonly string[];
+    /** Started before the boards were asked. */
+    readonly started?: readonly string[];
+    readonly first?: readonly string[];
+  }
+  const boardCard = (key: string, releases: readonly string[]): Record<string, unknown> => ({
+    key, kind: 'options', question: `What about ${key}?`, context: 'Pick one.', recommendedOption: 'list', recommendation: 'A list reads quickest.',
+    options: ['list', 'grid'].map((id) => ({ id, label: id, consequence: `It is a ${id}.`, tradeoffs: 'The other one.' })), board: { releases },
+  });
+
+  async function gcSide(scene: Scene): Promise<Side> {
+    const h = await handoffFixture();
+    const planId = h.agreedPlan();
+    expect((await h.approve(planId, scene.first ?? ALL, { blueprintFile: false })).status).toBe(200);
+    for (const key of scene.started ?? []) {
+      const entry = entriesByHeist(h).get(key)!;
+      h.db.handle.prepare("UPDATE pipeline_entries SET state = 'admitting' WHERE id = ?").run(entry.id);
+      h.ledger.addJob({ id: entry.id, repo: REPO, title: key, briefing: entry.briefing });
+      h.db.handle.prepare("UPDATE pipeline_entries SET state = 'admitted', job_id = id WHERE id = ?").run(entry.id);
+      h.db.handle.prepare("UPDATE jobs SET status = 'working' WHERE id = ?").run(entry.id);
+    }
+    for (const [key, releases] of Object.entries(scene.boards)) h.ledger.askPlanQuestions(planId, [boardCard(key, releases)]);
+    if (scene.changed !== undefined) {
+      writeVersion(h, planId, (doc) => ({ ...doc, build: { heists: (doc['build'] as { heists: Record<string, unknown>[] }).heists.map((heist) => (scene.changed!.includes(heist['key'] as string) ? { ...heist, goal: `${heist['goal'] as string} And quickly.` } : heist)) } }));
+    }
+    return {
+      view: async () => (await h.buildView(planId)) as unknown as Record<string, unknown>,
+      document: async () => { const read = h.ledger.getPlanView(planId).blueprint!; if (read.format !== 2) throw new Error('not a document'); return read.document; },
+      approve: (body) => h.call('POST', `/api/plans/${planId}/build/approve`, body),
+    };
+  }
+
+  async function mockSide(scene: Scene): Promise<Side> {
+    resetPlans();
+    const { plan } = await call<{ plan: { id: string } }>('POST', '/api/plans', { name: 'Pantry Pal' });
+    const at = `/api/plans/${plan.id}`;
+    const turn = async (text: string): Promise<void> => {
+      await call('POST', `${at}/messages`, { text });
+      await expect.poll(async () => (await call<Conversation>('GET', `${at}/messages`)).turn.state, { timeout: 5_000 }).toBe('idle');
+    };
+    await turn('A household app.');
+    await turn('Go on.');
+    for (const key of ['data-storage', 'sign-in']) await call('POST', `${at}/questions/${key}/answer`, { answer: { kind: 'your-call' }, cardRevision: 1 });
+    await turn('Yes, I agree.');
+    await call('POST', '/__plan-build-repo?name=pantry-pal');
+    const view = async (): Promise<Record<string, unknown>> => (await call<{ build: Record<string, unknown> }>('GET', `${at}/build`)).build;
+    const approve: Side['approve'] = async (body) => {
+      const response = await fetch(`${base}${at}/build/approve`, { method: 'POST', headers: { authorization: `Bearer ${TOKEN}`, 'content-type': 'application/json' }, body: JSON.stringify(body) });
+      return { status: response.status, body: (await response.json()) as Record<string, unknown> };
+    };
+    const now = await view();
+    expect((await approve({ surface: 'plan-room', revision: now['revision'], sha256: now['sha256'], selected: scene.first ?? ALL, blueprintFile: false })).status).toBe(200);
+    for (const key of scene.started ?? []) await call('POST', `/__plan-build-state?key=${key}&state=working`);
+    for (const [key, releases] of Object.entries(scene.boards)) await call('POST', `/__plan-board?plan=${plan.id}&key=${key}&releases=${releases.join(',')}`);
+    for (const key of scene.changed ?? []) await call('POST', `/__plan-build-handover?key=${key}&handover=changed`);
+    return {
+      view, approve,
+      document: async () => (await call<{ blueprint: { document: BlueprintDocument } }>('GET', `${at}/blueprint/${(await view())['revision'] as number}`)).blueprint.document,
+    };
+  }
+
+  /** Press `keys` in turn on one side, each as the board's page does, and
+   * say what the page offered and what the approval answered. */
+  async function pressed(side: Side, scene: Scene, keys: readonly string[]): Promise<readonly unknown[]> {
+    const out: unknown[] = [];
+    for (const key of keys) {
+      const view = await side.view();
+      const doc = await side.document();
+      const press = openBoardPress(doc, doc.build!, view as unknown as BoardViewFacts, { key, releases: scene.boards[key]! });
+      const effect = approvalEffect(press.facts, press.ticks, false, true);
+      const offered = press.blocked.size === 0 && effect.refusal === null;
+      const reply = await side.approve({
+        surface: 'plan-room', revision: view['revision'], sha256: view['sha256'], selected: [...press.ticks], blueprintFile: false,
+        decision: { key, optionId: 'grid', note: null, cardRevision: 1 },
+      });
+      expect({ key, offered }, JSON.stringify(reply.body)).toEqual({ key, offered: reply.status === 200 });
+      const handed = ((reply.body['handedOver'] ?? []) as { key: string; state: string }[]).map(({ key: heist, state }) => `${heist}: ${state}`).sort();
+      if (offered) expect(handed.map((item) => item.split(':')[0])).toEqual([...effect.going].sort());
+      out.push({ key, offered, handed, said: reply.status === 200 ? null : reply.body['detail'] });
+    }
+    return out;
+  }
+
+  /** The same presses on GC and on the mock; what GC answered. */
+  async function same(scene: Scene, keys: readonly string[]): Promise<readonly unknown[]> {
+    const real = await pressed(await gcSide(scene), scene, keys);
+    expect(await pressed(await mockSide(scene), scene, keys)).toEqual(real);
+    return real;
+  }
+  const ok = (key: string, ...handed: readonly string[]): Record<string, unknown> => ({ key, offered: true, handed, said: null });
+
+  it('two boards that release one heist, in either order', async () => {
+    const scene: Scene = { boards: { 'board-a': ['barcode-scanning'], 'board-b': ['barcode-scanning'] }, first: ['barcode-scanning'] };
+    expect(await same(scene, ['board-a', 'board-b'])).toEqual([ok('board-a', 'barcode-scanning: waiting'), ok('board-b', 'barcode-scanning: ready')]);
+    expect(await same(scene, ['board-b', 'board-a'])).toEqual([ok('board-b', 'barcode-scanning: waiting'), ok('board-a', 'barcode-scanning: ready')]);
+  });
+
+  it('disjoint boards with one heist queued behind the other, in either order', async () => {
+    const scene: Scene = { boards: { 'board-a': ['live-updates'], 'board-b': ['offline-ticks'] } };
+    const both = ['live-updates: waiting', 'offline-ticks: waiting'];
+    expect(await same(scene, ['board-a', 'board-b'])).toEqual([ok('board-a', ...both), ok('board-b', 'offline-ticks: waiting')]);
+    expect(await same(scene, ['board-b', 'board-a'])).toEqual([ok('board-b', 'offline-ticks: waiting'), ok('board-a', ...both)]);
+  });
+
+  it('a newer version that changed a board\'s heist, the one behind it, or both, with one board open or two', async () => {
+    const both = ['live-updates: waiting', 'offline-ticks: waiting'];
+    expect(await same({ boards: { 'board-a': ['live-updates'] }, changed: ['live-updates', 'offline-ticks'] }, ['board-a'])).toEqual([ok('board-a', ...both)]);
+    const two: Scene = { boards: { 'board-a': ['live-updates'], 'board-b': ['offline-ticks'] }, changed: ['live-updates'] };
+    expect(await same(two, ['board-b', 'board-a'])).toEqual([ok('board-b', ...both), ok('board-a', ...both)]);
+    expect(await same(two, ['board-a', 'board-b'])).toEqual([ok('board-a', ...both), ok('board-b', 'offline-ticks: waiting')]);
+  });
+
+  it('a board that releases heists never handed over, one of them another board\'s too', async () => {
+    const scene: Scene = { boards: { 'board-a': ['live-updates', 'offline-ticks'], 'board-b': ['live-updates'] }, first: ['shared-list'] };
+    const both = ['live-updates: waiting', 'offline-ticks: waiting'];
+    expect(await same(scene, ['board-a', 'board-b'])).toEqual([ok('board-a', ...both), ok('board-b', ...both)]);
+  });
+
+  it('a released heist that has started, with one queued behind it that the board releases too', async () => {
+    const scene: Scene = { boards: { 'board-a': ['shared-list', 'live-updates'] }, started: ['shared-list'] };
+    const real = await same(scene, ['board-a']);
+    expect(real).toMatchObject([{ offered: true }]);
   });
 });
 

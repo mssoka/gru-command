@@ -375,6 +375,25 @@ describe('native decision board (#745)', () => {
     expect(approveBtn().textContent).toBe('Approve and build: A list');
   });
 
+  it('offers the press while another board holds a heist that goes, sends every tick the route makes, and says what goes along and still waits (#819)', async () => {
+    const heists = [...BUILD.heists, { key: 'quick-add', title: 'Quick add', goal: 'Add fast.', verify: 'It lands.', covers: ['R1'], after: ['shared-list'], because: 'it uses the list' }];
+    const queued = (key: string, title: string, handover: 'handed-over' | 'changed', moves: readonly string[] = []) => ({ key, title, handover, entry: { id: key, state: 'waiting' as const, job: null }, base: null, changes: [], moves });
+    const hold = (key: string, held: readonly string[]) => ({ key, reason: 'waiting' as const, steps: [], wholePlan: false, heists: held, board: true as const });
+    const { onApprove } = mount({
+      question: question({ card: { ...CARD, board: { releases: ['shared-list'] } } }),
+      document: { ...DOCUMENT, build: { heists } } as unknown as BlueprintDocument,
+      build: build({
+        heists: [queued('shared-list', 'Shared list', 'handed-over', ['quick-add']), queued('barcode-scanning', 'Barcode scanning', 'handed-over'), queued('quick-add', 'Quick add', 'changed')],
+        holds: [hold('board-layout', ['shared-list']), hold('board-scan', ['shared-list', 'quick-add'])],
+      }),
+    });
+    expect(q('.plan-board__releases').textContent).toBe('Releases for the build: Shared list. Shared list goes again, carrying your choice. Quick add goes along. Shared list and Quick add still wait for your choice on another board. Build in pantry.');
+    expect(approveBtn().getAttribute('aria-disabled')).toBeNull();
+    approveBtn().click();
+    await Promise.resolve();
+    expect(onApprove).toHaveBeenCalledWith(expect.objectContaining({ selected: ['shared-list', 'quick-add'] }));
+  });
+
   it('updates in place from a fresh Blueprint and build view, revalidating releases and keeping the owner\'s note and choice', () => {
     const { handle, root } = mount();
     const note = q<HTMLTextAreaElement>('.plan-board__note');
