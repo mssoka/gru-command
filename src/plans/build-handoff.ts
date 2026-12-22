@@ -1213,7 +1213,7 @@ export function createBuildHandoff(options: BuildHandoffOptions): BuildHandoff {
     if (same) {
       const own = state.handed.filter((item) => item.approvalId === newest.approvalId);
       const ticked = [...input.selected, ...(input.blueprintFile ? [BLUEPRINT_FILE_HEIST] : [])].flatMap((key) => state.current.get(key) ?? []);
-      const reads = input.decision === undefined && view.blueprint?.revision === input.revision ? planVersionIdentities(ledger.planBuildSource(planId, input.revision)) : null;
+      const reads = input.decision === undefined && view.blueprint?.revision === input.revision ? planVersionIdentities(applyHeistProfiles(ledger.planBuildSource(planId, input.revision), profileOverridesOf(state, input.revision))) : null;
       const stands = (item: Handed): boolean => !died(item) && (reads === null || sameHeistIdentity(reads, item.key, item.identity));
       if (!own.some(died) && ticked.every(stands)) return { approval: newest, handedOver: handedOver(own), cancelled: [], again: true, words: alreadyWords(plan.name) };
     }
