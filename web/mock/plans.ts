@@ -2587,7 +2587,6 @@ function droppedOf(entry: MockPlan, doc: Doc): readonly PlanBuildDroppedJson[] {
         moves: heist.moves ?? droppedMoves(entry, doc, heist.key),
         sameWork: heist.sameWork ?? doc.build.heists.filter((other) => other.key !== heist.key && other.covers.some((id) => heist.covers.includes(id))).map((other) => other.key),
         takeOut,
-        ...(heist.started && !takeOut && entry.bases.has(heist.key) ? { changeWaits: true as const } : {}),
       }];
     });
 }
@@ -3532,17 +3531,14 @@ function approveBuild(entry: MockPlan, body: Record<string, unknown>): PlanBuild
   }
   const approval: PlanBuildApprovalJson = {
     approvalId: approvalIdOf(read, last?.approvalId ?? null), planId: entry.record.id, revision: latest, sha256: sha,
-    selected: [...effect.ticked, ...effect.takeOuts.map(takeOutHeistId)], moved: effect.moved, cancelled: [...replaced, ...dropped.map((heist) => heist.key), ...droppedNow.filter((heist) => heist.changeWaits === true).map((heist) => heist.key)],
+    selected: [...effect.ticked, ...effect.takeOuts.map(takeOutHeistId)], moved: effect.moved, cancelled: [...replaced, ...dropped.map((heist) => heist.key)],
     blueprintFile: effect.copy, repo: repoOf(entry)!, after: last?.approvalId ?? null,
     ...(boardDecision === undefined ? {} : { boardDecision }),
     approvedAt: now(),
   };
-  // A dropped heist that started loses the change waiting for its work.
-  const changes = droppedNow.filter((heist) => heist.changeWaits === true);
   const cancelled = [
     ...replaced.map((key) => ({ key, title: titles.get(key)!, entryId: entry.handed.get(key)!.entryId })),
     ...dropped.map((heist) => ({ key: heist.key, title: heist.title, entryId: heist.entryId })),
-    ...changes.map((heist) => ({ key: heist.key, title: heist.title, entryId: entry.handed.get(heist.key)!.entryId, change: true })),
   ];
   const amended = new Set(effect.ticked.filter((key) => facts.standing.get(key)?.amend === true));
   for (const key of effect.going) {
@@ -3584,12 +3580,6 @@ function approveBuild(entry: MockPlan, body: Record<string, unknown>): PlanBuild
     entry.handed.delete(heist.key);
     const at = buildDropped.findIndex((other) => other.key === heist.key);
     if (at >= 0) buildDropped.splice(at, 1);
-    entry.bases.delete(heist.key);
-  }
-  for (const heist of changes) {
-    const base = entry.bases.get(heist.key)!;
-    entry.handed.set(heist.key, base.handed);
-    buildStates.set(heist.key, base.state);
     entry.bases.delete(heist.key);
   }
   for (const key of effect.takeOuts) {
