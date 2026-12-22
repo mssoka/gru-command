@@ -14,7 +14,8 @@ import { LedgerDb } from '../src/ledger/db.js';
 import { blueprintMarkdown, BLUEPRINT_SECTION_MAX_CHARS, parseBlueprintDocument, type BlueprintDocument } from '../src/plans/blueprint-doc.js';
 import { dashedHeistSteps, markdownLiteral } from '../src/plans/build-plan.js';
 import { approvalLimits, buildPlanSha256 } from '../src/plans/build-handoff.js';
-import { heldHeists } from '../src/plans/build-rules.js';
+import { buildFactsOf, canApprove, heldHeists } from '../src/plans/build-rules.js';
+import type { BuildView } from '../src/plans/build-status-types.js';
 import { createBuildStatusReader } from '../src/plans/build-status-reader.js';
 import {
   BLUEPRINT_FILE_HEIST,
@@ -1711,6 +1712,102 @@ describe('changes after building started (#693 step 6)', () => {
     expect([fresh.state, fresh.prerequisites]).toEqual(['ready', []]);
     expect((JSON.parse(fresh.briefing) as { plan: { followUp?: unknown } }).plan.followUp).toBeUndefined();
     reader.dispose();
+  });
+
+  /** Offline ticks handed over and merged, dropped by version 2, its
+   * take-out approved and started, and back in version 3. */
+  const broughtBack = async () => {
+    const h = await fixture();
+    const planId = h.agreedPlan();
+    const key = 'offline-ticks';
+    const ok = async (selected: readonly string[]): Promise<void> => {
+      const reply = await h.approve(planId, selected, { blueprintFile: false });
+      expect(reply.status, JSON.stringify(reply.body)).toBe(200);
+    };
+    const drop = (goal?: string): void => writeVersion(h, planId, (doc) => {
+      const build = doc['build'] as { heists: Record<string, unknown>[] };
+      return { ...doc, build: { heists: build.heists.map((heist) => (heist['key'] === key ? { ...heist, key: 'offline', ...(goal === undefined ? {} : { goal }) } : heist)) } };
+    });
+    await ok(ALL);
+    const built = entriesFor(h, key)[0]!;
+    start(h, { ...built, title: 'Offline ticks' }, 'merged');
+    drop();
+    const takeOutId = takeOutHeistId(key);
+    await ok([takeOutId]);
+    const out = entriesFor(h, takeOutId)[0]!;
+    start(h, { ...out, title: 'Take out Offline ticks' });
+    writeVersion(h, planId, (doc) => doc);
+    const reader = createBuildStatusReader({ ledger: h.ledger, repoPath: h.repos.pathOf, workflow: () => h.intake.workflow() });
+    const job = (id: string, status: string): void => { h.db.handle.prepare('UPDATE jobs SET status = ? WHERE id = ?').run(status, id); };
+    /** The page's answer and the summary's, which always agree. */
+    const read = async () => {
+      const view = await h.buildView(planId) as unknown as BuildView;
+      const { plan, blueprint } = h.ledger.getPlanView(planId);
+      const document = blueprint?.format === 2 ? blueprint.document : null;
+      const status = reader.status(plan)!;
+      expect(status.summary.unreadable).toBe(false);
+      expect(status.summary.approvable).toBe(canApprove(buildFactsOf(document!.build!, view, true), { agreed: document!.shape === 'agreed', repo: true }));
+      return { view, heist: view.heists.find((heist) => heist.key === key), status: status.heists.find((heist) => heist.key === key), approvable: status.summary.approvable };
+    };
+    return { h, planId, key, built, out, ok, drop, job, read, dispose: () => reader.dispose() };
+  };
+
+  it('a heist brought back while its take-out runs is built from the start once that is merged (#814)', async () => {
+    const f = await broughtBack();
+    const back = await f.read();
+    expect(back.view.limits).toEqual([]);
+    expect(back.heist).toMatchObject({ handover: 'started', changes: [], base: { id: f.out.id } });
+    await f.ok([f.key]);
+    const again = entriesFor(f.h, f.key).find((entry) => entry.id !== f.built.id)!;
+    expect(again.state).toBe('waiting');
+    expect(again.prerequisites).toContainEqual({ id: f.out.id, milestone: 'merged' });
+    expect((JSON.parse(again.briefing) as { plan: Record<string, unknown> }).plan).not.toHaveProperty('followUp');
+    const waiting = await f.read();
+    expect(waiting.heist).toMatchObject({ handover: 'handed-over' });
+    expect(waiting.status?.changed).toBe('Being taken out as version 2 asked; version 3\'s new build follows once this is merged');
+    // The take-out fails: what it would have removed still stands, so the
+    // next try changes that work.
+    f.job(f.out.id, 'binned');
+    expect((await f.read()).heist).toMatchObject({ handover: 'failed', base: { id: f.built.id } });
+    await f.ok([f.key]);
+    const retry = entriesFor(f.h, f.key).at(-1)!;
+    expect(retry.prerequisites).toContainEqual({ id: f.built.id, milestone: 'merged' });
+    expect((JSON.parse(retry.briefing) as { plan: Record<string, unknown> }).plan).toHaveProperty('followUp');
+    f.dispose();
+  });
+
+  it('a heist brought back after its take-out merged is not built, and its approval queues it (#814)', async () => {
+    const f = await broughtBack();
+    f.job(f.out.id, 'merged');
+    const back = await f.read();
+    expect(back.approvable).toBe(true);
+    expect(back.status).toMatchObject({ state: 'planned', words: 'Not approved yet', changed: 'Taken out as version 2 asked; version 3 brings it back: ticking it queues it' });
+    await f.ok([f.key]);
+    const again = entriesFor(f.h, f.key).at(-1)!;
+    expect(again.prerequisites).toContainEqual({ id: f.out.id, milestone: 'merged' });
+    // Once the heist it builds on is merged too, it is free to start.
+    for (const { id } of again.prerequisites.filter((item) => item.id !== f.out.id)) {
+      const entry = f.h.ledger.listPipelineEntries().find((row) => row.id === id)!;
+      start(f.h, entry, 'merged');
+    }
+    expect(f.h.pipeline.assess([again.id]).get(again.id)).toBe('ready');
+    f.h.db.handle.prepare("UPDATE pipeline_entries SET state = 'ready' WHERE id = ?").run(again.id);
+    expect((await f.read()).status?.changed).toBe('Taken out as version 2 asked; version 3\'s new build is queued');
+    f.dispose();
+  });
+
+  it('a heist dropped again while its take-out runs only loses its waiting build (#814)', async () => {
+    const f = await broughtBack();
+    await f.ok([f.key]);
+    const again = entriesFor(f.h, f.key).find((entry) => entry.id !== f.built.id)!;
+    f.drop('Ticking off works with no signal, on both phones.');
+    const dropped = await f.read();
+    expect(dropped.view.dropped).toEqual([expect.objectContaining({ key: f.key, entryId: again.id, started: false, takeOut: false })]);
+    await f.ok(['offline']);
+    expect(f.h.pipeline.entry(again.id)?.state).toBe('cancelled');
+    expect(f.h.pipeline.entry(f.out.id)?.state).toBe('admitted');
+    expect((await f.read()).view.dropped).toEqual([expect.objectContaining({ key: f.key, started: true, takeOut: true })]);
+    f.dispose();
   });
 
   it('keeps a dead base for a waiting take-out too, so status stays readable and tells the failed take-out', async () => {

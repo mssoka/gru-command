@@ -315,11 +315,19 @@ export function buildStatus(input: BuildStatusInput): BuildStatus | null {
     // the newest version changes it, and nothing goes until the owner
     // answers, so it never reads as handed over as it is.
     const waiting = dashed.get(key);
-    if (waiting !== undefined) {
-      const waits = `version ${input.revision} changes it: ${joinNames(waiting.map((step) => `“${step.title}”`))} ${waiting.length === 1 ? 'waits' : 'wait'} on your answer`;
+    const waits = waiting === undefined ? null
+      : `version ${input.revision} changes it: ${joinNames(waiting.map((step) => `“${step.title}”`))} ${waiting.length === 1 ? 'waits' : 'wait'} on your answer`;
+    if (newest.takeOut === true && all.at(-1)!.entry.state === 'merged') {
+      // It came back after its work was taken out: nothing of it is built.
+      return {
+        ...base, ...NOTHING, state: 'planned', words: NOT_APPROVED_WORDS, revision: null,
+        changed: `Taken out as version ${newest.revision} asked; ${waits ?? `version ${input.revision} brings it back: ticking it queues it`}`,
+      };
+    }
+    if (waits !== null) {
       moved.push(moved.length > 0 ? waits : `${movedWords(shown.entry, shown.record.revision)}; ${waits}`);
     } else if (newest.identity !== null && input.identities.has(key) && !sameHeistIdentity(input.identities, key, newest.identity)) {
-      const changes = input.amend?.has(key) === true
+      const changes = input.amend?.has(key) === true && newest.takeOut !== true
         ? `version ${input.revision} changes it: approving sends the change to its held minion now`
         : `version ${input.revision} changes it: ticking it queues the change`;
       moved.push(moved.length > 0 ? changes : `${movedWords(shown.entry, shown.record.revision)}; ${changes}`);
@@ -412,14 +420,16 @@ interface Approved {
  */
 function pairWords(older: Approved, newer: Approved): string {
   const retry = older.record.identity !== null && older.record.identity === newer.record.identity;
-  const name = retry ? 'the new try' : newer.record.takeOut === true ? `version ${newer.record.revision}'s take-out` : `version ${newer.record.revision}'s change`;
-  const first = older.entry.state === 'merged'
+  const name = retry ? 'the new try' : older.record.takeOut === true ? `version ${newer.record.revision}'s new build` : newer.record.takeOut === true ? `version ${newer.record.revision}'s take-out` : `version ${newer.record.revision}'s change`;
+  const first = older.record.takeOut === true && older.entry.state !== 'failed'
+    ? `${older.entry.state === 'merged' ? 'Taken' : 'Being taken'} out as version ${older.record.revision} asked`
+    : older.entry.state === 'merged'
     ? `Merged as version ${older.record.revision} read it`
     : older.entry.state === 'failed'
       ? `${retry ? 'An earlier try' : `Version ${older.record.revision}'s work`} failed: ${older.entry.reason ?? 'GC could not finish it'}`
       : movedWords(older.entry, older.record.revision);
   const beside = !OVER.has(older.entry.state);
-  return `${first}; ${name} ${otherWords(newer.entry, beside, older.entry.state)}`;
+  return `${first}; ${name} ${otherWords(newer.entry, beside, older.record.takeOut === true && older.entry.state === 'merged' ? 'planned' : older.entry.state)}`;
 }
 
 /** How the newer approval stands: beside work not settled ("is also being

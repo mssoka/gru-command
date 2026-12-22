@@ -54,6 +54,7 @@ import {
   planChanges,
   planChangeLines,
   applyHeistProfiles,
+  isTakeOutBriefing,
   planEntryIdentity,
   planHeistTooLargeWords,
   planIntakeId,
@@ -500,7 +501,7 @@ function sizeLimitsOf(source: PlanBuildSource, measure: Measure, context: LimitC
       limits.push({ kind: 'blueprint', heists: [], words: 'The Blueprint is too long to put in the repository as one file: shorten it.' });
     } else if (takenOutKey(heist.id) !== null) {
       limits.push({ kind: 'heist', heists: [heist.id], words: planHeistTooLargeWords({ title: heist.title, bytes: size, takeOut: true }) });
-    } else if (beforeOf(heist.id) !== undefined) {
+    } else if (beforeOf(heist.id) !== undefined && !isTakeOutBriefing(beforeOf(heist.id)!)) {
       limits.push({ kind: 'heist', heists: [heist.id], words: planHeistTooLargeWords({ title: heist.title, bytes: size, followUp: true }) });
     } else if (bytes(plain, heist) <= PLAN_BRIEFING_MAX_BYTES) {
       byAnswers.push(heist.id);
@@ -622,7 +623,7 @@ export function createBuildHandoff(options: BuildHandoffOptions): BuildHandoff {
    * for it: its entry's profile, else its briefing's, else its job's
    * recorded assignment; only a build heist profile counts. */
   function profileRanOn(item: Handed | undefined): BuildHeistProfileName | null {
-    if (item === undefined) return null;
+    if (item === undefined || item.takeOut === true) return null;
     const jobId = item.row.jobId ?? item.entryId;
     const profile = item.row.profile ?? profileFromBriefing(item.row.briefing) ?? persistedTaskProfile(options.ledger, jobId)?.profile ?? null;
     return profile !== null && (BUILD_HEIST_PROFILES as readonly string[]).includes(profile) ? profile as BuildHeistProfileName : null;
@@ -635,6 +636,14 @@ export function createBuildHandoff(options: BuildHandoffOptions): BuildHandoff {
   /** The newest live started entry of `key`: the base a change changes. */
   function baseOf(state: BuildState, key: string): Handed | undefined {
     return [...entriesOf(state, key)].reverse().find((item) => !item.dead && item.started);
+  }
+
+  /** The started work of a dropped heist that still stands, given its newest
+   * live hand-over: none when it came back and was dropped again after a
+   * take-out started, as only that take-out is left (#814). */
+  function droppedBaseOf(state: BuildState, key: string, newest: Handed): Handed | undefined {
+    const base = baseOf(state, key);
+    return base?.takeOut === true && newest.takeOut !== true ? undefined : base;
   }
 
   function jobOf(item: Handed): string | null {
@@ -698,7 +707,7 @@ export function createBuildHandoff(options: BuildHandoffOptions): BuildHandoff {
         base: base === undefined ? null : { id: base.entryId, job: jobOf(base) },
         changes: changes.get(heist.key) ?? [],
         moves: movesOf(state, heist.key),
-        ...((handover === 'started' || handover === 'changed') && base !== undefined && raising.has(heist.key) ? { amend: true as const } : {}),
+        ...((handover === 'started' || handover === 'changed') && base !== undefined && base.takeOut !== true && raising.has(heist.key) ? { amend: true as const } : {}),
       };
     });
   }
@@ -719,7 +728,7 @@ export function createBuildHandoff(options: BuildHandoffOptions): BuildHandoff {
       const newest = entriesOf(state, key).filter((item) => !item.dead).at(-1);
       if (newest === undefined) return [];
       if (newest.takeOut === true && jobOf(newest) === 'merged') return [];
-      const base = baseOf(state, key);
+      const base = droppedBaseOf(state, key, newest);
       if (base === undefined) return [];
       return [{ key, title: base.title, base, newest, takeOut: newest.takeOut === true }];
     });
@@ -736,7 +745,7 @@ export function createBuildHandoff(options: BuildHandoffOptions): BuildHandoff {
       // A finished take-out settles the dropped heist: the view and page
       // stop showing it (status already leaves it).
       if (newest.takeOut === true && jobOf(newest) === 'merged') return [];
-      const base = baseOf(state, key);
+      const base = droppedBaseOf(state, key, newest);
       const chosen = base ?? newest;
       return [{ key, title: chosen.title, entryId: chosen.entryId, started: base !== undefined, moves: movesOf(state, key), sameWork: sameWork.get(key) ?? [], takeOut: newest.takeOut === true }];
     });
@@ -868,6 +877,8 @@ export function createBuildHandoff(options: BuildHandoffOptions): BuildHandoff {
       keep.add(newest.entryId);
       const base = own.slice(0, -1).reverse().find((item) => item.started && !item.dead);
       if (base !== undefined) keep.add(base.entryId);
+      // The work a take-out under way takes out still stands if that fails.
+      if (base?.takeOut === true) for (const item of own) if (base.prerequisites.includes(item.entryId)) keep.add(item.entryId);
       // Keep the base a live follow-up or take-out names even after it died,
       // so the hand-over still reads failed and the status finds it.
       if (!newest.dead) {
@@ -1343,7 +1354,7 @@ export function createBuildHandoff(options: BuildHandoffOptions): BuildHandoff {
     for (const key of planned.ticked) {
       if (key === BLUEPRINT_FILE_HEIST || takenOutKey(key) !== null) continue;
       const base = baseOf(state, key);
-      if (base === undefined) continue;
+      if (base === undefined || base.takeOut === true) continue;
       const now = handover(key);
       if (now !== 'started' && now !== 'changed') continue;
       const raiser = raisers.find((candidate) => candidate.heistKey === key && (candidate.jobId === base.entryId || candidate.heistKey === key));
@@ -1399,10 +1410,10 @@ export function createBuildHandoff(options: BuildHandoffOptions): BuildHandoff {
       let proposal: Awaited<ReturnType<IntakeService['previewPlan']>>;
       const work = options.intake.previewPlan(
         { repoPath: repo.path, intakeId, requestId: approvalId, source: { kind: 'plan', planId, revision: latest }, plan: planBuildIntakePlan(source, capture, limitContext(planId, state, build).takeOuts) },
-        // A board decision is pending until the approval's transaction records
-        // it: the preview's captured snapshots must carry it too (#745). An
-        // ordinary approval keeps intake's own capture path unchanged.
-        boardDecisionInput === undefined ? undefined : capture,
+        // The very capture the view and the limits read: it carries what the
+        // plan's stored version does not, a board decision this approval
+        // records (#745) and the task profiles the owner chose (#815).
+        capture,
       );
       pendingPreview = work;
       try {

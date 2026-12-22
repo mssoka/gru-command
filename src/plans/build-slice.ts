@@ -626,6 +626,13 @@ interface BriefingParts {
   readonly plan: PlanSlice;
 }
 
+/** Whether a frozen briefing is a take-out's: it leaves no work of its heist
+ * behind, so a heist that comes back after it is built from the start. */
+export function isTakeOutBriefing(briefing: string): boolean {
+  const { plan } = JSON.parse(briefing) as { readonly plan?: { readonly takeOut?: unknown } };
+  return plan?.takeOut !== undefined;
+}
+
 function briefingParts(briefing: string): BriefingParts {
   const parsed = JSON.parse(briefing) as { readonly heist?: Heist; readonly plan?: PlanSlice };
   if (parsed.heist === undefined || parsed.plan === undefined || !Array.isArray(parsed.plan.requirements)) throw new IntakeError('intake_invalid_plan', 'this briefing is not a build heist\'s');
@@ -816,7 +823,9 @@ export interface PlanHeistBriefingInput {
   readonly approval: Readonly<Record<string, unknown>>;
   /** A heist built before (its frozen briefing): this hand-over changes
    * that work instead of building the heist again. GC's Blueprint heist
-   * writes its file whole either way, so it never carries one. */
+   * writes its file whole either way, so it never carries one; nor does a
+   * heist that came back after its take-out, which has no work to change
+   * (#814): it only waits for the take-out. */
   readonly builtBefore?: string;
 }
 
@@ -832,7 +841,7 @@ export function renderPlanHeistBriefing(input: PlanHeistBriefingInput): string {
     const taken = takeOutOf(input.proposal, input.builtBefore);
     followUp = { takeOut: taken.takeOut };
     used = [...used, ...taken.used];
-  } else if (input.builtBefore !== undefined && input.heist.id !== BLUEPRINT_FILE_HEIST) {
+  } else if (input.builtBefore !== undefined && input.heist.id !== BLUEPRINT_FILE_HEIST && !isTakeOutBriefing(input.builtBefore)) {
     const before = briefingParts(input.builtBefore);
     followUp = { followUp: { policy: FOLLOW_UP_POLICY, builtAs: before.plan.version, changes: sliceChanges(before, { heist: input.heist, plan: slice as unknown as PlanSlice }) } };
   }
@@ -904,7 +913,7 @@ export function planHeistBriefing(input: PlanHeistBriefingInput): string {
       title: input.heist.title, bytes,
       blueprint: input.heist.id === BLUEPRINT_FILE_HEIST,
       takeOut: takenOutKey(input.heist.id) !== null,
-      followUp: input.builtBefore !== undefined,
+      followUp: input.builtBefore !== undefined && !isTakeOutBriefing(input.builtBefore),
     }), 413);
   }
   return briefing;

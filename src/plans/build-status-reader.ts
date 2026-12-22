@@ -358,7 +358,9 @@ function viewFactsOf(
       const newest = entriesOf(key).filter((standing) => !standing.dead).at(-1);
       if (newest === undefined) return [];
       if (newest.item.takeOut === true && jobOf(newest) === 'merged') return [];
-      const base = baseOf(key);
+      // Dropped again after its take-out started: nothing of it stands.
+      const started = baseOf(key);
+      const base = started?.item.takeOut === true && newest.item.takeOut !== true ? undefined : started;
       const chosen = base ?? newest;
       return [{ key, title: chosen.item.title, started: base !== undefined, moves: movesOf(key), sameWork: [] as readonly string[], takeOut: newest.item.takeOut === true }];
     });
@@ -547,7 +549,7 @@ export function createBuildStatusReader(options: BuildStatusReaderOptions): Buil
       const newest = own.at(-1);
       if (newest === undefined || newest.dead || newest.item.takeOut === true) continue;
       const base = latestBase(key);
-      if (base === undefined) continue;
+      if (base === undefined || base.takeOut === true) continue;
       const briefing = briefingOf(base);
       if (briefing !== undefined) builtBefore.set(takeOutHeistId(key), briefing);
       takeOuts.push({ key, title: base.title });

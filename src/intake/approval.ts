@@ -120,7 +120,8 @@ export function freezeDecision(proposal: Proposal, input: Decision, status: Inta
     const approval = { intakeId: input.intakeId, requestId: input.requestId, revisionId: input.revisionId, selected: input.selected };
     // A heist built before changes that work: it starts once that work is
     // merged, and its briefing says what differs (#693 phase 3, step 6).
-    // A take-out heist names the entry of the heist it takes out.
+    // A take-out heist names the entry of the heist it takes out, and a
+    // heist that came back since names its take-out's.
     const base = builtOn.get(id);
     // A plan heist carries only its slice of the plan, each within its own
     // bound (#693 phase 3); every other heist carries its whole capture.
@@ -237,7 +238,8 @@ export class IntakeApprovalService {
         if (review.revisionId === input.revisionId) continue;
         const index = review.entries.findIndex((entry) => entry.id === entryId);
         if (index < 0) continue;
-        if (review.selected[index] !== heistId) break;
+        // A heist that came back waits for its own take-out (#814).
+        if (review.selected[index] !== heistId && takenOutKey(review.selected[index]!) !== heistId) break;
         const entry = review.entries[index]!;
         const row = this.options.pipeline.entry(entry.id);
         const dead = row === null || row.state === 'failed' || row.state === 'cancelled' || this.options.ledger.getJob(row.jobId ?? entry.id)?.status === 'binned';
