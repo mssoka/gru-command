@@ -932,6 +932,9 @@ describe('moving between the questions (#820)', () => {
     deck.update([DATA, WEB, NEVER], false);
     expect(document.activeElement).toBe(focused);
     expect(names()[1]).toBe('Question 2 of 3: Keep it as a web app? Waiting.');
+    // The shown card is drawn again, reworded: the dot still has the focus.
+    deck.update([{ ...DATA, cardRevision: 2 }, WEB, NEVER], false);
+    expect(document.activeElement).toBe(focused);
     // Its own question went: the focus stays in the deck, on the card.
     deck.update([DATA, { ...WEB, status: 'withdrawn' }], false);
     expect(document.activeElement).toBe(q('.plan-deck__card'));

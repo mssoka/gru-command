@@ -1204,7 +1204,6 @@ class PlanDeck implements PlanDeckHandle {
     // The state has moved on to the next card: the leaving one is no longer
     // painted from it, only taken out of reach while it flies.
     this.animating = true;
-    this.paintBusy();
     card.setAttribute('aria-busy', 'true');
     card.setAttribute('inert', '');
     const mark = el('div', `plan-deck__stamp plan-deck__stamp--${stamp.tone}`, stamp.text);
