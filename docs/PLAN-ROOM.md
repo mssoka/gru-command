@@ -1417,7 +1417,9 @@ a moment.", and one that started while intake read the plan is "Shared
 list changed in the queue a moment ago: read the plan again, then
 approve." The page, the mock and "Where this stands" all read the rules,
 so they never disagree. What waits on a heist this version dropped moves
-with its cancel, or onto the take-out when one is ticked; when a heist
+with its cancel, or onto the take-out when one is ticked; so does what
+waits on the change still waiting for a dropped heist's started work, which
+any approval cancels (`changeWaits`); when a heist
 can't be ticked now, Approve waits and says why, never asking for a tick
 the page can't give: "Charlie part waits on Bravo part, which this
 approval cancels, so Charlie part has to go again too, and it can't yet.
@@ -2946,7 +2948,11 @@ its `planChanges(base, new)` lines go to the running job as an amendment
 (`POST /api/dispatch/amendment`, the #640 machinery, effect `material`,
 approved `{by: "owner", reference: <approval id>}`), a
 `plan.build-amended` event records the new identity so the heist reads
-`handed-over`, and a directive turn resumes the minion in its worktree.
+`handed-over`, and a directive turn resumes the minion in its worktree. If
+its job has merged meanwhile, the change is an ordinary follow-up. Heists
+that wait on that job stay as they are; an earlier change to the heist that
+still waits is cancelled, and what waited on it is handed over again to wait
+on the amended job.
 Once the owner answers a change, the held job's words stop saying "decide
 on the Plan page" and say the change waits for approval on the Plan page;
 the Waves tick reads "Send the change now".
@@ -3118,8 +3124,8 @@ entry (from the newest approval that handed it over):
   finishes as approved, and approving it queues this version as a
   follow-up waiting for the started base to merge (at once when it is
   merged already);
-- `failed`: its entry failed, was cancelled or its job binned, or it is a
-  follow-up whose base died: approving it cancels the waiting follow-up
+- `failed`: its entry failed or was cancelled, its job was binned or ended
+  without a merge (`done`), or it is a follow-up whose base died: approving it cancels the waiting follow-up
   and hands over against the next live started entry, or fresh when there
   is none.
 
@@ -3130,10 +3136,12 @@ not-started entries wait on any of its entries, so a change of started
 work moves them onto the follow-up too, as a changed or failed one moves
 them onto its new entry. `dropped` lists heists an earlier version had:
 not started, the next approval cancels them; started, they get a take-out
-tick (`takeOut` true once one is under way), their `moves` and the
+tick (`takeOut` true once one is under way; `changeWaits` while a change to
+them still waits, which the next approval cancels), their `moves` and the
 `sameWork` heists of this version that build a requirement they built.
 `blueprintFile` gives the copy's path and whether the copy in the
-repository is current. A changed heist the owner does not tick keeps its
+repository is current: a copy whose job ended without a merge is offered
+again. A changed heist the owner does not tick keeps its
 place in the queue.
 
 **What GC checks**, in this order, each refused in plain words (409 unless
@@ -3337,9 +3345,12 @@ reply to her Blueprint write, so she can fix them; nothing is ever cut.
 **Approvals over the years.** Each approval has an intake id of its own,
 `<planId>.<approvalId>`, so intake's bound of 4 096 decisions and 8 MiB
 per intake id never fills with a plan's past. The plan's newest
-`plan.build-approved` event keeps, for each heist, its newest hand-over and
-the newest one that had started before it (entry, identity, title, what it
-waits on; never the briefing, which intake's record of that approval
+`plan.build-approved` event keeps, for each heist, its newest hand-over,
+the newest one that had started before it, and the newest merged one unless
+a merged take-out removed it, so that binning a started follow-up leaves
+the merged work as the next base; and, while a kept hand-over waits, the
+ones it names, however they ended, so its status can say what it
+waits on (entry, identity, title, what it waits on; never the briefing, which intake's record of that approval
 keeps). The build view and the next approval read only that event and
 those entries' rows, so they take as long after 500 approvals as after 5,
 and `GET /build` lists the newest 20 approvals. The preview request folder
@@ -3829,6 +3840,8 @@ plan, but its pull request is ready for you to merge: merge it to keep the
 work, or close it to let it go: <link>." One that started stays while a
 take-out may be approved; once a take-out is handed over its entries are
 shown as that change, and a merged take-out lets the dropped heist leave.
+A take-out waiting on a follow-up that died can never start: the tick comes
+back for the merged work under it, and approving it replaces that take-out.
 Once it is merged or stopped it leaves the status. The counts and the
 requirements' and steps' states are the newest version's heists only, but
 for `ready`: it counts every pull request of the plan ready for the owner,

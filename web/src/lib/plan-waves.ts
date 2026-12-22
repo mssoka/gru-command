@@ -323,12 +323,15 @@ export function approvedBeforeWords(facts: BuildFacts, effect: ApprovalEffect): 
     lines.push(`GC hands ${names} over again too: ${along.length === 1 ? 'it waits' : 'they wait'} on ${heist.title}.`);
   }
   for (const dropped of facts.dropped) {
-    if (dropped.started && !effect.takeOuts.includes(dropped.key)) continue;
+    const takenOut = effect.takeOuts.includes(dropped.key);
+    if (dropped.started && !takenOut && dropped.changeWaits !== true) continue;
     const along = dropped.moves.filter((key) => moved.has(key) && !said.has(key) && titles.has(key));
     if (along.length === 0) continue;
     along.forEach((key) => said.add(key));
     const names = joinNames(build.heists.filter((other) => along.includes(other.key)).map((other) => other.title));
-    lines.push(dropped.started
+    lines.push(dropped.started && !takenOut
+      ? `GC hands ${names} over again too: ${along.length === 1 ? 'it waited' : 'they waited'} on the change to ${dropped.title}, which this approval cancels.`
+      : dropped.started
       ? `GC hands ${names} over again too: ${along.length === 1 ? 'it waits' : 'they wait'} on ${dropped.title}, which this version is taking out.`
       : `GC hands ${names} over again too: ${along.length === 1 ? 'it waited' : 'they waited'} on ${dropped.title}, which this version no longer has.`);
   }

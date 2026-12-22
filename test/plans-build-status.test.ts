@@ -852,6 +852,40 @@ describe('when the plan, the pull request or the repository moves on', () => {
     expect(seen).toHaveLength(pairs.length);
   });
 
+  it('says approving sends a change to the held minion only while the heist\'s own started work is live and its newest hand-over has not failed (#817)', () => {
+    const raw = independentDocument() as { readonly flow?: { readonly steps?: readonly Record<string, unknown>[] } };
+    const document = {
+      ...raw,
+      flow: { ...raw.flow, steps: (raw.flow?.steps ?? []).map((step) => ({ ...step, requirements: Array.isArray(step['requirements']) ? step['requirements'] : [] })) },
+    } as unknown as BlueprintDocument;
+    type Put = { readonly job?: JobSummary['status']; readonly entry?: PipelineEntryStatus['state']; readonly takeOut?: true; readonly on?: string };
+    const changedOf = (...puts: readonly Put[]): string => heist(buildStatus({
+      revision: 9, document, identities: new Map([['shared-list', 'now']]), amend: new Set(['shared-list']),
+      handedOver: puts.map((put, index) => ({
+        key: 'shared-list', title: 'Shared list', covers: ['R1'], entryId: `e${index}`, revision: index + 1, approvalId: `v${index + 1}`, identity: `old-${index}`,
+        ...(put.on === undefined ? {} : { prerequisites: [put.on] }), ...(put.takeOut === true ? { takeOut: true } : {}), unmanaged: null, unreadable: null,
+      })),
+      entries: new Map(puts.map((put, index): [string, PipelineEntryStatus] => [`e${index}`, {
+        id: `e${index}`, state: put.entry ?? 'admitted', holdReason: null, failureReason: null, deferReason: null,
+        prerequisites: put.on === undefined ? [] : [{ id: put.on, milestone: 'merged' }], jobId: put.job === undefined ? null : `j${index}`,
+      }])),
+      jobs: new Map(puts.flatMap((put, index) => (put.job === undefined ? [] : [[`j${index}`, { id: `j${index}`, status: put.job, prUrl: null }] as const]))),
+      holds: new Map(), review: new Map(),
+    })!, 'shared-list').changed!;
+    const now = 'version 9 changes it: approving sends the change to its held minion now';
+    const queued = 'version 9 changes it: ticking it queues the change';
+    expect(changedOf({ job: 'blocked' })).toContain(now);
+    expect(changedOf({ job: 'blocked' }, { entry: 'waiting', on: 'e0' })).toContain(now);
+    // The newest follow-up or take-out failed: a retry, queued.
+    expect(changedOf({ job: 'blocked' }, { entry: 'cancelled', on: 'e0' })).toContain(queued);
+    expect(changedOf({ job: 'blocked' }, { job: 'binned', on: 'e0' })).toContain(queued);
+    expect(changedOf({ job: 'blocked' }, { entry: 'failed', on: 'e0', takeOut: true })).toContain(queued);
+    // Merged: no minion holds it any more.
+    expect(changedOf({ job: 'merged' })).toContain(queued);
+    // The minion that raised it is gone: a new hand-over waits, with nothing started.
+    expect(changedOf({ entry: 'ready' })).toContain(queued);
+  });
+
   it('reads a follow-up whose base died as failed, and a take-out as the dropped heist\'s own change', () => {
     const raw = independentDocument() as { readonly flow?: { readonly steps?: readonly Record<string, unknown>[] } };
     const document = {

@@ -17,7 +17,7 @@ import { approvalLimits, type LimitContext } from './build-handoff.js';
 import { buildHolds, type BuildCardRef, type BuildHold } from './build-plan.js';
 import { agreeStanding, buildFactsOf, canApprove, type BuildViewFacts } from './build-rules.js';
 import { buildStatus, UNREADABLE_STATUS, UNMANAGED_REMEDY, type HandedOverHeist, type HoldActor, type JobReview } from './build-status.js';
-import { handOverDead, takeOutHeistId, takenOutKey, type BuildHeistChange, type BuildLimit, type BuildStatus, type BuildSummary } from './build-status-types.js';
+import { droppedNewest, handOverDead, takeOutHeistId, takenOutKey, type BuildHeistChange, type BuildLimit, type BuildStatus, type BuildSummary } from './build-status-types.js';
 import { BLUEPRINT_FILE_HEIST, applyHeistProfiles, planEntryIdentity, planIntakeId, planVersionIdentities, sameHeistIdentity, setUpHeistKey, type PlanBuildSource } from './build-slice.js';
 import { SET_UP_CI_SILENT_MS, setUpCiNotRunWords, setUpCiReason, setUpCiWords } from './new-repo.js';
 
@@ -300,7 +300,7 @@ function viewFactsOf(
     const row = entries.get(item.entryId);
     if (row === undefined) return null;
     const job = row.jobId === null ? undefined : jobs.get(row.jobId);
-    const dead = handOverDead(row.state, job?.status, item.takeOut === true);
+    const dead = handOverDead(row.state, job?.status);
     const started = !dead && (row.state === 'admitting' || row.state === 'admitted');
     handed.push({ item, row, dead, started });
   }
@@ -355,14 +355,14 @@ function viewFactsOf(
   const dropped = [...new Set(handed.map((standing) => standing.item.key))]
     .filter((key) => !inPlan.has(key))
     .flatMap((key) => {
-      const newest = entriesOf(key).filter((standing) => !standing.dead).at(-1);
+      const newest = droppedNewest(entriesOf(key), (standing) => standing.item);
       if (newest === undefined) return [];
       if (newest.item.takeOut === true && jobOf(newest) === 'merged') return [];
       // Dropped again after its take-out started: nothing of it stands.
       const started = baseOf(key);
       const base = started?.item.takeOut === true && newest.item.takeOut !== true ? undefined : started;
       const chosen = base ?? newest;
-      return [{ key, title: chosen.item.title, started: base !== undefined, moves: movesOf(key), sameWork: [] as readonly string[], takeOut: newest.item.takeOut === true }];
+      return [{ key, title: chosen.item.title, started: base !== undefined, moves: movesOf(key), sameWork: [] as readonly string[], takeOut: newest.item.takeOut === true, changeWaits: base !== undefined && entriesOf(key).some((standing) => !standing.dead && !standing.started && standing.item.takeOut !== true) }];
     });
   return { heists, dropped, holds, limits, approvals: state === null ? [] : [state.approval] };
 }
@@ -405,8 +405,8 @@ export function createBuildStatusReader(options: BuildStatusReaderOptions): Buil
 
   /**
    * What the plan keeps of its hand-overs, as its newest approval left them
-   * (by heist, the newest and the newest that had started before it), each
-   * as intake took it. A plan's repository never changes, so all its
+   * (by heist, the newest, the newest that had started before it and the
+   * newest merged), each as intake took it. A plan's repository never changes, so all its
    * approvals' records are under that repository's path.
    */
   function handedOver(plan: BuildStatusPlan, state: PlanBuildState | null): readonly HandedOverHeist[] {
@@ -527,7 +527,7 @@ export function createBuildStatusReader(options: BuildStatusReaderOptions): Buil
     const starts: Start[] = state.handOvers.filter((item) => item.key !== BLUEPRINT_FILE_HEIST).map((item) => {
       const row = entries.get(item.entryId);
       const job = row?.jobId === null || row === undefined ? undefined : jobs.get(row.jobId);
-      const dead = row === undefined || handOverDead(row.state, job?.status, item.takeOut === true);
+      const dead = row === undefined || handOverDead(row.state, job?.status);
       return { item, dead, started: !dead && (row.state === 'admitting' || row.state === 'admitted'), newest: false };
     });
     const lastOf = new Map<string, string>();
@@ -545,9 +545,8 @@ export function createBuildStatusReader(options: BuildStatusReaderOptions): Buil
     const takeOuts: { readonly key: string; readonly title: string }[] = [];
     for (const key of [...new Set(starts.map((start) => start.item.key))]) {
       if (inPlan.has(key)) continue;
-      const own = starts.filter((start) => start.item.key === key);
-      const newest = own.at(-1);
-      if (newest === undefined || newest.dead || newest.item.takeOut === true) continue;
+      const newest = droppedNewest(starts.filter((start) => start.item.key === key), (start) => start.item);
+      if (newest === undefined || newest.item.takeOut === true) continue;
       const base = latestBase(key);
       if (base === undefined || base.takeOut === true) continue;
       const briefing = briefingOf(base);

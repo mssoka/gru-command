@@ -27,6 +27,7 @@ import {
   type HeistStanding,
   type HeldBy,
 } from '../src/plans/build-rules.js';
+import { droppedNewest } from '../src/plans/build-status-types.js';
 import { PANTRY_AGREED, exampleDocument } from '../web/mock/plan-examples.js';
 
 /**
@@ -125,6 +126,17 @@ describe('each heist\'s tick', () => {
     // Without amend, its change is a follow-up that moves what waits on it.
     const ordinary = factsOf(handedOver({ 'shared-list': { handover: 'started', moves: ['live-updates'] } }));
     expect(approvalEffect(ordinary, new Set(['shared-list']), false).moved).toEqual(['live-updates']);
+  });
+
+  it('an amended heist whose earlier change still waits moves what waits on that change, or asks for it (#817)', () => {
+    const amended = { handover: 'changed', hasBase: true, amend: true, moves: ['live-updates'] } as const;
+    const effect = approvalEffect(factsOf(handedOver({ 'shared-list': amended })), new Set(['shared-list']), false);
+    expect([effect.refusal, effect.moved, effect.waits.get('shared-list')]).toEqual([null, ['live-updates'], []]);
+    const both = factsOf(handedOver({ 'shared-list': amended, 'live-updates': { handover: 'changed' } }));
+    expect(approvalEffect(both, new Set(['shared-list']), false).refusal).toEqual({
+      code: 'build_selection', heists: ['live-updates'],
+      words: 'Live updates waits on the earlier change to Shared list, which this approval replaces: tick Live updates too, so it waits on what the plan says now.',
+    });
   });
 
   it('gives a dropped heist that started a take-out tick, off by default, never in the first ticks, and none once taken out or not started', () => {
@@ -254,6 +266,34 @@ describe('what an approval does', () => {
     expect(changed.refusal?.words).toBe('Offline ticks waits on Sync, which this approval cancels: tick Offline ticks too, so it waits on what the plan says now.');
   });
 
+  it('moves or asks for what waits on the waiting change of a dropped heist that started, as on one that never started; its take-out says so instead (#817)', () => {
+    const dropped: DroppedStanding[] = [{ key: 'sync', title: 'Sync', started: true, moves: ['offline-ticks'], changeWaits: true }];
+    const effect = approvalEffect(factsOf(handedOver(), new Map(), dropped), new Set(), true);
+    expect([effect.refusal, effect.cancels, effect.moved]).toEqual([null, [], ['offline-ticks']]);
+    const changed = factsOf(handedOver({ 'offline-ticks': { handover: 'failed' } }), new Map(), dropped);
+    expect(keys(firstTicks(changed))).toEqual(['offline-ticks']);
+    expect(approvalEffect(changed, new Set(), true).refusal?.words).toBe('Offline ticks waits on the change to Sync, which this approval cancels: tick Offline ticks too, so it waits on what the plan says now.');
+    expect(approvalEffect(changed, new Set([takeOutHeistId('sync')]), false).refusal?.words).toBe('Offline ticks waits on Sync, which this approval takes out: tick Offline ticks too, so it waits on what the plan says now.');
+    // With no change waiting, its work goes on and nothing moves.
+    const running = factsOf(handedOver({ 'offline-ticks': { handover: 'failed' } }), new Map(), [{ ...dropped[0]!, changeWaits: false }]);
+    expect([keys(firstTicks(running)), approvalEffect(running, new Set(), true).refusal]).toEqual([[], null]);
+  });
+
+  it('reads a dropped heist by its newest live hand-over, but never by one stuck on its own ended work while an earlier one lives (#817)', () => {
+    const hand = (entryId: string, state: 'started' | 'waiting' | 'dead', ...prerequisites: string[]) => ({ entryId, prerequisites, dead: state === 'dead', started: state === 'started' });
+    const newest = (...own: ReturnType<typeof hand>[]): string | undefined => droppedNewest(own, (item) => item)?.entryId;
+    expect(newest()).toBeUndefined();
+    expect(newest(hand('a', 'dead'))).toBeUndefined();
+    expect(newest(hand('a', 'started'), hand('b', 'waiting', 'a'))).toBe('b');
+    expect(newest(hand('a', 'started'), hand('b', 'dead', 'a'))).toBe('a');
+    // Stuck behind b, which ended: a still stands.
+    expect(newest(hand('a', 'started'), hand('b', 'dead', 'a'), hand('c', 'waiting', 'b'))).toBe('a');
+    // One that started is not stuck, whatever its base became.
+    expect(newest(hand('a', 'started'), hand('b', 'dead', 'a'), hand('c', 'started', 'b'))).toBe('c');
+    // Nothing else lives: the stuck one itself, so an approval cancels it.
+    expect(newest(hand('b', 'dead'), hand('c', 'waiting', 'b'))).toBe('c');
+  });
+
   it('refuses an approval that does nothing, and takes one that only puts the copy in', () => {
     expect(approvalEffect(factsOf(handedOver()), new Set(), false).refusal?.words)
       .toBe('There is nothing to approve: every heist is handed over as it reads in this version, and the repository\'s copy is current.');
@@ -271,6 +311,24 @@ describe('what an approval does', () => {
     ]);
     expect(approvalEffect(factsOf({ 'shared-list': { handover: 'handed-over', merged: true } }), new Set(['live-updates']), false).waits.get('live-updates')).toEqual([]);
     expect(approvalEffect(factsOf({ 'shared-list': { handover: 'handed-over' } }), new Set(['live-updates']), false).waits.get('live-updates')).toEqual(['shared-list']);
+  });
+
+  it('says a heist that goes waits for its own started work until that is merged, whatever takes it there (#817)', () => {
+    const waits = (stand: Stand, ticked = 'shared-list') => approvalEffect(factsOf(handedOver({ 'shared-list': stand })), new Set([ticked]), false).waits.get('shared-list');
+    const running = { hasBase: true, baseMerged: false };
+    expect(waits({ handover: 'started', ...running })).toEqual(['shared-list']);
+    // Tried again on work still running, or on a take-out still running.
+    expect(waits({ handover: 'failed', ...running })).toEqual(['shared-list']);
+    expect(waits({ handover: 'failed', ...running, takenOut: true })).toEqual(['shared-list']);
+    // That work is merged, or died: it starts now.
+    expect(waits({ handover: 'failed', hasBase: true, baseMerged: true })).toEqual([]);
+    expect(waits({ handover: 'failed' })).toEqual([]);
+    // An amendment goes to the running minion.
+    expect(waits({ handover: 'started', ...running, amend: true })).toEqual([]);
+    // One that moves without a tick waits for its own work too.
+    const moving = factsOf(handedOver({ 'shared-list': { handover: 'failed', moves: ['live-updates'] }, 'live-updates': { handover: 'handed-over', ...running } }));
+    const effect = approvalEffect(moving, new Set(['shared-list']), false);
+    expect([effect.moved, effect.waits.get('live-updates')]).toEqual([['live-updates'], ['live-updates', 'shared-list']]);
   });
 
   it('can be approved only with a repository and an agreed Blueprint, and something to approve as the page opens it', () => {

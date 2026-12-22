@@ -85,10 +85,24 @@ export function takenOutKey(heistId: string): string | null {
 }
 
 /** Whether a hand-over's work will never come: its entry failed or was
- * cancelled, or its job was binned; a take-out's also when its job ended
- * without a merge, since the work it was to take out still stands (#814). */
-export function handOverDead(entryState: string, jobStatus: string | null | undefined, takeOut: boolean): boolean {
-  return entryState === 'failed' || entryState === 'cancelled' || jobStatus === 'binned' || (takeOut && jobStatus === 'done');
+ * cancelled, its job was binned, or its job is `done`. GC reads a merge it
+ * sees as `merged`, so `done` is closed without one, and nothing that waits
+ * for its merge can ever start (#814, #817). A job closed as `done` by hand
+ * can hide a merge: GC doesn't look again, and counts it as not merged. */
+export function handOverDead(entryState: string, jobStatus: string | null | undefined): boolean {
+  return entryState === 'failed' || entryState === 'cancelled' || jobStatus === 'binned' || jobStatus === 'done';
+}
+
+/** The hand-over a dropped heist is read by, of its own (oldest first): the
+ * newest alive one, but one that waits on work of its own that died can
+ * never start, so an earlier alive one goes before it (#817). */
+export function droppedNewest<T extends { readonly dead: boolean; readonly started: boolean }>(
+  own: readonly T[],
+  handOverOf: (item: T) => { readonly entryId: string; readonly prerequisites: readonly string[] },
+): T | undefined {
+  const alive = own.filter((item) => !item.dead);
+  const stuck = (item: T): boolean => !item.started && own.some((other) => other.dead && handOverOf(item).prerequisites.includes(handOverOf(other).entryId));
+  return [...alive].reverse().find((item) => !stuck(item)) ?? alive.at(-1);
 }
 
 export const HEIST_STATES = ['planned', 'waiting', 'queued', 'working', 'with-perkins', 'ready-to-merge', 'merging', 'merged', 'failed', 'held'] as const;
@@ -274,6 +288,9 @@ export interface BuildDropped {
   readonly sameWork: readonly string[];
   /** A take-out of it has been handed over already. */
   readonly takeOut: boolean;
+  /** It started, and a change to it still waits: the next approval cancels
+   * that change (#817). */
+  readonly changeWaits?: true;
 }
 
 export type BuildLimitKind = 'answers' | 'heist' | 'blueprint' | 'plan' | 'approval' | 'setup';
