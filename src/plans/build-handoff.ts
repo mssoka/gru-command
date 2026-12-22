@@ -310,8 +310,10 @@ function verifyBoardDecision(questions: readonly PlanViewQuestion[], decision: N
     throw new PlanError('question_withdrawn', `question "${decision.key}" was withdrawn and no longer needs an answer`);
   }
   // A board is decided once (#745 review): only the approval that decided
-  // it, sent again, carries its choice a second time.
-  if (question.status === 'answered' && !resent) {
+  // it, sent again, carries its choice a second time, and only while that
+  // is still the answer (#819).
+  const stillChosen = question.answer?.kind === 'option' && question.answer.optionId === decision.optionId && question.note === decision.note;
+  if (question.status === 'answered' && !(resent && stillChosen)) {
     const said = question.answer === null ? '' : describePlanAnswer(question.card, question.answer);
     throw new PlanError('question_answered',
       `The board “${question.card.question}” is already decided: ${said}${question.note === null ? '' : ` (note: ${question.note})`}. A different choice needs a new board: ask Margo for one.`);
@@ -1198,17 +1200,22 @@ export function createBuildHandoff(options: BuildHandoffOptions): BuildHandoff {
       }
     }
     // The same approval again: the newest one, with the same version,
-    // sha256, ticks and copy choice. While none of its heists failed, it
-    // went through already (even after Margo wrote a newer version). A
+    // sha256, ticks and copy choice. While all it handed over still stands,
+    // it went through already (even after Margo wrote a newer version). A
     // heist it amended in place has no hand-over of its own from it, so
-    // what each ticked heist stands on now counts too (#817).
+    // what each ticked heist stands on now counts too (#817). What it ticked
+    // also has to read as it was handed over: a board's answer may have
+    // changed since, there and back (#819). A board's own press only ever
+    // carries its own choice, so for that one no later answer counts.
     const died = (item: Handed): boolean =>
       item.dead || state.handed.some((other) => other.key === item.key && item.prerequisites.includes(other.entryId) && other.dead);
     const same = newest !== null && newest.approvalId === approvalIdOf(input, newest.after, normalizedProfiles);
     if (same) {
       const own = state.handed.filter((item) => item.approvalId === newest.approvalId);
-      const ticked = input.selected.flatMap((key) => state.current.get(key) ?? []);
-      if (![...own, ...ticked].some(died)) return { approval: newest, handedOver: handedOver(own), cancelled: [], again: true, words: alreadyWords(plan.name) };
+      const ticked = [...input.selected, ...(input.blueprintFile ? [BLUEPRINT_FILE_HEIST] : [])].flatMap((key) => state.current.get(key) ?? []);
+      const reads = input.decision === undefined && view.blueprint?.revision === input.revision ? planVersionIdentities(ledger.planBuildSource(planId, input.revision)) : null;
+      const stands = (item: Handed): boolean => !died(item) && (reads === null || sameHeistIdentity(reads, item.key, item.identity));
+      if (!own.some(died) && ticked.every(stands)) return { approval: newest, handedOver: handedOver(own), cancelled: [], again: true, words: alreadyWords(plan.name) };
     }
     if (seen !== (newest?.approvalId ?? null)) throw overtaken(plan.name);
     const approvalId = approvalIdOf(input, newest?.approvalId ?? null, normalizedProfiles);

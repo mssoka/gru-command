@@ -702,4 +702,95 @@ describe('several boards open at once (#819)', () => {
     h.ledger.releasePipelineClaim({ id, reason: 'no worktree', outcome: 'requeue' });
     expect(entryOf(h, 'shared-list').holdReason).toBe(holdOf('board-c'));
   });
+
+  /** Approve `ticks` from the waves twice at the same moment: one approval,
+   * which hands `ticks` over and leaves nothing of them held or changed. */
+  async function wavesTwice(h: HandoffFixture, planId: string, ticks: readonly string[], blueprintFile = false): Promise<void> {
+    const [one, two] = await Promise.all([h.approve(planId, ticks, { blueprintFile }), h.approve(planId, ticks, { blueprintFile })]);
+    expect([one.status, one.body['again'], two.status, two.body['again']], JSON.stringify([one.body, two.body])).toEqual([200, false, 200, true]);
+    const entries = h.ledger.listPipelineEntries().length;
+    expect((await h.approve(planId, ticks, { blueprintFile })).body).toMatchObject({ again: true, approval: one.body['approval'] });
+    expect(h.ledger.listPipelineEntries()).toHaveLength(entries);
+    const now = await heists(h, planId);
+    for (const key of ticks) {
+      expect(now.get(key)!.handover, key).toBe('handed-over');
+      expect(entryOf(h, key).holdReason, key).toBeNull();
+    }
+  }
+
+  it('the waves approve the same ticks again after each change of a board\'s answer or note, there and back; a double press is still one approval', async () => {
+    const { h, planId } = await handedOverPlan();
+    ask(h, planId, 'board-a', ['shared-list']);
+    expect(went(await choose(h, planId, 'board-a'))).toContain('shared-list');
+    for (const [optionId, note, says] of [['list', null, 'A list'], ['grid', null, 'A grid'], ['grid', 'With big photos.', 'With big photos.'], ['list', null, 'A list']] as const) {
+      await answer(h, planId, 'board-a', optionId, note);
+      expect(entryOf(h, 'shared-list').holdReason).toBe(holdOf('board-a'));
+      await wavesTwice(h, planId, ['shared-list']);
+      expect(entryOf(h, 'shared-list').briefing).toContain(says);
+    }
+  });
+
+  it('a board answered on its own, approved from the waves, then changed: the same ticks hand the heist over again', async () => {
+    const { h, planId } = await handedOverPlan();
+    ask(h, planId, 'board-a', ['shared-list']);
+    for (const optionId of ['grid', 'list', 'grid']) {
+      await answer(h, planId, 'board-a', optionId);
+      await wavesTwice(h, planId, ['shared-list']);
+    }
+  });
+
+  it('the same ticks again after a changed answer make a started heist\'s follow-up, and refresh the repository\'s copy', async () => {
+    const { h, planId } = await handedOverPlan();
+    ask(h, planId, 'board-a', ['shared-list']);
+    await answer(h, planId, 'board-a', 'grid');
+    await wavesTwice(h, planId, ['shared-list']);
+    const base = entryOf(h, 'shared-list');
+    start(h, base, 'Shared list');
+    await answer(h, planId, 'board-a', 'list');
+    expect(went(await h.approve(planId, ['shared-list'], { blueprintFile: false }))).toContain('shared-list');
+    const newest = (key: string) => h.ledger.planBuildState(planId)!.handOvers.filter((item) => item.key === key).at(-1)!;
+    const after = newest('shared-list');
+    expect(after.entryId).not.toBe(base.id);
+    expect(after.prerequisites).toContain(base.id);
+    for (const [optionId, says] of [['list', 'A list'], ['grid', 'A grid'], ['list', 'A list']] as const) {
+      await answer(h, planId, 'board-a', optionId, null);
+      const copy = await h.approve(planId, [], { blueprintFile: true });
+      expect([copy.status, copy.body['again']], JSON.stringify(copy.body)).toEqual([200, false]);
+      expect(h.ledger.getPipelineEntry(newest('plan.blueprint').entryId)!.briefing).toContain(`**${QUESTIONS['board-a']}** ${says}.`);
+      expect((await h.approve(planId, [], { blueprintFile: true })).body['again']).toBe(true);
+    }
+  });
+
+  it('a late repeat of a board\'s own press never records its old choice again, whether its heist stands or failed', async () => {
+    const { h, planId } = await handedOverPlan();
+    ask(h, planId, 'board-a', ['shared-list']);
+    const view = await h.buildView(planId);
+    const press = () => h.call('POST', `/api/plans/${planId}/build/approve`, {
+      surface: 'plan-room', revision: view.revision, sha256: view.sha256, selected: ['shared-list'], blueprintFile: false,
+      decision: { key: 'board-a', optionId: 'grid', note: null, cardRevision: 1 },
+    });
+    const choice = () => h.ledger.getPlanView(planId).questions.find((question) => question.key === 'board-a')!.answer;
+    const fail = (): void => { h.db.handle.prepare("UPDATE pipeline_entries SET state = 'failed', hold_reason = NULL WHERE id = ?").run(entryOf(h, 'shared-list').id); };
+    expect((await press()).body['again']).toBe(false);
+    expect((await press()).body['again']).toBe(true);
+    // Its heist failed: the press sent again tries it again with the choice.
+    fail();
+    expect((await press()).body).toMatchObject({ again: false });
+    // The choice changed since: the press went through, and changes nothing.
+    await answer(h, planId, 'board-a', 'list');
+    expect((await press()).body['again']).toBe(true);
+    expect(choice()).toEqual({ kind: 'option', optionId: 'list' });
+    // Changed and failed: refused by name; the waves carry the new choice.
+    fail();
+    const late = await press();
+    expect([late.status, late.body['error']], JSON.stringify(late.body)).toEqual([409, 'question_answered']);
+    expect(choice()).toEqual({ kind: 'option', optionId: 'list' });
+    await wavesTwice(h, planId, ['shared-list']);
+    // A repeat after a newer version is the approval it was.
+    const at = await h.buildView(planId);
+    const body = { surface: 'plan-room', revision: at.revision, sha256: at.sha256, selected: ['shared-list'], blueprintFile: false };
+    await answer(h, planId, 'board-a', 'grid');
+    writeVersion(h, planId, (doc) => ({ ...doc, build: heistsWith('offline-ticks', (heist) => ({ ...heist, goal: 'Ticks wait on the phone.' })) }));
+    expect((await h.call('POST', `/api/plans/${planId}/build/approve`, body)).body['again']).toBe(true);
+  });
 });

@@ -2759,8 +2759,8 @@ board and the inline board in FOR YOU share `web/src/ui/plan-board.ts`:
   separately) takes no second decision: `409 question_answered` ("The board
   “<question>” is already decided: <choice>. A different choice needs a new
   board: ask Margo for one."), and only the approval that decided it, sent
-  again, carries its choice a second time; an unknown release answers `409
-  plan_board_releases`; a missing tick on a released heist that has not
+  again while its choice is still the answer, carries it a second time; an
+  unknown release answers `409 plan_board_releases`; a missing tick on a released heist that has not
   started and was never handed over answers `409 build_selection`
   ("tick it too, so the choice and its heists go together"); a stale
   Blueprint sha, a newer approval or a rival concurrent approval change
@@ -3191,7 +3191,9 @@ said):
    then approve what is left." (`build_overtaken`). The same approval
    twice answers 200 both times; the second says "This approval of Pantry
    Pal went through already: nothing is handed over twice." (`again:
-   true`).
+   true`). The same ticks are a new approval once a heist they name, or the
+   copy, no longer reads as it was handed over, as when a board's answer
+   changed since (#819).
 4. An older version after the owner approved a newer one: "You approved a
    newer version of this plan since. Open it again." (`build_stale`).
 5. The version read is still the newest. A newer one is refused with what
