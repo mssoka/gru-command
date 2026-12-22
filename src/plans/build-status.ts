@@ -165,7 +165,8 @@ export function buildStatus(input: BuildStatusInput): BuildStatus | null {
   if (planned.length === 0 && input.handedOver.length === 0) return null;
   const inPlan = new Map(planned.map((heist) => [heist.key, heist]));
   // A key's records, oldest first: what the plan keeps of its hand-overs
-  // (the newest, and the newest that had started before it). An approval is
+  // (the newest, the newest that had started before it and the newest
+  // merged). An approval is
   // recorded whole or not at all (#721), so each has its pipeline entry.
   const records = new Map<string, HandedOverHeist[]>();
   const byEntry = new Map<string, HandedOverHeist>();
@@ -327,10 +328,13 @@ export function buildStatus(input: BuildStatusInput): BuildStatus | null {
     if (waits !== null) {
       moved.push(moved.length > 0 ? waits : `${movedWords(shown.entry, shown.record.revision)}; ${waits}`);
     } else if (newest.identity !== null && input.identities.has(key) && !sameHeistIdentity(input.identities, key, newest.identity)) {
-      // The change goes to the held minion only when the newest work is the
-      // heist's own, as the hand-off reads it, not its take-out.
+      // The change goes to the held minion only as the hand-off sends it
+      // there (`amend` in build-handoff.ts): the newest hand-over has not
+      // failed (a retry is queued), and the newest started work is the
+      // heist's own, not its take-out, and still has its minion.
       const work = [...all].reverse().find((item) => item.entry.jobId !== null && item.entry.state !== 'failed');
-      const changes = input.amend?.has(key) === true && work?.record.takeOut !== true
+      const toMinion = all.at(-1)!.entry.state !== 'failed' && work !== undefined && work.record.takeOut !== true && work.entry.state !== 'merged';
+      const changes = input.amend?.has(key) === true && toMinion
         ? `version ${input.revision} changes it: approving sends the change to its held minion now`
         : `version ${input.revision} changes it: ticking it queues the change`;
       moved.push(moved.length > 0 ? changes : `${movedWords(shown.entry, shown.record.revision)}; ${changes}`);

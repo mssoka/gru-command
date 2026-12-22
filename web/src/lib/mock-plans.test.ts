@@ -541,6 +541,26 @@ describe('the mock planner (#693)', () => {
     expect((await call<{ plans: readonly { id: string; conflictChange?: unknown }[] }>('GET', '/api/plans')).plans.find((plan) => plan.id === planId)!.conflictChange).toBeUndefined();
   });
 
+  it('queues the change of a merged heist that raised a conflict as a follow-up, never as an amendment (#817)', async () => {
+    const planId = await agreedPlan();
+    await approveAll(planId);
+    for (const key of ['shared-list', 'barcode-scanning']) await call('POST', `/__plan-build-state?key=${key}&state=merged`);
+    await call('POST', '/__plan-build-state?key=quick-add&state=working');
+    await call('POST', `/__plan-conflict?plan=${planId}&key=conflict-r3&part=requirement-R3&label=R3&heistKey=quick-add&heistTitle=Quick%20add`);
+    await call('POST', `/api/plans/${planId}/questions/conflict-r3/answer`, { answer: { kind: 'change', text: 'Typing is enough for now.' }, cardRevision: 1 });
+    await expect.poll(async () => (await call<{ blueprint: { revision: number } }>('GET', `/api/plans/${planId}`)).blueprint.revision, { timeout: 5_000 }).toBe(4);
+    await expect.poll(async () => (await call<Conversation>('GET', `/api/plans/${planId}/messages`)).turn.state, { timeout: 5_000 }).toBe('idle');
+    await call('POST', '/__plan-build-state?key=quick-add&state=merged');
+    type Build = { revision: number; sha256: string; heists: readonly { key: string }[]; status: { heists: readonly { key: string; changed: string | null }[] } };
+    const { build } = await call<{ build: Build }>('GET', `/api/plans/${planId}/build`);
+    const quick = build.heists.find((heist) => heist.key === 'quick-add');
+    expect(quick).toMatchObject({ handover: 'started', base: { job: 'merged' } });
+    expect(quick).not.toHaveProperty('amend');
+    expect(build.status.heists.find((heist) => heist.key === 'quick-add')?.changed).toBe('Merged as version 3 read it; version 4 changes it: ticking it queues the change');
+    const reply = await call<{ handedOver: readonly { key: string; state: string }[] }>('POST', `/api/plans/${planId}/build/approve`, { surface: 'plan-room', revision: build.revision, sha256: build.sha256, selected: ['quick-add', 'barcode-scanning'], blueprintFile: false });
+    expect(reply.handedOver.find((heist) => heist.key === 'quick-add')?.state).not.toBe('admitted');
+  });
+
   it('leaves the plan as it is on the mock: the hold clears, the heist works again, and no version is written', async () => {
     type View = { blueprint: { revision: number } | null; questions: readonly { key: string; status: string; changedSinceBlueprint: boolean }[] };
     const planId = await agreedPlan();

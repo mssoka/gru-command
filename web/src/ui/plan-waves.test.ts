@@ -1526,6 +1526,24 @@ describe('status and dropped rows after review', () => {
       .toContain('Try it again hands the change to a new minion, who changes that work once it is merged.');
   });
 
+  it('says a stopped heist tried again waits for its running work, or its running take-out, on its card and over Approve (#817)', () => {
+    const r = rig();
+    const shown = (base: { id: string; job: string | null; takeOut?: true } | null): readonly (string | undefined)[] => {
+      const view = buildView({ approvals: [approval(KEYS)], blueprintFile: { path: COPY, current: true }, status: status({ 'shared-list': 'failed' }) }, { ...handedAll, 'shared-list': 'failed' });
+      r.draw({ build: { ...view, heists: view.heists.map((heist) => (heist.key === 'shared-list' ? { ...heist, base } : heist)) } });
+      const box = r.$<HTMLInputElement>('.plan-waves__card[data-key="shared-list"] .plan-waves__tick-box');
+      if (!box.checked) box.click();
+      return [r.text('.plan-waves__card[data-key="shared-list"] .plan-waves__handover')[0], r.text('.plan-waves__sentence')[0]];
+    };
+    const later = 'GC hands Shared list over: it goes to the minions once what it waits for is merged. It comes back as a pull request for you to merge.';
+    const now = 'GC hands Shared list to the minions now. It comes back as a pull request for you to merge.';
+    expect(shown({ id: 'b', job: 'working' })).toEqual(['Try it again hands the change to a new minion, who changes that work once it is merged.', later]);
+    expect(shown({ id: 'b', job: 'merged' })).toEqual(['Try it again hands the change to a new minion, who changes that work.', now]);
+    expect(shown({ id: 'out', job: 'working', takeOut: true })).toEqual(['Try it again hands it to a new minion, who starts from the beginning once its earlier version is taken out.', later]);
+    expect(shown({ id: 'out', job: 'merged', takeOut: true })).toEqual(['Try it again hands it to a new minion, who starts from the beginning.', now]);
+    expect(shown(null)).toEqual(['Try it again hands it to a new minion, who starts from the beginning.', now]);
+  });
+
   it('gates dropped-row copy on the tick and state, and shows take-out progress from status.changed', async () => {
     const r = rig();
     const base = status({});
