@@ -390,8 +390,10 @@ export interface ApprovalEffect {
   readonly copy: boolean;
   /** Why the route refuses it; null when it goes through. */
   readonly refusal: BuildRefusal | null;
-  /** For each heist that goes: the heists it waits for, to be merged,
-   * in the plan's order; none when the minions can take it at once. */
+  /** For each heist that goes: what it waits for, to be merged: itself
+   * first when it changes (or tries again on) its own started work, or
+   * comes back while that is taken out; then the heists it waits for, in
+   * the plan's order. None when the minions can take it at once. */
   readonly waits: ReadonlyMap<string, readonly string[]>;
 }
 
@@ -421,7 +423,10 @@ export function approvalEffect(facts: BuildFacts, ticked: ReadonlySet<string>, c
     const going = new Set([...tickedBuild, ...moved]);
     const waits = new Map(inOrder(going).map((key) => {
       const after = byKey.get(key)!.after.filter((before) => going.has(before) || facts.standing.get(before)?.merged !== true);
-      const own = tickKind(facts, key) === 'change' && facts.standing.get(key)?.baseMerged !== true && facts.standing.get(key)?.amend !== true ? [key] : [];
+      // Whatever takes it there (a change, a retry, a move), its new entry
+      // waits on its live started one, as the hand-off queues it (`builtOn`).
+      const standing = facts.standing.get(key);
+      const own = standing?.hasBase === true && !standing.baseMerged && standing.amend !== true ? [key] : [];
       return [key, [...own, ...after]];
     }));
     return { ticked: tickedBuild, moved: inOrder(moved), going: inOrder(going), cancels, takeOuts, copy, refusal, waits };

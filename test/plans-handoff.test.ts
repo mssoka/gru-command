@@ -14,7 +14,7 @@ import { LedgerDb } from '../src/ledger/db.js';
 import { blueprintMarkdown, BLUEPRINT_SECTION_MAX_CHARS, parseBlueprintDocument, type BlueprintDocument } from '../src/plans/blueprint-doc.js';
 import { dashedHeistSteps, markdownLiteral } from '../src/plans/build-plan.js';
 import { approvalLimits, buildPlanSha256 } from '../src/plans/build-handoff.js';
-import { buildFactsOf, canApprove, heldHeists } from '../src/plans/build-rules.js';
+import { approvalEffect, buildFactsOf, canApprove, heldHeists } from '../src/plans/build-rules.js';
 import type { BuildView } from '../src/plans/build-status-types.js';
 import { createBuildStatusReader } from '../src/plans/build-status-reader.js';
 import {
@@ -1577,6 +1577,33 @@ describe('changes after building started (#693 step 6)', () => {
     expect(fresh.prerequisites).toEqual([]);
     const briefing = JSON.parse(fresh.briefing) as { plan: { followUp?: unknown } };
     expect(briefing.plan.followUp).toBeUndefined();
+  });
+
+  it('a retry waits for the started work it changes until that is merged, as the page says before the press (#817)', async () => {
+    const h = await fixture();
+    const planId = h.agreedPlan();
+    /** Approves it: what the page says it waits for, and what its entry does. */
+    const press = async (): Promise<{ readonly said: readonly string[]; readonly waits: readonly string[]; readonly state: string }> => {
+      const view = await h.buildView(planId) as unknown as BuildView;
+      const blueprint = h.ledger.getPlanView(planId).blueprint;
+      if (blueprint?.format !== 2) throw new Error('expected a Blueprint document');
+      const said = approvalEffect(buildFactsOf(blueprint.document.build!, view, true), new Set(['shared-list']), false).waits.get('shared-list')!;
+      const reply = await h.approve(planId, ['shared-list'], { blueprintFile: false });
+      expect(reply.status, JSON.stringify(reply.body)).toBe(200);
+      const entry = entriesFor(h, 'shared-list').at(-1)!;
+      return { said, waits: entry.prerequisites.filter((item) => h.ledger.getJob(item.id)?.status !== 'merged').map((item) => item.id), state: entry.state };
+    };
+    await press();
+    const base = entriesFor(h, 'shared-list')[0]!;
+    start(h, { ...base, title: 'Shared list' });
+    writeVersion(h, planId, goalOf('shared-list', 'One list on a server.'));
+    await press();
+    setState(h, entriesFor(h, 'shared-list').at(-1)!.id, 'failed');
+    expect(await press()).toEqual({ said: ['shared-list'], waits: [base.id], state: 'waiting' });
+    // Once that work is merged, the next try starts at once.
+    setState(h, entriesFor(h, 'shared-list').at(-1)!.id, 'failed');
+    h.db.handle.prepare("UPDATE jobs SET status = 'merged' WHERE id = ?").run(base.id);
+    expect(await press()).toEqual({ said: [], waits: [], state: 'ready' });
   });
 
   it("replaces a waiting follow-up when the version changes it again, and the minion's list still compares with the base", async () => {

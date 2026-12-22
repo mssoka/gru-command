@@ -1480,7 +1480,9 @@ class WavesView implements BlueprintPartHandle {
             ? standing.baseMerged === true
               ? 'Try it again hands the change to a new minion, who changes that work.'
               : 'Try it again hands the change to a new minion, who changes that work once it is merged.'
-            : 'Try it again hands it to a new minion, who starts from the beginning.'
+            : standing?.takenOut === true && !standing.baseMerged
+              ? 'Try it again hands it to a new minion, who starts from the beginning once its earlier version is taken out.'
+              : 'Try it again hands it to a new minion, who starts from the beginning.'
           : null;
         return [why, retry, clause].filter((part): part is string => part !== null).join(' ') || null;
       }

@@ -20,7 +20,7 @@ import { planBuildCapture, planBuildIntakePlan, planVersionIdentities, renderPla
 import { PlanConflictError } from '../src/plans/plan-conflict.js';
 import { managedRepoPathByName } from '../src/repos/managed-names.js';
 import type { AgentHandle, PromptOptions, PromptTurnVerdict, RuntimeEvent, RuntimeEventListener } from '../src/runtime/types.js';
-import { ALL, entriesByHeist, handoffFixture, REPO, writeVersion, type HandoffFixture } from './helpers/plans-handoff-fixture.js';
+import { ALL, entriesByHeist, handoffFixture, REPO, setState, writeVersion, type HandoffFixture } from './helpers/plans-handoff-fixture.js';
 import { PANTRY_AGREED, exampleDocument } from '../web/mock/plan-examples.js';
 
 /**
@@ -660,6 +660,53 @@ describe('plan conflicts: the answer turn and the amendment', () => {
     });
     expect(newReport).toMatchObject({ state: 'carded', again: false });
     expect(h.ledger.listPlanConflictReports(planId).filter((report) => report.key === newReport.key).at(-1)?.revision).toBe(2);
+  });
+
+  it('says a raising heist whose follow-up failed gets its change queued, as the approval does, never sent to its held minion (#817)', async () => {
+    const h = await handoffFixture();
+    const planId = h.agreedPlan();
+    const goal = (text: string, key?: string) => (doc: Record<string, unknown>): Record<string, unknown> => {
+      const typed = doc as Doc;
+      if (key !== undefined) typed.flow!.steps = typed.flow!.steps.map((step) => (step.id === 'add' ? { ...step, decidedBy: [...step.decidedBy, key] } : step));
+      const build = doc['build'] as { heists: Record<string, unknown>[] };
+      return { ...typed, build: { heists: build.heists.map((heist) => (heist['key'] === 'quick-add' ? { ...heist, goal: text } : heist)) } };
+    };
+    const entries = () => h.ledger.listPipelineEntries().filter((entry) => (JSON.parse(entry.briefing) as { heist: { id: string } }).heist.id === 'quick-add');
+    expect((await h.approve(planId, ALL)).status).toBe(200);
+    const quick = start(h, 'quick-add');
+    writeVersion(h, planId, goal('Adding is quick, with one hand.'));
+    expect((await h.approve(planId, ['quick-add'])).status).toBe(200);
+    const follow = entries().find((entry) => entry.id !== quick.id)!;
+    // Its first minion raises a conflict; the change waiting on it is cancelled.
+    const outcome = h.ledger.reportPlanConflict({ jobId: quick.id, by: 'minion', body: REPORT });
+    const card = h.ledger.getPlanView(planId).questions.find((question) => question.key === outcome.key)!;
+    h.ledger.answerPlanQuestion(planId, outcome.key, { answer: { kind: 'change', text: 'Typing is enough.' }, cardRevision: card.cardRevision });
+    h.ledger.holdPlanConflictJob(quick.id);
+    writeVersion(h, planId, goal('Adding is quick, by typing.', outcome.key));
+    const reader = createBuildStatusReader({
+      ledger: h.ledger, bus: h.bus, repoPath: (name) => managedRepoPathByName(join(h.root, 'workspace'), [REPO], name),
+      workflow: () => h.intake.workflow(),
+    });
+    closes.push(() => reader.dispose());
+    const read = async () => ({
+      heist: (await h.buildView(planId)).heists.find((heist) => heist.key === 'quick-add')!,
+      changed: reader.status(h.ledger.listPlansInPlanning().find((plan) => plan.id === planId)!)?.heists.find((heist) => heist.key === 'quick-add')?.changed,
+    });
+    const before = await read();
+    expect(before.heist).toMatchObject({ handover: 'changed', amend: true });
+    expect(before.changed).toContain('version 3 changes it: approving sends the change to its held minion now');
+    setState(h, follow.id, 'cancelled');
+    const failed = await read();
+    expect(failed.heist).toMatchObject({ handover: 'failed', base: { id: quick.id } });
+    expect(failed.heist).not.toHaveProperty('amend');
+    expect(failed.changed).toContain('version 3 changes it: ticking it queues the change');
+    expect(failed.changed).not.toContain('held minion');
+    // What the approval does: a new follow-up on that work, and no amendment.
+    const reply = await h.approve(planId, ['quick-add', 'barcode-scanning']);
+    expect(reply.status, JSON.stringify(reply.body)).toBe(200);
+    expect(h.ledger.listJobAmendments(quick.id)).toEqual([]);
+    const retry = entries().find((entry) => entry.id !== quick.id && entry.id !== follow.id)!;
+    expect([retry.state, retry.prerequisites.some((item) => item.id === quick.id)]).toEqual(['waiting', true]);
   });
 
   it('approves a change while the raising minion is still working: one amendment, no follow-up, and the turn end does not deadlock', async () => {
