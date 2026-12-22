@@ -362,7 +362,7 @@ function viewFactsOf(
       const started = baseOf(key);
       const base = started?.item.takeOut === true && newest.item.takeOut !== true ? undefined : started;
       const chosen = base ?? newest;
-      return [{ key, title: chosen.item.title, started: base !== undefined, moves: movesOf(key), sameWork: [] as readonly string[], takeOut: newest.item.takeOut === true }];
+      return [{ key, title: chosen.item.title, started: base !== undefined, moves: movesOf(key), sameWork: [] as readonly string[], takeOut: newest.item.takeOut === true, changeWaits: base !== undefined && entriesOf(key).some((standing) => !standing.dead && !standing.started && standing.item.takeOut !== true) }];
     });
   return { heists, dropped, holds, limits, approvals: state === null ? [] : [state.approval] };
 }

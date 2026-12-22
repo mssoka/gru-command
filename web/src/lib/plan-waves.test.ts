@@ -310,6 +310,11 @@ describe('what an approval means for heists approved before', () => {
     expect(approvedBeforeWords(dropped, approvalEffect(dropped, new Set(), false))).toEqual([
       'GC hands Offline ticks over again too: it waited on Sync, which this version no longer has.',
     ]);
+    // One that started, with a change waiting: only that change is cancelled (#817).
+    const change = { ...dropped, dropped: [{ ...dropped.dropped[0]!, started: true, changeWaits: true }] };
+    expect(approvedBeforeWords(change, approvalEffect(change, new Set(), true))).toEqual([
+      'GC hands Offline ticks over again too: it waited on the change to Sync, which this approval cancels.',
+    ]);
   });
 });
 

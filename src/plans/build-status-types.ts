@@ -85,9 +85,10 @@ export function takenOutKey(heistId: string): string | null {
 }
 
 /** Whether a hand-over's work will never come: its entry failed or was
- * cancelled, its job was binned, or its job is `done`, which a merge never
- * leaves (that is `merged`), so nothing that waits for its merge can ever
- * start (#814, #817). */
+ * cancelled, its job was binned, or its job is `done`. GC reads a merge it
+ * sees as `merged`, so `done` is closed without one, and nothing that waits
+ * for its merge can ever start (#814, #817). A job closed as `done` by hand
+ * can hide a merge: GC doesn't look again, and counts it as not merged. */
 export function handOverDead(entryState: string, jobStatus: string | null | undefined): boolean {
   return entryState === 'failed' || entryState === 'cancelled' || jobStatus === 'binned' || jobStatus === 'done';
 }
@@ -287,6 +288,9 @@ export interface BuildDropped {
   readonly sameWork: readonly string[];
   /** A take-out of it has been handed over already. */
   readonly takeOut: boolean;
+  /** It started, and a change to it still waits: the next approval cancels
+   * that change (#817). */
+  readonly changeWaits?: true;
 }
 
 export type BuildLimitKind = 'answers' | 'heist' | 'blueprint' | 'plan' | 'approval' | 'setup';

@@ -1417,7 +1417,9 @@ a moment.", and one that started while intake read the plan is "Shared
 list changed in the queue a moment ago: read the plan again, then
 approve." The page, the mock and "Where this stands" all read the rules,
 so they never disagree. What waits on a heist this version dropped moves
-with its cancel, or onto the take-out when one is ticked; when a heist
+with its cancel, or onto the take-out when one is ticked; so does what
+waits on the change still waiting for a dropped heist's started work, which
+any approval cancels (`changeWaits`); when a heist
 can't be ticked now, Approve waits and says why, never asking for a tick
 the page can't give: "Charlie part waits on Bravo part, which this
 approval cancels, so Charlie part has to go again too, and it can't yet.
@@ -3131,10 +3133,12 @@ not-started entries wait on any of its entries, so a change of started
 work moves them onto the follow-up too, as a changed or failed one moves
 them onto its new entry. `dropped` lists heists an earlier version had:
 not started, the next approval cancels them; started, they get a take-out
-tick (`takeOut` true once one is under way), their `moves` and the
+tick (`takeOut` true once one is under way; `changeWaits` while a change to
+them still waits, which the next approval cancels), their `moves` and the
 `sameWork` heists of this version that build a requirement they built.
 `blueprintFile` gives the copy's path and whether the copy in the
-repository is current. A changed heist the owner does not tick keeps its
+repository is current: a copy whose job ended without a merge is offered
+again. A changed heist the owner does not tick keeps its
 place in the queue.
 
 **What GC checks**, in this order, each refused in plain words (409 unless
@@ -3341,8 +3345,9 @@ per intake id never fills with a plan's past. The plan's newest
 `plan.build-approved` event keeps, for each heist, its newest hand-over,
 the newest one that had started before it, and the newest merged one unless
 a merged take-out removed it, so that binning a started follow-up leaves
-the merged work as the next base (entry, identity, title, what it
-waits on; never the briefing, which intake's record of that approval
+the merged work as the next base; and, while a kept hand-over waits, the
+unmerged ones it names, however they ended, so its status can say what it
+waits on (entry, identity, title, what it waits on; never the briefing, which intake's record of that approval
 keeps). The build view and the next approval read only that event and
 those entries' rows, so they take as long after 500 approvals as after 5,
 and `GET /build` lists the newest 20 approvals. The preview request folder

@@ -554,6 +554,12 @@ function waiting(item: Handed): boolean {
   return !item.dead && !item.started;
 }
 
+/** A build or change that waits: an approval cancels it once the plan drops
+ * its heist, but never a take-out, which the owner approved. */
+function changeWaiting(item: Handed): boolean {
+  return waiting(item) && item.takeOut !== true;
+}
+
 /** The owner profile overrides recorded on the newest approval of this
  * revision, by heist key. */
 function profileOverridesOf(state: BuildState, revision: number): Readonly<Record<string, BuildHeistProfileName>> {
@@ -574,6 +580,8 @@ interface Effect {
   readonly replace: readonly Handed[];
   /** Dropped started heists whose work it takes out. */
   readonly takeOuts: readonly string[];
+  /** Ticked heists whose change goes to their held minion in place. */
+  readonly amends: readonly string[];
 }
 
 /** How long intake's preview of an approval may take before the approval
@@ -756,7 +764,7 @@ export function createBuildHandoff(options: BuildHandoffOptions): BuildHandoff {
       if (newest.takeOut === true && jobOf(newest) === 'merged') return [];
       const base = droppedBaseOf(state, key, newest);
       const chosen = base ?? newest;
-      return [{ key, title: chosen.title, entryId: chosen.entryId, started: base !== undefined, moves: movesOf(state, key), sameWork: sameWork.get(key) ?? [], takeOut: newest.takeOut === true }];
+      return [{ key, title: chosen.title, entryId: chosen.entryId, started: base !== undefined, moves: movesOf(state, key), sameWork: sameWork.get(key) ?? [], takeOut: newest.takeOut === true, ...(base !== undefined && entriesOf(state, key).some(changeWaiting) ? { changeWaits: true as const } : {}) }];
     });
   }
 
@@ -865,7 +873,8 @@ export function createBuildHandoff(options: BuildHandoffOptions): BuildHandoff {
       // Every approval clears a dropped heist's waiting change, even when
       // the dropped heist started and no take-out was ticked; a live
       // take-out of a started heist stays (it was already approved).
-      replace: state.handed.filter((item) => waiting(item) && (goes.has(item.key) || (droppedKeys.has(item.key) && item.takeOut !== true))),
+      replace: state.handed.filter((item) => waiting(item) && (goes.has(item.key) || (droppedKeys.has(item.key) && changeWaiting(item)))),
+      amends: decided.ticked.filter((key) => facts.standing.get(key)?.amend === true),
       takeOuts: decided.takeOuts,
     };
   }
@@ -873,7 +882,9 @@ export function createBuildHandoff(options: BuildHandoffOptions): BuildHandoff {
    * newest hand-over, the newest one that had started before it (what a
    * follow-up changes), and the newest merged one, which still stands when
    * that follow-up is binned (#817); a heist no longer in the plan only while
-   * one of its hand-overs is alive. */
+   * one of its hand-overs is alive. And whatever a kept entry that still
+   * waits names, of any heist and however it ended, while it is not merged:
+   * the status says what that entry waits on. */
   function keptAfter(state: BuildState, cancelled: ReadonlySet<string>, added: readonly PlanHandOver[], inPlan: ReadonlySet<string>): readonly PlanHandOver[] {
     const all = [
       ...state.handed.filter((item) => !cancelled.has(item.entryId)),
@@ -899,7 +910,14 @@ export function createBuildHandoff(options: BuildHandoffOptions): BuildHandoff {
         if (named !== undefined) keep.add(named.entryId);
       }
     }
-    return all.filter((item) => keep.has(item.entryId)).map(({ key, title, entryId, identity, prerequisites, takeOut, approvalId }) => ({ key, title, entryId, identity, prerequisites, ...(takeOut === true ? { takeOut: true } : {}), approvalId }));
+    // One pass is enough: an entry kept only here has ended (or this approval
+    // cancels it), so nothing reads what it waited on. Merged work is no wait,
+    // and may be work a take-out removed.
+    for (const item of all) {
+      if (!keep.has(item.entryId) || item.dead || item.started) continue;
+      for (const other of state.handed) if (item.prerequisites.includes(other.entryId) && jobOf(other) !== 'merged') keep.add(other.entryId);
+    }
+    return [...state.handed, ...added].filter((item) => keep.has(item.entryId)).map(({ key, title, entryId, identity, prerequisites, takeOut, approvalId }) => ({ key, title, entryId, identity, prerequisites, ...(takeOut === true ? { takeOut: true } : {}), approvalId }));
   }
 
   /** By heist, what earlier approvals handed over that still counts for
@@ -1469,7 +1487,7 @@ export function createBuildHandoff(options: BuildHandoffOptions): BuildHandoff {
     const prepared = records;
     const inPlan = new Set(keys);
     const fingerprint = (effect: Effect, given: Accepted): string => canonical({
-      ticked: effect.ticked, moved: effect.moved, selection: effect.selection, copy: effect.copy,
+      ticked: effect.ticked, moved: effect.moved, selection: effect.selection, copy: effect.copy, amends: effect.amends,
       replace: effect.replace.map((item) => item.entryId), accepted: [...given].map(([key, item]) => [key, item.entryId]),
     });
 
@@ -1531,6 +1549,7 @@ export function createBuildHandoff(options: BuildHandoffOptions): BuildHandoff {
         }
         if (fingerprint(effect, acceptedOf(now, effect.replace)) !== fingerprint(planned, accepted)) {
           const moved = new Set([...planned.replace, ...effect.replace].filter((item) => !planned.replace.some((other) => other.entryId === item.entryId) || !effect.replace.some((other) => other.entryId === item.entryId)).map((item) => item.key));
+          for (const key of [...planned.amends, ...effect.amends]) if (planned.amends.includes(key) !== effect.amends.includes(key)) moved.add(key);
           throw new BuildHandoffError('build_stale', BUILD_REFUSAL_WORDS.queueMoved([...moved].map((key) => titles.get(key) ?? key)), { heists: [...moved], revision: latest, changes: [] });
         }
         if (prepared !== null) options.approval.commitPlan(prepared);

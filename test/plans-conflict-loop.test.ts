@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -739,6 +739,37 @@ describe('plan conflicts: the answer turn and the amendment', () => {
     expect(h.ledger.listJobAmendments(quick.id)).toEqual([]);
     const retry = entries().find((entry) => entry.id !== quick.id && entry.id !== follow.id)!;
     expect([retry.state, retry.prerequisites.some((item) => item.id === quick.id)]).toEqual(['waiting', true]);
+  });
+
+  it('a raising heist whose job merges during the press is read again, as anything that moved in the queue (#817)', async () => {
+    const h = await handoffFixture();
+    const planId = h.agreedPlan();
+    expect((await h.approve(planId, ALL)).status).toBe(200);
+    const quick = start(h, 'quick-add');
+    const outcome = h.ledger.reportPlanConflict({ jobId: quick.id, by: 'minion', body: REPORT });
+    const card = h.ledger.getPlanView(planId).questions.find((question) => question.key === outcome.key)!;
+    h.ledger.answerPlanQuestion(planId, outcome.key, { answer: { kind: 'change', text: 'Typing is enough for now.' }, cardRevision: card.cardRevision });
+    writeVersion(h, planId, (doc) => {
+      const typed = doc as Doc;
+      typed.requirements = typed.requirements.map((requirement) => (requirement.id === 'R3' ? { ...requirement, text: 'Adding something takes a few typed letters.' } : requirement));
+      typed.flow!.steps = typed.flow!.steps.map((step) => (step.id === 'add' ? { ...step, decidedBy: [...step.decidedBy, outcome.key] } : step));
+      return typed;
+    });
+    // Barcode scanning goes too, so intake reads the plan before the write.
+    const preview = h.intake.previewPlan.bind(h.intake);
+    vi.spyOn(h.intake, 'previewPlan').mockImplementationOnce(async (...args) => {
+      const proposal = await preview(...args);
+      h.ledger.setJobStatus(quick.id, 'in-review');
+      h.ledger.setJobStatus(quick.id, 'merged');
+      return proposal;
+    });
+    const entries = h.ledger.listPipelineEntries().length;
+    expect(await h.approve(planId, ['quick-add', 'barcode-scanning'])).toMatchObject({
+      status: 409, body: { error: 'build_stale', heists: ['quick-add'], detail: 'Quick add changed in the queue a moment ago: read the plan again, then approve.' },
+    });
+    expect([h.ledger.listPipelineEntries().length, h.ledger.listJobAmendments(quick.id)]).toEqual([entries, []]);
+    expect((await h.approve(planId, ['quick-add', 'barcode-scanning'])).status).toBe(200);
+    expect(entriesByHeist(h).get('quick-add')!.prerequisites).toContainEqual({ id: quick.id, milestone: 'merged' });
   });
 
   it('approves a change while the raising minion is still working: one amendment, no follow-up, and the turn end does not deadlock', async () => {

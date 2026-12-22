@@ -1906,9 +1906,9 @@ describe('changes after building started (#693 step 6)', () => {
       return newest();
     };
     /** The next version has the same work under another key. */
-    const drop = (): void => writeVersion(h, planId, (doc) => {
+    const drop = (also: (heist: Record<string, unknown>) => Record<string, unknown> = (heist) => heist): void => writeVersion(h, planId, (doc) => {
       const heists = (doc['build'] as { heists: Record<string, unknown>[] }).heists;
-      return { ...doc, build: { heists: heists.map((heist) => ({ ...heist, ...(heist['key'] === key ? { key: 'one-list', title: 'One list' } : {}), ...(heist['after'] === undefined ? {} : { after: (heist['after'] as string[]).map((after) => (after === key ? 'one-list' : after)) }) })) } };
+      return { ...doc, build: { heists: heists.map((heist) => also({ ...heist, ...(heist['key'] === key ? { key: 'one-list', title: 'One list' } : {}), ...(heist['after'] === undefined ? {} : { after: (heist['after'] as string[]).map((after) => (after === key ? 'one-list' : after)) }) })) } };
     });
     const read = async () => {
       const view = await h.buildView(planId) as unknown as BuildView;
@@ -1917,7 +1917,7 @@ describe('changes after building started (#693 step 6)', () => {
       const status = reader.status(plan)!;
       expect(status.summary.unreadable).toBe(false);
       expect(status.summary.approvable).toBe(canApprove(buildFactsOf(document!.build!, view, true), { agreed: document!.shape === 'agreed', repo: true }));
-      return { view, heist: view.heists.find((heist) => heist.key === key), dropped: view.dropped, status: status.heists.find((heist) => heist.key === key) };
+      return { view, heist: view.heists.find((heist) => heist.key === key), dropped: view.dropped, all: status, status: status.heists.find((heist) => heist.key === key) };
     };
     const kept = (): readonly string[] => h.ledger.planBuildState(planId)!.handOvers.filter((item) => item.key === key).map((item) => item.entryId);
     await ok([key, 'live-updates']);
@@ -2016,6 +2016,73 @@ describe('changes after building started (#693 step 6)', () => {
     expect(kept).toEqual([again.id, entriesFor(f.h, f.key).at(-1)!.id]);
     f.job(again.id, 'binned');
     expect((await f.read()).heist).toMatchObject({ handover: 'failed', base: null });
+    f.dispose();
+  });
+
+  it('keeps what a waiting heist still names after the plan dropped it, however it ended, and only while it waits (#817)', async () => {
+    for (const end of ['done', 'binned', 'cancelled']) {
+      const f = await sharedList();
+      await f.ok(['offline-ticks']);
+      if (end === 'cancelled') setState(f.h, f.first.id, 'cancelled');
+      else start(f.h, f.first, end);
+      const live = f.newest('live-updates');
+      f.drop();
+      const statusOf = async (key: string) => (await f.read()).all.heists.find((heist) => heist.key === key);
+      for (const goal of ['One list.', 'One list, again.', 'One list, a third time.']) {
+        await f.ok(['one-list']);
+        // Live updates, left as it is, still waits on it; Offline ticks waits
+        // on Live updates in turn. What ended is no dropped heist to handle.
+        expect(f.kept(), end).toEqual([f.first.id]);
+        expect(await statusOf('live-updates'), end).toMatchObject({ state: 'waiting', words: 'Waiting on Shared list: Shared list has failed' });
+        expect(await statusOf('offline-ticks'), end).toMatchObject({ state: 'waiting' });
+        const now = await f.read();
+        expect([now.dropped, now.status], end).toEqual([[], undefined]);
+        f.drop((heist) => (heist['key'] === 'one-list' ? { ...heist, goal } : heist));
+      }
+      // Its next approval waits on what the plan says now, and the record forgets it.
+      await f.ok(['one-list', 'live-updates']);
+      expect(f.h.pipeline.entry(live.id)?.state, end).toBe('cancelled');
+      expect(f.newest('live-updates').prerequisites, end).toEqual([{ id: f.newest('one-list').id, milestone: 'merged' }]);
+      expect(f.kept(), end).toEqual([]);
+      expect(await statusOf('live-updates'), end).toMatchObject({ state: 'waiting', words: 'Waiting on One list' });
+      f.dispose();
+    }
+  });
+
+  it('asks for the heist that waits on the change of a dropped heist, which the approval cancels (#817)', async () => {
+    const f = await sharedList();
+    start(f.h, f.first);
+    const change = await f.change('One list on a server.');
+    const live = f.newest('live-updates');
+    expect(live.prerequisites).toEqual([{ id: change.id, milestone: 'merged' }]);
+    f.drop();
+    const dropped = await f.read();
+    expect(dropped.dropped).toEqual([expect.objectContaining({ key: f.key, started: true, changeWaits: true, moves: ['live-updates'] })]);
+    expect(await f.h.approve(f.planId, ['one-list'], { blueprintFile: false })).toMatchObject({
+      status: 409,
+      body: { error: 'build_selection', heists: ['live-updates'], detail: 'Live updates waits on the change to Shared list, which this approval cancels: tick Live updates too, so it waits on what the plan says now.' },
+    });
+    expect(f.h.pipeline.entry(change.id)?.state).toBe('waiting');
+    await f.ok(['one-list', 'live-updates']);
+    expect([change.id, live.id].map((id) => f.h.pipeline.entry(id)?.state)).toEqual(['cancelled', 'cancelled']);
+    expect(f.newest('live-updates').prerequisites).toEqual([{ id: f.newest('one-list').id, milestone: 'merged' }]);
+    expect((await f.read()).dropped).toEqual([expect.not.objectContaining({ changeWaits: true })]);
+    f.dispose();
+  });
+
+  it('offers the Blueprint\'s copy again when its job ended without a merge, and asks for no approval by itself (#817)', async () => {
+    const f = await sharedList();
+    expect((await f.h.approve(f.planId, ALL.filter((key) => key !== f.key && key !== 'live-updates'))).status).toBe(200);
+    const copy = f.newest(BLUEPRINT_FILE_HEIST);
+    expect((await f.read()).view.blueprintFile.current).toBe(true);
+    start(f.h, copy, 'done');
+    const ended = await f.read();
+    expect(ended.view.blueprintFile.current).toBe(false);
+    expect(ended.all.summary.approvable).toBe(false);
+    const reply = await f.h.approve(f.planId, []);
+    expect(reply.status, JSON.stringify(reply.body)).toBe(200);
+    expect(f.newest(BLUEPRINT_FILE_HEIST).id).not.toBe(copy.id);
+    expect((await f.read()).view.blueprintFile.current).toBe(true);
     f.dispose();
   });
 
