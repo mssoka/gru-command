@@ -29,39 +29,99 @@
 .plan-deck h3,
 .plan-deck ul { margin: 0; }
 
+/* The title and Close, then the questions' own row: as wide as the deck, so
+   many dots take few lines on a phone. */
 .plan-deck__top {
   display: flex;
+  flex-wrap: wrap;
   align-items: flex-start;
   justify-content: space-between;
   gap: 8px 14px;
 }
 
-.plan-deck__heading {
+.plan-deck__close { flex: none; }
+
+.plan-deck__title { flex: 1 1 0; min-width: 0; align-self: center; overflow-wrap: anywhere; }
+
+/* Previous, Next and the dots (#820). The button is the hit area, the dot
+   in it the mark, so a small dot is still easy to press. */
+.plan-deck__nav {
   display: flex;
-  flex: 1 1 0;
+  flex: 1 0 100%;
   flex-wrap: wrap;
   align-items: center;
-  gap: 8px 14px;
+  gap: 6px 8px;
   min-width: 0;
 }
 
-.plan-deck__close { flex: none; }
+.plan-deck__nav[hidden],
+.plan-deck__step[hidden] { display: none; }
 
-.plan-deck__title { overflow-wrap: anywhere; }
+.plan-deck__step {
+  padding: 5px 11px;
+  font: inherit;
+  font-size: 13px;
+  font-weight: 800;
+  color: var(--ink);
+  background: var(--card);
+  border: var(--outline-thin);
+  border-radius: var(--radius-sm);
+  cursor: pointer;
+}
 
-.plan-deck__dots { display: flex; flex-wrap: wrap; gap: 8px; }
+/* At an end: solid and flat, never see-through. */
+.plan-deck__step:disabled {
+  opacity: 1;
+  color: var(--muted);
+  background: var(--soft);
+  border-style: dashed;
+  cursor: default;
+}
+
+.plan-deck__dots { display: flex; flex-wrap: wrap; min-width: 0; }
 
 .plan-deck__dot {
-  width: 16px;
-  height: 16px;
+  display: grid;
+  place-items: center;
+  width: 30px;
+  height: 30px;
+  padding: 0;
+  background: none;
+  border: 0;
   border-radius: 50%;
-  border: 2.5px solid var(--line);
+  cursor: pointer;
+}
+
+.plan-deck__step:focus-visible,
+.plan-deck__dot:focus-visible { outline: 3px solid var(--work); outline-offset: 1px; }
+
+.plan-deck__dot-mark {
+  display: grid;
+  place-items: center;
+  box-sizing: border-box;
+  width: 18px;
+  height: 18px;
+  font-size: 11px;
+  font-weight: 900;
+  line-height: 1;
+  color: var(--on-state);
+  border-radius: 50%;
+  /* Ink, not the line token: that one is all but lost on the dark theme. */
+  border: 2.5px solid var(--ink);
   background: var(--card);
   transition: transform 0.3s var(--ease-pop);
 }
 
-.plan-deck__dot--now { background: var(--work); transform: scale(1.25); }
-.plan-deck__dot--done { background: var(--done); }
+/* Each state has a sign besides its color: a tick once answered, a dashed
+   edge while parked, and the shown one is bigger with a ring round it. */
+.plan-deck__dot--done .plan-deck__dot-mark { background: var(--done); }
+.plan-deck__dot--parked .plan-deck__dot-mark { border-style: dashed; }
+.plan-deck__dot--now .plan-deck__dot-mark {
+  background: var(--work);
+  transform: scale(1.15);
+  box-shadow: 0 0 0 2px var(--soft), 0 0 0 4px var(--ink);
+}
+.plan-deck__dot:hover .plan-deck__dot-mark { transform: scale(1.15); }
 
 .plan-deck__stage {
   position: relative;
@@ -542,6 +602,17 @@
   .plan-deck__proof summary { min-height: 44px; }
 }
 
+/* A finger's hit area, on a phone and on any touch screen. */
+@media (max-width: 560px), (pointer: coarse) {
+  .plan-deck__dot { width: 44px; height: 44px; }
+  .plan-deck__step { min-height: 44px; }
+}
+
+/* Forced colors drop fills and shadows: the shown dot's ring is an outline. */
+@media (forced-colors: active) {
+  .plan-deck__dot--now .plan-deck__dot-mark { outline: 3px solid Highlight; outline-offset: 2px; }
+}
+
 /* ── Motion off when the system asks ── */
 
 @media (prefers-reduced-motion: reduce) {
@@ -552,7 +623,7 @@
   .plan-deck__stamp,
   .plan-deck__talk,
   .plan-deck__sum-row,
-  .plan-deck__dot,
+  .plan-deck__dot-mark,
   .plan-deck__confetti {
     animation: none !important;
     transition: none !important;
@@ -561,6 +632,7 @@
   .plan-deck__tile:hover,
   .plan-deck__tile:active,
   .plan-deck__btn:hover,
-  .plan-deck__btn:active { transform: none; }
+  .plan-deck__btn:active,
+  .plan-deck__dot:not(.plan-deck__dot--now):hover .plan-deck__dot-mark { transform: none; }
   .plan-deck__burst { display: none; }
 }

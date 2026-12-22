@@ -616,6 +616,358 @@ test('read-only boards: an answered board, an archived plan and an older Bluepri
   await expect(board.locator('.plan-board__approve')).not.toHaveAttribute('aria-disabled', 'true');
 });
 
+test('several boards open: the third is reached and approved first with the dots alone, then the deck goes round to the ones skipped', async ({ page, request }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await pair(page);
+  const planId = await agreedPlan(page, request);
+  await control(request, '/__plan-build-repo?name=pantry-pal');
+  // Boards that share no heists: none waits for another.
+  await control(request, `/__plan-board?plan=${planId}&key=board-layout&releases=shared-list`);
+  await control(request, `/__plan-board?plan=${planId}&key=board-color&releases=&question=Which%20color%3F`);
+  await control(request, `/__plan-board?plan=${planId}&key=board-type&releases=&question=Which%20type%3F`);
+  await page.goto(`/plan/${planId}?card=board-layout&board=1`);
+  const layer = page.locator('#plan-deck-layer');
+  const card = layer.locator('.plan-deck__card');
+  const place = layer.locator('.plan-deck__head .lbl').first();
+  const dots = layer.locator('.plan-deck__dot');
+  await expect(place).toHaveText('Question 1 of 3');
+  await expect(dots).toHaveCount(3);
+  await layer.locator('.plan-board__note').fill('Easier for Sam.');
+  await layer.locator('.plan-board__ask-box').fill('A darker one');
+
+  await layer.getByRole('button', { name: 'Question 3 of 3: Which type? Waiting.', exact: true }).click();
+  await expect(card).toHaveAttribute('data-key', 'board-type');
+  await expect(card).toBeFocused();
+  await expect(place).toHaveText('Question 3 of 3');
+  await expect(dots.nth(2)).toHaveAttribute('aria-current', 'step');
+  await expect(layer.locator('[aria-current="step"]')).toHaveCount(1);
+  await layer.locator('.plan-board__approve').click();
+  await expect(layer.locator('.plan-deck__gone')).toHaveText('You chose: A list.');
+  await expect(dots.nth(2)).toHaveAccessibleName('Question 3 of 3: Which type? Answered.');
+
+  // On from the third: round to the first, as it was left.
+  await layer.getByRole('button', { name: 'Next card' }).click();
+  await expect(card).toHaveAttribute('data-key', 'board-layout');
+  // Pressed at the foot of a tall board: the next one starts at its question.
+  await expect(place).toBeInViewport();
+  await expect(layer.locator('.plan-board__note')).toHaveValue('Easier for Sam.');
+  await expect(layer.locator('.plan-board__ask-box')).toHaveValue('A darker one');
+  // The keyboard moves too, and an approved board opens to read only.
+  await layer.getByRole('button', { name: 'Next question' }).press('Enter');
+  await expect(card).toHaveAttribute('data-key', 'board-color');
+  await expect(card).toBeFocused();
+  await dots.nth(2).click();
+  await expect(place).toHaveText('Question 3 of 3 · Answered');
+  await expect(layer.locator('.plan-board__approve')).toHaveAttribute('aria-disabled', 'true');
+  await expect(layer.getByRole('button', { name: 'Park it' })).toHaveCount(0);
+  const open = (await (await request.get(`${MOCK_BASE}/api/plans/${planId}`, { headers: AUTH })).json()) as { questions: { key: string; status: string; parkedAt: string | null }[] };
+  expect(open.questions.filter((question) => question.key.startsWith('board-')).map((question) => [question.key, question.status, question.parkedAt])).toEqual([
+    ['board-layout', 'open', null], ['board-color', 'open', null], ['board-type', 'answered', null],
+  ]);
+});
+
+/** Each question of the plan as the server holds it: its status, and whether it is parked. */
+async function onRecord(request: APIRequestContext, planId: string): Promise<Record<string, string>> {
+  const view = (await (await request.get(`${MOCK_BASE}/api/plans/${planId}`, { headers: AUTH })).json()) as { questions: { key: string; status: string; parkedAt: string | null }[] };
+  return Object.fromEntries(view.questions.map((question) => [question.key, question.parkedAt === null ? question.status : 'parked']));
+}
+
+/** Hold Enter down as a keyboard does: one press, then repeats. */
+async function holdEnter(page: Page): Promise<void> {
+  await page.keyboard.down('Enter');
+  for (let index = 0; index < 8; index += 1) {
+    await page.waitForTimeout(40);
+    await page.keyboard.down('Enter');
+  }
+  await page.keyboard.up('Enter');
+}
+
+for (const motion of ['reduce', 'no-preference'] as const) {
+  test(`Enter pressed again or held to go on answers nothing; a number key, then Enter, locks it in (motion: ${motion})`, async ({ page, request }) => {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.emulateMedia({ reducedMotion: motion });
+    await pair(page);
+    await page.goto('/plan');
+    if (!(await page.locator('#plan-new-name').isVisible())) await page.locator('#plan-new').click();
+    await page.locator('#plan-new-name').fill('Pantry Pal');
+    await page.locator('#plan-new-start').click();
+    await expect(page).toHaveURL(/\/plan\/plan-[0-9a-f]{12}$/u);
+    const planId = new URL(page.url()).pathname.split('/').at(-1)!;
+    await say(page, request, planId, 'A household app that knows what is in the pantry.', 1);
+    const waiting = { 'data-storage': 'open', 'sign-in': 'open' };
+    expect(await onRecord(request, planId)).toEqual(waiting);
+    await page.goto(`/plan/${planId}?deck=1`);
+    const layer = page.locator('#plan-deck-layer');
+    const card = layer.locator('.plan-deck__card');
+    const said = layer.locator('.plan-deck__live');
+    const next = layer.getByRole('button', { name: 'Next question' });
+    const previous = layer.getByRole('button', { name: 'Previous question' });
+    await expect(card).toHaveAttribute('data-key', 'data-storage');
+
+    await next.focus();
+    await page.keyboard.press('Enter');
+    await expect(card).toHaveAttribute('data-key', 'sign-in');
+    await expect(card).toBeFocused();
+    await page.keyboard.press('Enter');
+    await expect(said).toHaveText('Not locked in. Choose with a number key, then Enter locks it in.');
+    await holdEnter(page);
+    await previous.focus();
+    await holdEnter(page);
+    await expect(card).toHaveAttribute('data-key', 'data-storage');
+    await layer.locator('.plan-deck__dot').nth(1).focus();
+    await page.keyboard.press('Space');
+    await expect(card).toHaveAttribute('data-key', 'sign-in');
+    await page.keyboard.press('Enter');
+    // Long enough for an answer on its way to land.
+    await page.waitForTimeout(800);
+    expect(await onRecord(request, planId)).toEqual(waiting);
+
+    // The keyboard still locks it in; held, it goes no further than that card.
+    await page.keyboard.press('1');
+    await holdEnter(page);
+    await expect(card).toHaveAttribute('data-key', 'data-storage');
+    await page.waitForTimeout(800);
+    expect(await onRecord(request, planId)).toEqual({ 'data-storage': 'open', 'sign-in': 'answered' });
+    // Reached by a mouse click, a card takes Enter as usual.
+    await layer.locator('.plan-deck__dot').nth(1).click();
+    await layer.locator('.plan-deck__dot').nth(0).click();
+    await page.keyboard.press('Enter');
+    await expect.poll(() => onRecord(request, planId)).toEqual({ 'data-storage': 'answered', 'sign-in': 'answered' });
+  });
+}
+
+test('a conflict card reached with the keyboard: Enter again answers nothing, Tab to a choice and Enter locks it in', async ({ page, request }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await pair(page);
+  const planId = await withBoard(page, request);
+  await control(request, `/__plan-conflict?plan=${planId}&key=conflict-r3&part=requirement-R3&label=R3&heistKey=quick-add&heistTitle=Quick%20add&recommendation=Typing%20is%20enough.`);
+  await page.goto(`/plan/${planId}?card=board-layout&board=1`);
+  const layer = page.locator('#plan-deck-layer');
+  const card = layer.locator('.plan-deck__card');
+  await layer.getByRole('button', { name: 'Next question' }).focus();
+  await page.keyboard.press('Enter');
+  await expect(card).toHaveAttribute('data-key', 'conflict-r3');
+  await page.keyboard.press('Enter');
+  await holdEnter(page);
+  await page.waitForTimeout(800);
+  expect((await onRecord(request, planId))['conflict-r3']).toBe('open');
+  await expect(layer.locator('.plan-deck__keys')).toContainText('choose with a number key, then Enter locks it in');
+  const tile = layer.locator('.plan-deck__tile').first();
+  for (let index = 0; index < 8 && !(await tile.evaluate((node) => node === document.activeElement)); index += 1) await page.keyboard.press('Tab');
+  await expect(tile).toBeFocused();
+  await page.keyboard.press('Space');
+  await page.keyboard.press('Enter');
+  await expect.poll(async () => (await onRecord(request, planId))['conflict-r3']).toBe('answered');
+});
+
+test('from the middle, Park it goes on to the next board; nothing moves while an approval is out, also after another take was asked', async ({ page, request }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  await pair(page);
+  const planId = await agreedPlan(page, request);
+  await control(request, '/__plan-build-repo?name=pantry-pal');
+  for (const key of ['one', 'two', 'three', 'four']) {
+    await control(request, `/__plan-board?plan=${planId}&key=board-${key}&releases=&question=Which%20${key}%3F`);
+  }
+  await page.goto(`/plan/${planId}?card=board-one&board=1`);
+  const layer = page.locator('#plan-deck-layer');
+  const card = layer.locator('.plan-deck__card');
+  const dots = layer.locator('.plan-deck__dot');
+  await expect(dots).toHaveCount(4);
+  await dots.nth(1).click();
+  await layer.getByRole('button', { name: 'Park it' }).click();
+  await expect(layer.locator('.plan-deck__dot--parked')).toHaveCount(1);
+  await expect(card).toHaveAttribute('data-key', 'board-three');
+
+  let release: () => void = () => undefined;
+  const held = new Promise<void>((resolve) => { release = resolve; });
+  await page.route('**/api/plans/*/build/approve', async (route) => { await held; await route.continue(); });
+  await layer.locator('.plan-board__approve').click();
+  await expect(layer.locator('.plan-board__approve')).toHaveText('Approving…');
+  await layer.locator('.plan-board__ask-box').fill('A darker one');
+  const asked = page.waitForResponse((response) => response.request().method() === 'POST' && response.url().endsWith(`/api/plans/${planId}/messages`));
+  await layer.locator('.plan-board__ask').click();
+  await asked;
+  await expect(layer.locator('.plan-board__ask-box')).toHaveValue('');
+  await expect(dots.first()).toHaveAttribute('aria-disabled', 'true');
+  await dots.first().click({ force: true });
+  await expect(card).toHaveAttribute('data-key', 'board-three');
+  release();
+  await expect(dots.first()).toHaveAttribute('aria-disabled', 'false');
+});
+
+test('Tab from the card goes to its first control, and round the deck without leaving it: open cards with and without a picture or a clip, a board, and a conflict card with its proof closed and open', async ({ page, request }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  await pair(page);
+  const planId = await withBoard(page, request);
+  await control(request, '/__plan-pictures-media');
+  // A proof long enough to scroll: Chromium stops on such text by itself.
+  const proof = encodeURIComponent(Array.from({ length: 60 }, (_, line) => `src/pantry.ts:${line} · QR codes only`).join('\n'));
+  await control(request, `/__plan-conflict?plan=${planId}&key=conflict-r3&part=requirement-R3&label=R3&heistKey=quick-add&heistTitle=Quick%20add&recommendation=Typing%20is%20enough.&proof=${proof}`);
+  // Three open cards beside them: plain, with a picture of the board's, with a clip.
+  await page.route(`**/api/plans/${planId}`, async (route) => {
+    if (route.request().method() !== 'GET') return route.fallback();
+    const response = await route.fetch();
+    const view = (await response.json()) as { questions: Record<string, unknown>[] };
+    const from = view.questions.find((question) => question['key'] === 'board-layout')!;
+    const pictures = (from['card'] as { options: { pictures: string[] }[] }).options[0]!.pictures;
+    const card = { kind: 'open', question: 'Is there anything it must never do?', context: 'One line is enough.', tag: null, options: [], recommendedOption: null, recommendation: null, keep: null };
+    return route.fulfill({ response, json: { ...view, questions: [
+      ...view.questions, { ...from, key: 'open-plain', seq: 101, card }, { ...from, key: 'open-pictured', seq: 102, card: { ...card, pictures } },
+      { ...from, key: 'open-clip', seq: 103, card: { ...card, pictures: ['walk@1'] } },
+    ] } });
+  });
+  const sent: unknown[] = [];
+  await page.route(`**/api/plans/${planId}/questions/*/answer`, async (route) => {
+    sent.push([route.request().url().split('/').at(-2), route.request().postDataJSON()]);
+    await route.fulfill({ status: 409, json: { error: 'not in this test', code: 'question_closed' } });
+  });
+  await page.goto(`/plan/${planId}?card=board-layout&board=1`);
+  const layer = page.locator('#plan-deck-layer');
+  const card = layer.locator('.plan-deck__card');
+  const dots = layer.locator('.plan-deck__dot');
+  const keys = layer.locator('.plan-deck__keys');
+  await expect(dots).toHaveCount(6);
+  /** Open a card by its dot. */
+  const open = async (key: string): Promise<void> => {
+    const count = await dots.count();
+    for (let index = 0; index < count && (await card.getAttribute('data-key')) !== key; index += 1) await dots.nth(index).click();
+    await expect(card).toHaveAttribute('data-key', key);
+  };
+  /** Where the focus is: in the deck or not, on the card or not, and which control. */
+  const focus = (): Promise<{ deck: boolean; card: boolean; at: string }> => page.evaluate(() => {
+    const active = document.activeElement as HTMLElement;
+    const all = [...document.querySelectorAll('.plan-deck *')];
+    return { deck: active.closest('.plan-deck') !== null, card: active.closest('.plan-deck__card') !== null, at: `${all.indexOf(active)} ${active.className}` };
+  });
+  /** From the card, press `key` until the first stop comes round again. */
+  const round = async (key: 'Tab' | 'Shift+Tab'): Promise<string[]> => {
+    await card.focus();
+    const stops: string[] = [];
+    for (let index = 0; index < 60; index += 1) {
+      await page.keyboard.press(key);
+      const now = await focus();
+      expect(now.deck, `${key} ${index}: ${now.at}`).toBe(true);
+      if (index === 0) expect(now.card, `the first ${key}`).toBe(key === 'Tab');
+      // A player's own buttons are stops inside it: one control here.
+      if (now.at.includes('plan-fig__video') && stops.at(-1) === now.at) continue;
+      if (stops[0] === now.at) return stops;
+      expect(stops, `${key} ${index}`).not.toContain(now.at);
+      stops.push(now.at);
+    }
+    throw new Error(`${key} never came round: ${stops.join(', ')}`);
+  };
+  const bothWays = async (label: string): Promise<string[]> => {
+    const forward = await round('Tab');
+    const order = forward.map((stop) => Number(stop.split(' ')[0]));
+    // One round in the page's own order, from the card's first control.
+    const cut = order.indexOf(Math.min(...order));
+    expect([...order.slice(cut), ...order.slice(0, cut)], label).toEqual([...order].sort((a, b) => a - b));
+    expect([...(await round('Shift+Tab'))].reverse(), label).toEqual(forward);
+    return forward;
+  };
+  for (const key of ['board-layout', 'open-plain', 'open-pictured']) {
+    await open(key);
+    await bothWays(key);
+  }
+  await open('open-clip');
+  await expect(layer.locator('.plan-deck__card video')).toBeVisible();
+  const clip = await bothWays('open-clip');
+  expect(clip[0]).toContain('plan-fig__video');
+  expect(clip.some((stop) => stop.includes('plan-deck__btn--lock'))).toBe(true);
+  await open('conflict-r3');
+  const summary = layer.locator('.plan-deck__proof summary');
+  const closed = await bothWays('conflict, proof closed');
+  await summary.click();
+  await expect(layer.locator('.plan-deck__proof-text')).toBeVisible();
+  const opened = await bothWays('conflict, proof open');
+  expect(closed.some((stop) => stop.includes('plan-deck__btn--lock'))).toBe(true);
+  // Open, the scrolling text is one stop more, right before Lock it in.
+  expect(opened).toHaveLength(closed.length + 1);
+  expect(opened[opened.findIndex((stop) => stop.includes('plan-deck__btn--lock')) - 1]).toContain('plan-deck__proof-text');
+
+  // As the line and the announcement say: Tab to the answer, then Ctrl+Enter.
+  const answer = layer.locator('.plan-deck__words textarea');
+  for (const key of ['open-plain', 'open-pictured']) {
+    // Reached with the keyboard, from the board.
+    await open(key);
+    const index = await dots.evaluateAll((all) => all.findIndex((node) => node.getAttribute('aria-current') === 'step'));
+    await open('board-layout');
+    await dots.nth(index).focus();
+    await page.keyboard.press('Enter');
+    await expect(card).toHaveAttribute('data-key', key);
+    await expect(card).toBeFocused();
+    await expect(keys).toContainText('Tab to your answer, then Ctrl or Cmd+Enter locks it in');
+    await page.keyboard.press('Enter');
+    await expect(layer.locator('.plan-deck__live')).toHaveText('Not locked in. Tab to your answer, then Ctrl or Cmd+Enter locks it in.');
+    await page.keyboard.press('Tab');
+    if (key === 'open-plain') await expect(answer).toBeFocused();
+    for (let press = 0; press < 6 && !(await answer.evaluate((node) => node === document.activeElement)); press += 1) await page.keyboard.press('Tab');
+    await expect(answer).toBeFocused();
+    await page.keyboard.type(`No ads, ${key}.`);
+    await page.keyboard.press('Control+Enter');
+    await expect.poll(() => sent.at(-1)).toMatchObject([key, { answer: { kind: 'text', text: `No ads, ${key}.` } }]);
+    await expect(dots.first()).toHaveAttribute('aria-disabled', 'false');
+  }
+});
+
+/** The plan as the page reads it, with plain questions added up to `count`. */
+async function manyQuestions(page: Page, planId: string, count: number): Promise<void> {
+  await page.route(`**/api/plans/${planId}`, async (route) => {
+    if (route.request().method() !== 'GET') return route.fallback();
+    const response = await route.fetch();
+    const view = (await response.json()) as { questions: Record<string, unknown>[] };
+    const from = view.questions.find((question) => question['key'] === 'board-layout')!;
+    const card = from['card'] as Record<string, unknown>;
+    const { board: _board, ...plain } = card;
+    const more = Array.from({ length: count - 1 }, (_, index) => ({
+      ...from, key: `more-${index}`, seq: 100 + index, card: { ...plain, question: `Question of the pantry, number ${index + 2}?` },
+    }));
+    return route.fulfill({ response, json: { ...view, questions: [...view.questions, ...more] } });
+  });
+}
+
+test('fourteen questions: every dot can be pressed and nothing overflows, on a phone with 44px dots and at 200% text, light and dark', async ({ page, request }, testInfo) => {
+  await pair(page);
+  const planId = await withBoard(page, request);
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  await manyQuestions(page, planId, 14);
+  const layer = page.locator('#plan-deck-layer');
+  const dots = layer.locator('.plan-deck__dot');
+  for (const size of [{ width: 1440, height: 900, hit: 24 }, { width: 720, height: 450, hit: 24 }, { width: 390, height: 844, hit: 44 }, { width: 320, height: 640, hit: 44 }]) {
+    await page.setViewportSize(size);
+    await page.goto(`/plan/${planId}?card=board-layout&board=1`);
+    await expect(dots).toHaveCount(14);
+    await dots.nth(13).click();
+    await expect(layer.locator('.plan-deck__head .lbl').first()).toHaveText('Question 14 of 14');
+    await dots.nth(0).click();
+    await expect(layer.locator('.plan-deck__head .lbl').first()).toHaveText('Question 1 of 14');
+    for (const large of [false, true]) {
+      await page.evaluate((on) => { document.documentElement.style.fontSize = on ? '200%' : ''; }, large);
+      const boxes = await layer.locator('.plan-deck__dot, .plan-deck__step').evaluateAll((nodes) => nodes.map((node) => {
+        const box = node.getBoundingClientRect();
+        return { left: box.left, right: box.right, width: box.width, height: box.height };
+      }));
+      for (const box of boxes) {
+        expect(Math.min(box.width, box.height)).toBeGreaterThanOrEqual(size.hit);
+        expect(box.left).toBeGreaterThanOrEqual(0);
+        expect(box.right).toBeLessThanOrEqual(size.width);
+      }
+      expect(await layer.evaluate((node) => node.scrollWidth - node.clientWidth)).toBeLessThanOrEqual(0);
+      // No scrollbar of their own.
+      expect(await layer.locator('.plan-deck__nav').evaluate((node) => node.scrollHeight - node.clientHeight)).toBeLessThanOrEqual(1);
+    }
+    await page.evaluate(() => { document.documentElement.style.fontSize = ''; });
+    await settle(page);
+    for (const dark of [false, true]) {
+      await page.evaluate((on) => { document.documentElement.classList.toggle('dark', on); }, dark);
+      await settle(page);
+      await page.screenshot({ path: testInfo.outputPath(`deck-14-${size.width}-${dark ? 'dark' : 'light'}.png`) });
+    }
+  }
+});
+
 test.describe('on a phone', () => {
   test.use({ viewport: { width: 390, height: 844 } });
 

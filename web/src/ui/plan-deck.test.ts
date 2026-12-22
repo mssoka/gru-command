@@ -612,7 +612,7 @@ describe('the end screen', () => {
     const change = [...document.querySelectorAll<HTMLButtonElement>('.plan-deck__sum-row button')][1]!;
     expect(change.getAttribute('aria-label')).toBe('Change your answer to: Keep it as a web app?');
     change.click();
-    expect(q('.plan-deck__head .lbl').textContent).toBe('Changing your answer');
+    expect(q('.plan-deck__head .lbl').textContent).toBe('Question 2 of 2 · Changing your answer');
     expect(selectedTile()).toBe('keep');
     expect(document.querySelector('.plan-deck .plan-deck__acts')?.textContent).not.toContain('Park it');
     press('2');
@@ -665,7 +665,7 @@ describe('the end screen', () => {
   it('opened at a card already answered (a step\'s Change my answer), it opens to change it; Keep my answer goes on to the cards that wait', async () => {
     const answered = { ...DATA, status: 'answered' as const, answer: { kind: 'option' as const, optionId: 'local' }, answeredBy: 'owner' as const, note: 'no server' };
     const { onAnswer } = mount([answered, WEB], { startAt: 'data-storage' });
-    expect(q('.plan-deck__head .lbl').textContent).toBe('Changing your answer');
+    expect(q('.plan-deck__head .lbl').textContent).toBe('Question 1 of 2 · Changing your answer');
     expect(shownQuestion()).toBe('Where does the list live?');
     expect(selectedTile()).toBe('local');
     expect(q<HTMLTextAreaElement>('.plan-deck__box').value).toBe('no server');
@@ -815,5 +815,326 @@ describe('a conflict card on screen', () => {
     buttonNamed('Lock it in').click();
     await expect.poll(() => mounted.onAnswer.mock.calls.length).toBe(1);
     expect(mounted.onAnswer.mock.calls[0]![1]).toEqual({ kind: 'change', text: 'Type it instead; scanning can wait.' });
+  });
+});
+
+describe('moving between the questions (#820)', () => {
+  const boardCard = (text: string): PlanCardJson => ({ ...OPTIONS_CARD, question: text, board: { releases: [] } });
+  const LAYOUT = question('layout', 1, boardCard('Which layout should the list use?'));
+  const COLOR = question('color', 2, boardCard('Which color?'));
+  const dots = (): HTMLButtonElement[] => [...document.querySelectorAll<HTMLButtonElement>('.plan-deck__dot')];
+  const names = (): (string | null)[] => dots().map((dot) => dot.getAttribute('aria-label'));
+  const current = (): number[] => dots().flatMap((dot, index) => (dot.getAttribute('aria-current') === 'step' ? [index] : []));
+  const step = (name: 'Previous' | 'Next'): HTMLButtonElement => q<HTMLButtonElement>(`.plan-deck__step[aria-label="${name} question"]`);
+  const place = (): string | null => q('.plan-deck__head .lbl').textContent;
+
+  it('names each dot with its question and state, marks the shown one, and a press shows its card with the focus on it', async () => {
+    const { onAnswer, onPark } = mount([DATA, WEB, NEVER]);
+    expect(q('.plan-deck__nav').closest('[aria-hidden]')).toBeNull();
+    expect(dots().every((dot) => dot instanceof HTMLButtonElement && dot.type === 'button')).toBe(true);
+    expect(names()).toEqual([
+      'Question 1 of 3: Where does the list live? Waiting.',
+      'Question 2 of 3: Keep it as a web app? Waiting.',
+      'Question 3 of 3: Is there anything this must never do? Waiting.',
+    ]);
+    expect(current()).toEqual([0]);
+    q('.plan-deck__toggle').click();
+    type(q<HTMLTextAreaElement>('.plan-deck__box'), 'half a tho');
+    dots()[2]!.click();
+    expect([shownQuestion(), place(), current()]).toEqual(['Is there anything this must never do?', 'Question 3 of 3', [2]]);
+    expect(document.activeElement).toBe(q('.plan-deck__card'));
+    dots()[0]!.click();
+    expect(q<HTMLTextAreaElement>('.plan-deck__box').value).toBe('half a tho');
+    expect([onAnswer.mock.calls.length, onPark.mock.calls.length]).toEqual([0, 0]);
+    buttonNamed('Park it').click();
+    await flyOff();
+    expect(names()[2]).toBe('Question 3 of 3: Where does the list live? Parked.');
+    expect(dots()[2]!.classList.contains('plan-deck__dot--parked')).toBe(true);
+  });
+
+  it('says "Question 3 of 3" when opened at the third card', () => {
+    mount([DATA, WEB, NEVER], { startAt: 'never' });
+    expect([place(), current()]).toEqual(['Question 3 of 3', [2]]);
+  });
+
+  it('does not move while a card is being sent or flies off', async () => {
+    const { onAnswer } = mount([DATA, WEB, NEVER]);
+    let resolve: () => void = () => undefined;
+    onAnswer.mockImplementationOnce(() => new Promise<void>((done) => { resolve = done; }));
+    buttonNamed('Lock it in').click();
+    expect([...dots(), step('Next')].map((node) => node.getAttribute('aria-disabled'))).toEqual(['true', 'true', 'true', 'true']);
+    dots()[2]!.click();
+    step('Next').click();
+    expect(shownQuestion()).toBe('Where does the list live?');
+    resolve();
+    await settle();
+    dots()[2]!.click();
+    expect(shownQuestion()).toBe('Where does the list live?');
+    expect(dots()[2]!.getAttribute('aria-disabled')).toBe('true');
+    await vi.advanceTimersByTimeAsync(DECK_STAMP_MS + DECK_FLY_MS);
+    expect(shownQuestion()).toBe('Keep it as a web app?');
+    expect(dots()[2]!.getAttribute('aria-disabled')).toBe('false');
+    dots()[2]!.click();
+    expect(shownQuestion()).toBe('Is there anything this must never do?');
+  });
+
+  it('Previous and Next move between decision boards, stop at the ends, and wait while a board is sent', () => {
+    const board = vi.fn((root: HTMLElement) => { root.textContent = 'the board'; });
+    const { deck, onPark } = mount([LAYOUT, COLOR], { board });
+    expect([step('Previous').disabled, step('Next').disabled]).toEqual([true, false]);
+    step('Next').click();
+    expect([shownQuestion(), place()]).toEqual(['Which color?', 'Question 2 of 2']);
+    expect(document.activeElement).toBe(q('.plan-deck__card'));
+    expect([step('Previous').disabled, step('Next').disabled]).toEqual([false, true]);
+    deck.sending(true);
+    step('Previous').click();
+    buttonNamed('Park it').click();
+    expect([shownQuestion(), onPark.mock.calls.length]).toEqual(['Which color?', 0]);
+    deck.sending(false);
+    step('Previous').click();
+    expect(shownQuestion()).toBe('Which layout should the list use?');
+  });
+
+  it('an answered dot is ticked and opens the answer to change; Keep my answer comes back', async () => {
+    const { onAnswer } = mount([DATA, WEB, NEVER]);
+    press('2');
+    buttonNamed('Lock it in').click();
+    await flyOff();
+    expect(names()[0]).toBe('Question 1 of 3: Where does the list live? Answered.');
+    expect(dots()[0]!.textContent).toBe('✓');
+    dots()[0]!.click();
+    expect([place(), selectedTile(), current()]).toEqual(['Question 1 of 3 · Changing your answer', 'local', [0]]);
+    buttonNamed('Keep my answer').click();
+    expect(shownQuestion()).toBe('Keep it as a web app?');
+    expect(onAnswer).toHaveBeenCalledTimes(1);
+  });
+
+  it('an approved board says what was chosen, and its dot opens it to read only', () => {
+    const board = vi.fn();
+    const { deck } = mount([LAYOUT, COLOR], { board });
+    const approved: PlanQuestionJson = { ...LAYOUT, status: 'answered', answer: { kind: 'option', optionId: 'local' }, answeredBy: 'owner' };
+    deck.update([approved, COLOR], false);
+    expect(q('.plan-deck__gone').textContent).toBe('You chose: On each phone.');
+    buttonNamed('Next card').click();
+    expect(shownQuestion()).toBe('Which color?');
+    dots()[0]!.click();
+    expect(place()).toBe('Question 1 of 2 · Answered');
+    expect(board).toHaveBeenLastCalledWith(expect.any(HTMLElement), approved);
+    expect([...document.querySelectorAll('.plan-deck__acts button')].map((node) => node.textContent)).toEqual(['Next card']);
+    buttonNamed('Next card').click();
+    expect(shownQuestion()).toBe('Which color?');
+  });
+
+  it('keeps the focus on a dot while the page reads the cards again, and draws no controls for one question', () => {
+    const { deck } = mount([DATA, WEB]);
+    dots()[1]!.focus();
+    const focused = document.activeElement;
+    deck.update([DATA, WEB, NEVER], false);
+    expect(document.activeElement).toBe(focused);
+    expect(names()[1]).toBe('Question 2 of 3: Keep it as a web app? Waiting.');
+    // The shown card is drawn again, reworded: the dot still has the focus.
+    deck.update([{ ...DATA, cardRevision: 2 }, WEB, NEVER], false);
+    expect(document.activeElement).toBe(focused);
+    // Its own question went: the focus stays in the deck, on the card.
+    deck.update([DATA, { ...WEB, status: 'withdrawn' }], false);
+    expect(document.activeElement).toBe(q('.plan-deck__card'));
+    expect(q('.plan-deck__nav').hidden).toBe(true);
+  });
+
+  it('stays put until every send of a board has settled: an approval and a question at once', () => {
+    const { deck } = mount([LAYOUT, COLOR], { board: vi.fn() });
+    deck.sending(true);
+    deck.sending(true);
+    deck.sending(false);
+    dots()[1]!.click();
+    expect([shownQuestion(), dots()[1]!.getAttribute('aria-disabled')]).toEqual(['Which layout should the list use?', 'true']);
+    deck.sending(false);
+    dots()[1]!.click();
+    expect(shownQuestion()).toBe('Which color?');
+  });
+});
+
+describe('Enter never answers a card by accident (#820)', () => {
+  const CONFLICT = question('conflict-r3', 2, {
+    ...OPTIONS_CARD, kind: 'conflict', question: 'The plan and the code disagree?',
+    options: [{ id: 'server', label: 'Add a server', consequence: 'Costs more.' }, { id: 'leave', label: 'Leave the plan as it is', consequence: 'Nothing changes.' }],
+    recommendedOption: null, recommendation: null,
+  });
+  const click = (node: HTMLElement, detail: number): void => {
+    node.focus();
+    node.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, detail }));
+  };
+  const nextStep = (): HTMLButtonElement => q<HTMLButtonElement>('.plan-deck__step[aria-label="Next question"]');
+  const keys = (): string | null => q('.plan-deck__keys').textContent;
+
+  beforeEach(() => reduceMotion(true));
+
+  it('a held key answers nothing: on the card, on a button, or in the words field', async () => {
+    const { onAnswer } = mount([WEB, NEVER]);
+    press('Enter', q('.plan-deck__card'), { repeat: true });
+    press('m', q('.plan-deck__card'), { repeat: true });
+    // A held Enter on a button would press it again and again.
+    expect(press('Enter', buttonNamed('Lock it in'), { repeat: true }).defaultPrevented).toBe(true);
+    press('2');
+    const words = q<HTMLInputElement>('.plan-deck__words input');
+    type(words, 'a phone app');
+    press('Enter', words, { repeat: true });
+    await settle();
+    expect(onAnswer).not.toHaveBeenCalled();
+    press('c');
+    // Held in a box of several lines it is new lines.
+    expect(press('Enter', q('.plan-deck__box'), { repeat: true }).defaultPrevented).toBe(false);
+    press('Enter', words);
+    expect(onAnswer).toHaveBeenCalledTimes(1);
+  });
+
+  it('after a move with the keyboard a second Enter locks nothing and says how; any other key, a press or a control in focus gives Enter back', async () => {
+    const { onAnswer } = mount([DATA, CONFLICT, WEB, NEVER]);
+    const usual = keys();
+    click(nextStep(), 0);
+    expect(document.activeElement).toBe(q('.plan-deck__card'));
+    expect(keys()).toBe('Keys: choose with a number key, then Enter locks it in · C adds context or asks');
+    press('Enter');
+    press('Enter');
+    press('Shift');
+    press('Enter');
+    await settle();
+    expect(onAnswer).not.toHaveBeenCalled();
+    expect(q('.plan-deck__live').textContent).toBe('Not locked in. Choose with a number key, then Enter locks it in.');
+    // 1 takes the focus nowhere: the key itself gives Enter back.
+    press('1');
+    expect(document.activeElement).toBe(q('.plan-deck__card'));
+    expect(keys()).toBe('Keys: number keys choose · Enter locks it in · C adds context or asks');
+    // A pointer press on the next one.
+    click(nextStep(), 0);
+    press('Enter');
+    expect(onAnswer).not.toHaveBeenCalled();
+    q('.plan-deck__card').dispatchEvent(new Event('pointerdown', { bubbles: true }));
+    expect(keys()).toBe(usual);
+    // Focus on one of its controls.
+    click(q('.plan-deck__dot'), 0);
+    q('.plan-deck__tile--on').focus();
+    press('Enter', q('.plan-deck__tile--on'));
+    expect(onAnswer).toHaveBeenCalledWith(DATA, { kind: 'option', optionId: 'shared' }, null);
+  });
+
+  it('an open card says the way to its answer; one opened by a mouse click takes Enter as usual', async () => {
+    const { onAnswer } = mount([DATA, WEB, NEVER]);
+    click(document.querySelectorAll<HTMLElement>('.plan-deck__dot')[2]!, 0);
+    expect(keys()).toBe('Keys: Tab to your answer, then Ctrl or Cmd+Enter locks it in · C asks Margo · M leaves it to Margo');
+    click(document.querySelectorAll<HTMLElement>('.plan-deck__dot')[1]!, 1);
+    press('Enter');
+    await settle();
+    expect(onAnswer).toHaveBeenCalledWith(WEB, { kind: 'keep' }, null);
+  });
+
+  it('Park it, and Enter on a card taken back, do the same', async () => {
+    const { deck, onAnswer } = mount([DATA, WEB, NEVER]);
+    click(buttonNamed('Park it'), 0);
+    await settle();
+    press('Enter');
+    deck.update([DATA, { ...WEB, status: 'withdrawn' }, NEVER], false);
+    // On a card taken back Enter goes on, and the next Enter answers nothing.
+    press('Enter');
+    expect(shownQuestion()).toBe('Is there anything this must never do?');
+    expect(q('.plan-deck__keys').textContent).toContain('Tab to your answer');
+    click(document.querySelectorAll<HTMLElement>('.plan-deck__dot')[1]!, 1);
+    press('Enter');
+    await settle();
+    expect(onAnswer).toHaveBeenCalledTimes(1);
+  });
+
+  it('Keep my answer pressed with the keyboard: Enter again does not answer the card come back to', async () => {
+    const { onAnswer } = mount([DATA, WEB]);
+    press('Enter');
+    await settle();
+    // Opened with the mouse, kept with the keyboard.
+    click(q('.plan-deck__dot'), 1);
+    click(buttonNamed('Keep my answer'), 0);
+    expect(shownQuestion()).toBe('Keep it as a web app?');
+    press('Enter');
+    await settle();
+    expect(onAnswer).toHaveBeenCalledTimes(1);
+  });
+
+  it('Change on the end screen pressed with the keyboard: Enter again does not send the answer once more', async () => {
+    const { onAnswer } = mount([WEB]);
+    press('Enter');
+    await settle();
+    expect(onAnswer).toHaveBeenCalledTimes(1);
+    click(document.querySelector<HTMLElement>('[aria-label^="Change your answer to"]')!, 0);
+    expect(shownQuestion()).toBe('Keep it as a web app?');
+    press('Enter');
+    await settle();
+    expect(onAnswer).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('Tab from the card itself (#820)', () => {
+  const tab = (shiftKey = false): Element | null => {
+    press('Tab', document.activeElement!, { shiftKey });
+    return document.activeElement;
+  };
+
+  it('goes to the card\'s first control, on an open card its answer; Shift+Tab to the last one before the card', async () => {
+    const { onAnswer } = mount([DATA, NEVER]);
+    const last = [...document.querySelectorAll<HTMLElement>('.plan-deck__dot')].at(-1)!;
+    last.focus();
+    last.dispatchEvent(new MouseEvent('click', { bubbles: true, detail: 0 }));
+    expect(document.activeElement).toBe(q('.plan-deck__card'));
+    press('Enter');
+    expect(q('.plan-deck__live').textContent).toBe('Not locked in. Tab to your answer, then Ctrl or Cmd+Enter locks it in.');
+    expect(tab()).toBe(q('.plan-deck__words textarea'));
+    // The line is true on the answer too: Enter alone is a new line there.
+    expect(q('.plan-deck__keys').textContent).toBe('Keys: Ctrl or Cmd+Enter in your answer locks it in · C asks Margo · M leaves it to Margo');
+    type(q<HTMLTextAreaElement>('.plan-deck__words textarea'), 'no ads');
+    press('Enter', document.activeElement!, { ctrlKey: true });
+    await settle();
+    expect(onAnswer).toHaveBeenCalledWith(NEVER, { kind: 'text', text: 'no ads' }, null);
+  });
+
+  it('with pictures on an open card Tab goes to them first, and the keys line promises no more than the way', () => {
+    const figure = (): HTMLElement => {
+      const box = document.createElement('div');
+      box.innerHTML = '<button type="button" class="larger">Larger</button>';
+      return box;
+    };
+    mount([DATA, { ...NEVER, card: { ...NEVER.card, pictures: ['shelf@1'] } }], { figure });
+    const last = [...document.querySelectorAll<HTMLElement>('.plan-deck__dot')].at(-1)!;
+    last.dispatchEvent(new MouseEvent('click', { bubbles: true, detail: 0 }));
+    expect(q('.plan-deck__keys').textContent).toBe('Keys: Tab to your answer, then Ctrl or Cmd+Enter locks it in · C asks Margo · M leaves it to Margo');
+    expect(tab()).toBe(q('.larger'));
+    expect(q('.plan-deck__keys').textContent).toContain('Ctrl or Cmd+Enter in your answer locks it in');
+  });
+
+  it('leaves Tab to the browser on what it focuses by itself: the proof line, its scrolling text and a clip\'s player', () => {
+    const figure = (): HTMLElement => {
+      const box = document.createElement('div');
+      box.innerHTML = '<video controls></video><button type="button">Larger</button>';
+      return box;
+    };
+    const proof = { by: 'minion' as const, title: 'Quick add', text: 'qr-only-reader' };
+    mount([question('conflict-proof', 1, { ...CONFLICT_CARD, pictures: ['walk@1'], conflict: { ...CONFLICT_CARD.conflict!, proof } })], { figure });
+    q<HTMLDetailsElement>('.plan-deck__proof').open = true;
+    for (const at of ['.plan-deck__proof summary', '.plan-deck__proof-text', '.plan-deck__card video']) {
+      const node = q(at);
+      node.focus();
+      expect(document.activeElement, at).toBe(node);
+      expect([press('Tab', node).defaultPrevented, press('Tab', node, { shiftKey: true }).defaultPrevented], at).toEqual([false, false]);
+      expect(document.activeElement, at).toBe(node);
+    }
+  });
+
+  it('Shift+Tab leaves the card for the last dot, and a card with choices starts at the chosen one', () => {
+    mount([DATA, NEVER]);
+    const dots = [...document.querySelectorAll<HTMLElement>('.plan-deck__dot')];
+    q('.plan-deck__card').focus();
+    expect(tab(true)).toBe(dots.at(-1));
+    q('.plan-deck__card').focus();
+    expect(tab()).toBe(q('.plan-deck__tile--on'));
+    // Also when it is not the first one.
+    press('2');
+    q('.plan-deck__card').focus();
+    expect(tab()).toBe(q('.plan-deck__tile[data-choice="local"]'));
   });
 });

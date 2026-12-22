@@ -11,6 +11,10 @@
  * answers in this sitting is listed on the end screen, each with Change,
  * which reopens the card at its current wording.
  *
+ * The owner can move to any question at any time (#820, `jumpTo`). One list
+ * (`deckPlaces`) gives the dots, "Question N of M", Previous and Next and
+ * the card that comes up after an answer, so they never disagree.
+ *
  * The JSON types mirror src/ledger/plans.ts (`PlanQuestion` as the routes
  * send it); the web bundle does not import backend modules.
  */
@@ -156,6 +160,8 @@ export interface CardNotice {
   readonly code: string | null;
   /** The wording the line was about. */
   readonly cardRevision: number;
+  /** It says that something the owner put on the card is gone. */
+  readonly lost?: true;
 }
 
 export interface PlanDeckState {
@@ -170,6 +176,10 @@ export interface PlanDeckState {
   readonly drafts: Readonly<Record<string, CardDraft>>;
   /** Cards parked in this sitting, oldest first: the very back of the deck. */
   readonly parkedHere: readonly ParkMark[];
+  /** Every card that waited in this sitting, or that the deck was opened at,
+   * with when it was parked as last seen waiting: answered, it keeps its
+   * place in the list (`deckPlaces`). */
+  readonly held: Readonly<Record<string, string | null>>;
   /** Answers given in this sitting, in the order given. */
   readonly answeredHere: readonly SittingAnswer[];
   readonly notices: Readonly<Record<string, CardNotice>>;
@@ -187,17 +197,29 @@ export type DeckScreen =
     readonly kind: 'card';
     readonly question: PlanQuestionJson;
     /** `ask`: a deck card; `change`: an answer reopened (of this sitting, or
-     * the answered card the deck was opened at). */
-    readonly mode: 'ask' | 'change';
+     * the answered card the deck was opened at); `read`: a decision board
+     * already answered, which takes no change. */
+    readonly mode: 'ask' | 'change' | 'read';
     readonly gone: GoneReason | null;
-    /** 1-based place in this sitting: answers given so far, plus one. */
+    /** 1-based place of the shown card in `deckPlaces`. */
     readonly position: number;
-    /** Answers given in this sitting plus the cards still to answer. */
+    /** How many places `deckPlaces` has. */
     readonly total: number;
     /** The deck's last card: no stack drawn behind it. */
     readonly last: boolean;
   }
   | { readonly kind: 'end'; readonly answers: readonly SittingAnswer[] };
+
+/** `waiting` and `parked` take an answer; `gone` is the shown card once
+ * Margo took it back. */
+export type DeckPlaceStatus = 'waiting' | 'parked' | 'answered' | 'gone';
+
+/** One question of the sitting, in the order the deck shows them. */
+export interface DeckPlace {
+  readonly key: string;
+  readonly question: PlanQuestionJson;
+  readonly status: DeckPlaceStatus;
+}
 
 const STATUSES: readonly string[] = ['open', 'answered', 'withdrawn'];
 
@@ -228,24 +250,63 @@ function without<T>(record: Readonly<Record<string, T>>, key: string): Readonly<
   return rest;
 }
 
-/** The open cards in deck order: never-parked ones in asking order, then
- * the ones parked before this sitting (oldest park first), then the ones
- * parked in this sitting, in the order parked. Answers of this sitting are
- * out even before the page's cards say so. */
-export function deckOrder(state: PlanDeckState): readonly PlanQuestionJson[] {
-  const answered = new Set(state.answeredHere.map((entry) => entry.key));
-  const parkIndex = (question: PlanQuestionJson): number => state.parkedHere
-    .findIndex((mark) => mark.key === question.key && mark.cardRevision === question.cardRevision);
-  const rank = (question: PlanQuestionJson): number => parkIndex(question) >= 0 ? 2 : question.parkedAt !== null ? 1 : 0;
-  return state.questions
-    .filter((question) => question.status === 'open' && !answered.has(question.key))
+/** An `options` card shown as a decision board (#745): its answer is an
+ * approval, so it is never changed from the deck. */
+export function isBoard(card: PlanCardJson): boolean {
+  return card.kind === 'options' && card.board !== undefined;
+}
+
+/** The questions of this sitting in deck order: never-parked ones in asking
+ * order, then the ones parked before this sitting (oldest park first), then
+ * the ones parked in this sitting, in the order parked. An answered one
+ * keeps its place; so does the shown card once Margo takes it back, until
+ * the owner moves on. */
+export function deckPlaces(state: PlanDeckState): readonly DeckPlace[] {
+  const parkIndex = (question: PlanQuestionJson, waits: boolean): number => state.parkedHere
+    .findIndex((mark) => mark.key === question.key && (!waits || mark.cardRevision === question.cardRevision));
+  const listed = new Set(state.questions.map((question) => question.key));
+  const unlisted = state.answeredHere.filter((entry) => !listed.has(entry.key)).map((entry) => entry.question);
+  return [...state.questions, ...unlisted]
+    .flatMap((question) => {
+      const { key } = question;
+      const answered = answeredHere(state, key) !== undefined || (question.status === 'answered' && key in state.held);
+      const waits = question.status === 'open' && !answered;
+      if (!answered && !waits && key !== state.current) return [];
+      const park = parkIndex(question, waits);
+      const parkedAt = waits ? question.parkedAt : state.held[key] ?? null;
+      const rank = park >= 0 ? 2 : parkedAt !== null ? 1 : 0;
+      const status: DeckPlaceStatus = answered ? 'answered' : !waits ? 'gone' : rank > 0 ? 'parked' : 'waiting';
+      return [{ place: { key, question, status }, rank, park, parkedAt: parkedAt ?? '' }];
+    })
     .sort((a, b) => {
-      const byRank = rank(a) - rank(b);
-      if (byRank !== 0) return byRank;
-      if (rank(a) === 2) return parkIndex(a) - parkIndex(b);
-      if (rank(a) === 1 && a.parkedAt !== b.parkedAt) return (a.parkedAt ?? '') < (b.parkedAt ?? '') ? -1 : 1;
-      return a.seq - b.seq;
-    });
+      if (a.rank !== b.rank) return a.rank - b.rank;
+      if (a.rank === 2) return a.park - b.park;
+      if (a.rank === 1 && a.parkedAt !== b.parkedAt) return a.parkedAt < b.parkedAt ? -1 : 1;
+      return a.place.question.seq - b.place.question.seq;
+    })
+    .map((entry) => entry.place);
+}
+
+function takesAnswer(place: DeckPlace): boolean {
+  return place.status === 'waiting' || place.status === 'parked';
+}
+
+/** The open cards in deck order. Answers of this sitting are out even
+ * before the page's cards say so. */
+export function deckOrder(state: PlanDeckState): readonly PlanQuestionJson[] {
+  return deckPlaces(state).filter(takesAnswer).map((place) => place.question);
+}
+
+/** The next question that waits after `key` in `places`, then round to the
+ * ones before it, `key` itself last; null when none waits. */
+function nextAfter(places: readonly DeckPlace[], key: string): string | null {
+  const at = places.findIndex((place) => place.key === key);
+  return [...places.slice(at + 1), ...places.slice(0, at + 1)].find(takesAnswer)?.key ?? null;
+}
+
+/** `held` with every card that waits now. */
+function holding(held: PlanDeckState['held'], questions: readonly PlanQuestionJson[]): PlanDeckState['held'] {
+  return { ...held, ...Object.fromEntries(questions.filter((question) => question.status === 'open').map((question) => [question.key, question.parkedAt])) };
 }
 
 /** A new sitting. `drafts` and `notices`: what the owner typed in an
@@ -270,26 +331,21 @@ export function createDeck(
   // A line about an incomplete answer is for the sitting it was made in.
   const kept = Object.fromEntries(Object.entries(notices).filter(([, notice]) => notice.tone !== 'problem'));
   const empty: PlanDeckState = {
-    questions, current: null, editing: null, drafts, parkedHere: [], answeredHere: [], notices: kept, busy: null,
+    questions, current: null, editing: null, drafts, parkedHere: [], held: holding({}, questions), answeredHere: [], notices: kept, busy: null,
   };
   const caughtUp: PlanDeckState = { ...empty, ...catchUp(empty, null) };
   const first = deckOrder(caughtUp)[0]?.key ?? null;
   const answered = startAt === null ? undefined : questions.find((question) => question.key === startAt && question.status === 'answered');
   if (answered === undefined || answered.answer === null) return { ...caughtUp, current: startAt ?? first };
-  // A change from an earlier sitting to this very answer, on the card as it
-  // reads now, stays; else (words from before the answer was recorded, or a
-  // change to an answer since replaced) the answer as it stands.
-  const earlier = drafts[answered.key];
-  const record = answerOnRecord(answered.answer, answered.note, answered.answeredBy);
-  const draft = earlier !== undefined && earlier.cardRevision === answered.cardRevision && earlier.changing === record
-    ? earlier
-    : draftFromAnswer(answered, answered.answer, answered.note, record);
+  const opened: PlanDeckState = { ...caughtUp, held: { ...caughtUp.held, [answered.key]: answered.parkedAt } };
+  const change = openChange(caughtUp, answered, answered.answer, answered.note, answered.answeredBy);
   return {
-    ...caughtUp,
-    current: first,
+    ...opened,
+    drafts: change.drafts,
+    // A change taken up again starts this sitting without its old line.
+    notices: change.drafts === caughtUp.drafts ? without(change.notices, answered.key) : change.notices,
+    current: nextAfter(deckPlaces(opened), answered.key),
     editing: answered.key,
-    drafts: { ...caughtUp.drafts, [answered.key]: draft },
-    notices: without(caughtUp.notices, answered.key),
   };
 }
 
@@ -312,13 +368,15 @@ export function describeAnswer(card: PlanCardJson, answer: PlanAnswerJson): stri
 }
 
 export function deckScreen(state: PlanDeckState): DeckScreen {
-  const order = deckOrder(state);
-  const done = state.answeredHere.length;
+  const places = deckPlaces(state);
+  const placeOf = (key: string): { readonly position: number; readonly total: number } => ({
+    position: places.findIndex((place) => place.key === key) + 1, total: places.length,
+  });
   if (state.editing !== null) {
     // An answer of this sitting, or the answered card the deck opened at.
     const question = find(state, state.editing) ?? answeredHere(state, state.editing)?.question;
     if (question === undefined) throw new PlanDeckError(`card "${state.editing}" is being changed but is not among the deck's cards`);
-    return { kind: 'card', question, mode: 'change', gone: null, position: done, total: done + order.length, last: true };
+    return { kind: 'card', question, mode: isBoard(question.card) ? 'read' : 'change', gone: null, ...placeOf(question.key), last: true };
   }
   if (state.current === null) return { kind: 'end', answers: state.answeredHere };
   const question = find(state, state.current);
@@ -327,9 +385,8 @@ export function deckScreen(state: PlanDeckState): DeckScreen {
   const gone: GoneReason | null = question.status === 'open' || inFlight ? null
     : question.status === 'withdrawn' || question.answer === null ? { kind: 'withdrawn' }
       : { kind: 'answered', by: question.answeredBy ?? 'owner', says: describeAnswer(question.card, question.answer) };
-  const inOrder = order.some((entry) => entry.key === question.key);
-  const total = done + order.length + (inOrder ? 0 : 1);
-  return { kind: 'card', question, mode: 'ask', gone, position: done + 1, total, last: total - done <= 1 };
+  const last = !places.some((place) => place.key !== question.key && takesAnswer(place));
+  return { kind: 'card', question, mode: 'ask', gone, ...placeOf(question.key), last };
 }
 
 /** The question on screen, or null on the end screen. */
@@ -486,7 +543,26 @@ function nextCurrent(state: PlanDeckState): string | null {
   return deckOrder(state)[0]?.key ?? null;
 }
 
-/** The answer is recorded: the card leaves the deck and the next one is up. */
+/** Show another question of the sitting (a dot, Previous or Next, #820). It
+ * answers and parks nothing and changes no order; what the owner chose or
+ * typed stays on both cards. A question that waits opens to be answered, an
+ * answered one as Change opens it (a decision board to read only), and
+ * after that the owner is back at the card they left. */
+export function jumpTo(state: PlanDeckState, key: string): PlanDeckState {
+  const places = deckPlaces(state);
+  const target = places.find((place) => place.key === key);
+  if (state.busy !== null || target === undefined) return state;
+  if (shown(state)?.key === key && (state.editing !== null || takesAnswer(target))) return state;
+  if (target.status !== 'answered') return { ...state, current: key, editing: null };
+  const left = places.find((place) => place.key === state.current);
+  // A card that takes no answer any more is not come back to.
+  const current = state.current === null || (left !== undefined && takesAnswer(left)) ? state.current : nextAfter(places, state.current);
+  return startChange({ ...state, current }, key);
+}
+
+/** The answer is recorded: the card keeps its place, answered, and the next
+ * question that waits after it is up, then round to the ones skipped. A
+ * changed answer goes back to the card the owner was on. */
 export function answerSaved(state: PlanDeckState, question: PlanQuestionJson, answer: PlanAnswerJson, note: string | null): PlanDeckState {
   const entry: SittingAnswer = { key: question.key, question, answer, note };
   const answers = answeredHere(state, question.key) === undefined
@@ -497,14 +573,13 @@ export function answerSaved(state: PlanDeckState, question: PlanQuestionJson, an
     busy: null,
     editing: state.editing === question.key ? null : state.editing,
     answeredHere: answers,
-    drafts: without(state.drafts, question.key),
+    drafts: settledDrafts(state, question, answer, note, 'owner'),
     notices: without(state.notices, question.key),
-    parkedHere: state.parkedHere.filter((mark) => mark.key !== question.key),
   };
-  return { ...next, current: state.current === question.key || state.current === null ? nextCurrent(next) : state.current };
+  return { ...next, current: state.current === question.key || state.current === null ? nextAfter(deckPlaces(next), question.key) : state.current };
 }
 
-/** The card went to the back of the deck; the next one is up. Its draft
+/** The card went to the back of the deck; the one after it is up. Its draft
  * stays for when it comes round again. */
 export function parkSaved(state: PlanDeckState, question: PlanQuestionJson): PlanDeckState {
   const next: PlanDeckState = {
@@ -513,7 +588,10 @@ export function parkSaved(state: PlanDeckState, question: PlanQuestionJson): Pla
     notices: without(state.notices, question.key),
     parkedHere: [...state.parkedHere.filter((mark) => mark.key !== question.key), { key: question.key, cardRevision: question.cardRevision }],
   };
-  return { ...next, current: nextCurrent(next) };
+  // The next one after the place it had, before it went to the back: the
+  // page may have read it as parked already, so the card as it was sent.
+  const sent = { ...state, questions: state.questions.map((entry) => (entry.key === question.key ? question : entry)) };
+  return { ...next, current: nextAfter(deckPlaces(sent), question.key) };
 }
 
 function askedLine(text: string): string {
@@ -635,35 +713,118 @@ function draftFromAnswer(question: PlanQuestionJson, answer: PlanAnswerJson, not
   }
 }
 
-/** Change: reopen an answer of this sitting, filled in as it was answered. */
-export function startChange(state: PlanDeckState, key: string): PlanDeckState {
-  const entry = answeredHere(state, key);
-  if (entry === undefined || state.busy !== null) return state;
-  const question = find(state, key) ?? entry.question;
-  return {
-    ...state,
-    editing: key,
-    drafts: { ...state.drafts, [key]: draftFromAnswer(question, entry.answer, entry.note, answerOnRecord(entry.answer, entry.note, 'owner')) },
-    notices: without(state.notices, key),
+/** The draft as a change to the answer `changing` names fills it in; blank
+ * for one made while the card waited. */
+function filledFor(question: PlanQuestionJson, changing: string | null): CardDraft {
+  if (changing === null) return blankDraft(question);
+  const [answer, note] = JSON.parse(changing) as [PlanAnswerJson, string | null, string | null];
+  return draftFromAnswer(question, answer, note, changing);
+}
+
+/**
+ * Open an answer to change it: the draft it starts from, and the card's
+ * line. A change already begun to this very answer, on the card as it reads
+ * now, is taken up again with its line. Else the answer is filled in as it
+ * stands, and what the owner had put on the card before it was recorded is
+ * never lost without a word (#820): their own note, and words that still
+ * have a field, stay to be sent as a change; a pick, or words that have
+ * none, give way, and the line says so.
+ */
+function openChange(
+  state: PlanDeckState, question: PlanQuestionJson, answer: PlanAnswerJson, note: string | null, by: PlanAnswererJson | null,
+): Pick<PlanDeckState, 'drafts' | 'notices'> {
+  const { key, card } = question;
+  const earlier = state.drafts[key];
+  const record = answerOnRecord(answer, note, by);
+  if (earlier !== undefined && earlier.cardRevision === question.cardRevision && earlier.changing === record) {
+    return { drafts: state.drafts, notices: state.notices };
+  }
+  const recorded = draftFromAnswer(question, answer, note, record);
+  // What a rewording set back before that is still said.
+  const lost = state.notices[key]?.lost === true ? state.notices[key] : undefined;
+  if (earlier === undefined || isBoard(card)) return { drafts: { ...state.drafts, [key]: recorded }, notices: without(state.notices, key) };
+  const now = draftFor(state, question);
+  const filled = filledFor(question, now.changing);
+  const ownNote = now.note.trim() !== '' && now.note !== filled.note && now.note !== recorded.note;
+  const wrote = now.words.trim() !== '' && now.words !== filled.words && now.words !== recorded.words;
+  // Words show on an open card, or under "change"; behind another choice
+  // they wait there, unless the recorded answer fills that field.
+  const ownWords = wrote && (card.kind === 'open' || now.choice === 'change' || recorded.words === '');
+  const ownChange = ownWords && now.choice === 'change';
+  const shownWords = ownWords && (card.kind === 'open' || ownChange);
+  const draft: CardDraft = {
+    ...recorded,
+    ...(ownWords ? { words: now.words } : {}),
+    ...(ownChange ? { choice: 'change' } : {}),
+    ...(ownNote ? { note: now.note } : {}),
   };
+  const picked = now.choice !== null && now.choice !== filled.choice && selectedChoice(question, now) !== selectedChoice(question, draft);
+  const drafts = { ...state.drafts, [key]: draft };
+  if (!ownNote && !wrote && !picked && lost === undefined) return { drafts, notices: without(state.notices, key) };
+  const says = describeAnswer(card, answer);
+  const text = [
+    ...(lost === undefined ? [] : [lost.text]),
+    by === 'planner' ? `${PLANNER_NAME} recorded your answer from the conversation: ${says}.` : `This card was answered somewhere else: ${says}.`,
+    // Only what Lock it in would send is said to go with it.
+    ...(shownWords ? ['Your own answer is still here: lock it in to change that one.'] : []),
+    ...(ownNote && !boxIsNote(card) ? [`Your question is still in the box: Ask ${PLANNER_NAME} sends it.`] : []),
+    ...(ownNote && boxIsNote(card) ? [shownWords ? 'Your note goes with it.' : 'Your note is still here: lock it in to send it with the answer chosen here.'] : []),
+    ...(ownWords && !shownWords ? [`Your words “${now.words.trim()}” wait under “${card.kind === 'keep' ? 'Change it' : 'Change the plan'}”: choose it to send them.`] : []),
+    ...(ownNote && recorded.note !== '' ? [`The note on that answer is: “${recorded.note}”`] : []),
+    ...(wrote && !ownWords ? [`Your words “${now.words.trim()}” were replaced by that answer.`] : []),
+    ...(picked ? ['Your earlier pick was replaced by that answer.'] : []),
+  ].join(' ');
+  return { drafts, notices: { ...state.notices, [key]: { tone: 'info', text, code: null, cardRevision: question.cardRevision } } };
+}
+
+/** The answer the deck knows a card by: given in this sitting, else the one
+ * on record. */
+function answerOf(state: PlanDeckState, key: string): { readonly question: PlanQuestionJson; readonly answer: PlanAnswerJson; readonly note: string | null; readonly by: PlanAnswererJson | null } | null {
+  const entry = answeredHere(state, key);
+  const question = find(state, key) ?? entry?.question;
+  const answer = entry?.answer ?? question?.answer ?? null;
+  if (question === undefined || answer === null) return null;
+  return entry === undefined ? { question, answer, note: question.note, by: question.answeredBy } : { question, answer, note: entry.note, by: 'owner' };
+}
+
+/** The drafts once a card's answer is settled: its draft goes. A question
+ * still in an open card's box was no part of the answer, so it stays with
+ * the answer as it stands, for when the owner opens it again (#820). */
+function settledDrafts(state: PlanDeckState, question: PlanQuestionJson, answer: PlanAnswerJson, note: string | null, by: PlanAnswererJson | null): PlanDeckState['drafts'] {
+  const drafts = without(state.drafts, question.key);
+  if (boxIsNote(question.card)) return drafts;
+  const draft = draftFor(state, question);
+  if (draft.note.trim() === '' || draft.note === filledFor(question, draft.changing).note) return drafts;
+  return { ...drafts, [question.key]: { ...draftFromAnswer(question, answer, note, answerOnRecord(answer, note, by)), note: draft.note } };
+}
+
+/** Change: reopen an answer, filled in as it was answered, or as the owner
+ * left a change they began. */
+export function startChange(state: PlanDeckState, key: string): PlanDeckState {
+  const known = answerOf(state, key);
+  if (known === null || state.busy !== null) return state;
+  return { ...state, ...openChange(state, known.question, known.answer, known.note, known.by), editing: key };
 }
 
 /** Keep the answer as it was and go back. */
 export function cancelChange(state: PlanDeckState): PlanDeckState {
   if (state.editing === null || state.busy !== null) return state;
-  const next = { ...state, editing: null, drafts: without(state.drafts, state.editing), notices: without(state.notices, state.editing) };
+  const known = answerOf(state, state.editing);
+  const drafts = known === null ? without(state.drafts, state.editing) : settledDrafts(state, known.question, known.answer, known.note, known.by);
+  const next = { ...state, editing: null, drafts, notices: without(state.notices, state.editing) };
   // Change was opened from the end screen: a card Margo asked meanwhile is
   // up next, not hidden behind "Deck cleared".
-  return next.current === null ? { ...next, current: nextCurrent(next) } : next;
+  return next.current === null ? { ...next, current: nextAfter(deckPlaces(next), state.editing) } : next;
 }
 
-/** Move on from a card that no longer takes an answer. */
+/** Move on from a card that no longer takes an answer. What the owner put
+ * on one answered elsewhere stays for when they open that answer. */
 export function skipGone(state: PlanDeckState): PlanDeckState {
   const screen = deckScreen(state);
   if (screen.kind !== 'card' || screen.gone === null || state.busy !== null) return state;
   const key = screen.question.key;
-  const next = { ...state, drafts: without(state.drafts, key), notices: without(state.notices, key) };
-  return { ...next, current: nextCurrent(next) };
+  if (screen.gone.kind === 'answered') return { ...state, current: nextAfter(deckPlaces(state), key) };
+  return { ...state, drafts: without(state.drafts, key), notices: without(state.notices, key), current: nextAfter(deckPlaces(state), key) };
 }
 
 /** What a newer wording set back of a draft made for an older one, in
@@ -678,7 +839,7 @@ function changedNotice(question: PlanQuestionJson, dropped: string | null = null
   const text = dropped === null
     ? `${PLANNER_NAME} changed this card. Read it again before you answer.`
     : `${PLANNER_NAME} changed this card, so ${dropped}. Read it again before you answer.`;
-  return { tone: 'info', text, code: null, cardRevision: question.cardRevision };
+  return { tone: 'info', text, code: null, cardRevision: question.cardRevision, ...(dropped === null ? {} : { lost: true as const }) };
 }
 
 /**
@@ -706,7 +867,7 @@ function catchUp(state: PlanDeckState, onScreen: string | null): Pick<PlanDeckSt
     const question = byKey.get(key);
     if (question === undefined || question.cardRevision <= notice.cardRevision) continue;
     notices = notice.code === 'question_changed'
-      ? { ...notices, [key]: { ...notice, text: rewordedLine(true, dropped.get(key) ?? null), cardRevision: question.cardRevision } }
+      ? { ...notices, [key]: { ...notice, text: rewordedLine(true, dropped.get(key) ?? null), cardRevision: question.cardRevision, ...((dropped.get(key) ?? null) === null ? {} : { lost: true as const }) } }
       : without(notices, key);
   }
   for (const [key, lost] of dropped) {
@@ -733,7 +894,8 @@ export function mergeQuestions(state: PlanDeckState, given: readonly PlanQuestio
   const byKey = new Map(questions.map((question) => [question.key, question]));
   const parkedHere = state.parkedHere.filter((mark) => {
     const question = byKey.get(mark.key);
-    return question !== undefined && question.status === 'open' && question.cardRevision === mark.cardRevision;
+    if (question === undefined) return false;
+    return question.status === 'answered' || (question.status === 'open' && question.cardRevision === mark.cardRevision);
   });
   const caughtUp = catchUp({ ...state, questions }, before?.key ?? null);
   let { notices } = caughtUp;
@@ -741,7 +903,7 @@ export function mergeQuestions(state: PlanDeckState, given: readonly PlanQuestio
   if (before !== null && after !== undefined && after.cardRevision > before.cardRevision && notices[before.key] === undefined) {
     notices = { ...notices, [before.key]: changedNotice(after) };
   }
-  const merged: PlanDeckState = { ...state, questions, parkedHere, drafts: caughtUp.drafts, notices };
+  const merged: PlanDeckState = { ...state, questions, parkedHere, held: holding(state.held, questions), drafts: caughtUp.drafts, notices };
   return merged.current === null && merged.editing === null ? { ...merged, current: nextCurrent(merged) } : merged;
 }
 
@@ -761,7 +923,7 @@ export function deckKeyCommand(state: PlanDeckState, key: string): DeckCommand |
   if (screen.kind !== 'card') return null;
   // A decision board owns its own controls: the deck's shortcuts never
   // answer or choose for it (#745).
-  if (screen.question.card.kind === 'options' && screen.question.card.board !== undefined) return null;
+  if (isBoard(screen.question.card)) return null;
   const lower = key.toLowerCase();
   if (screen.gone !== null) {
     if (key === 'Enter') return { kind: 'next' };

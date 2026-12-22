@@ -415,6 +415,33 @@ time:
   Locked in, Kept, Changed, Noted, Margo's call or Parked), flies off and
   the next one comes up. **Your call, Margo** and **Park it** are always
   there. A parked card goes to the back and comes round again at the end.
+- **Move to any question (#820).** The dots at the top are buttons, one a
+  question, with **Previous** and **Next** beside them; they work on
+  decision boards too. Moving answers nothing, parks nothing and changes no
+  order, and what the owner chose or typed stays on both cards (a board's
+  words for another take included). While a card is being sent or flies
+  off they do nothing. One list (`deckPlaces`) gives the dots, "Question N
+  of M", Previous and Next: never-parked questions as asked, then the
+  parked ones; an answered one keeps its place, with a green ticked dot. A
+  parked dot has a dashed edge and the shown one a ring, so no state is
+  told by color alone, and each dot's name says it ("Question 3 of 4:
+  Which layout should the list use? Waiting."). The focus goes to the card.
+  With one question there are no dots.
+- **After an answer or a park** the next question that waits after that one
+  comes up, then round to the ones skipped earlier.
+- **An answered dot** opens the answer as Change does; locked in or kept,
+  the owner is back at the card they left. A change left half made is
+  there on coming back. A decision board already answered opens to read
+  only.
+- **An answer recorded meanwhile never drops the owner's words in silence.**
+  When Margo (or another page) answers a card the owner had written on, its
+  dot opens the recorded answer with the owner's own note, and their words
+  where they still have a field, to be locked in as a change; a line says
+  what was recorded, and what **Lock it in** would send of the rest (words
+  left under "Change it" have to be chosen). A question in an open card's
+  box is no part of the answer: only **Ask Margo** sends it, and it stays in
+  the box when the answer is locked in or kept. A pick, or words with no field left, give way, and the
+  line says so (words are quoted).
 - **One box, Add context or ask.** Words in it go with the answer as its
   note when the card is locked in; **Ask Margo first** sends them instead as
   a message about that card (with its `questionKey`), and the card stays
@@ -426,7 +453,13 @@ time:
 - **Keys:** 1–4 choose (on a `keep` card 1 is Keep it and 2 is Change it,
   which opens "What instead?"), Enter locks it in (Ctrl or Cmd+Enter from a
   text box), C opens the box, M answers Your call, Margo. Typing in a field
-  is never a shortcut.
+  is never a shortcut. A held Enter counts once, so it never answers card
+  after card. After a move made with the keyboard (Previous, Next, a dot,
+  Next card, Park it, Change, Keep my answer) Enter does not lock the card
+  reached until the owner does something on it: another key, a press, or the
+  focus on one of its controls. Tab from the card goes to its first
+  control, Shift+Tab to the last one before it. The keys line says how to lock it meanwhile,
+  and an Enter that locked nothing says so aloud.
 - **The end screen** lists every answer of the sitting, each with
   **Change**, which reopens the card at its current wording. Answers wake
   Margo in one coalesced turn per deck: at once when no card is left
@@ -453,8 +486,13 @@ The page hands the deck every card of the plan, whatever its status, on
 opening and after every read: the deck decides what it shows, and reads a
 card missing from its list as taken back.
 
+FOR YOU's questions row opens the deck at the first waiting question with
+no row of its own (`firstWithoutRow` in `web/src/lib/plan-for-you.ts`): not
+a conflict card, nor the board asked first. When each has its own row the
+deck opens at its first.
+
 **`/plan/<planId>?deck=1`** (the board's **Open the deck**) opens that
-plan's deck after its first read, once, when a card of it waits and the
+plan's deck, where the questions row does, after its first read, once, when a card of it waits and the
 plan is not archived; otherwise the page opens as usual. The page takes
 `deck=1` out of the address as it starts (`history.replaceState`), so a
 reload or a copied link does not open the deck again. A bare

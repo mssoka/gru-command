@@ -943,7 +943,7 @@ test('the question deck: ask about a card, park it, change one, lock in her pick
   // Change reopens an answer; keeping her assumption this time is recorded.
   await page.emulateMedia({ reducedMotion: 'reduce' });
   await end.getByRole('button', { name: 'Change your answer to: How do you two sign in?' }).click();
-  await expect(layer.locator('.plan-deck__head .lbl').first()).toHaveText('Changing your answer');
+  await expect(layer.locator('.plan-deck__head .lbl').first()).toHaveText('Question 1 of 2 · Changing your answer');
   await expect(instead).toHaveValue('A four-digit code');
   await layer.locator('[data-choice="keep"]').click();
   await layer.getByRole('button', { name: 'Lock it in' }).click();

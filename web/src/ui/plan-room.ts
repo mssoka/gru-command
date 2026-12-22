@@ -47,7 +47,7 @@ import { PlanChapters, chapterOfPlace, openingChapter, type ChapterDot, type Cha
 import { PlanForYouBand } from './plan-for-you.js';
 import { PlanStandingBand } from './plan-standing.js';
 import { allMergedOffer, buildingWords, foldsByItself, heistsToApprove, planStanding, standingFoldKey, standingWords, type PlanStandingView } from '../lib/plan-standing.js';
-import { approvalAnswerWords, approvalLeavesSome, pickerCountWords, planOwnerRows, roomCounts, type RoomCounts } from '../lib/plan-for-you.js';
+import { approvalAnswerWords, approvalLeavesSome, firstWithoutRow, pickerCountWords, planOwnerRows, roomCounts, type RoomCounts } from '../lib/plan-for-you.js';
 import { PLAN_GROUP_LABELS, PLAN_GROUP_ORDER, planGroup, type PlanGroup } from '../lib/plan-band.js';
 import { liveOwnerRows, type OwnerRow } from '../lib/owner-band.js';
 import { confirmModal } from './modal.js';
@@ -587,6 +587,8 @@ export class PlanRoomView {
   /** Mounted decision boards in the deck, updated in place when the plan,
    * build view or turn changes so a typed note and choice stay (#745). */
   private readonly mountedBoards = new Map<string, { readonly root: HTMLElement; readonly handle: PlanBoardHandle; readonly planId: string; readonly key: string; readonly place: 'deck' | 'band' }>();
+  /** Words typed in a board's "another take" box and not sent, by card. */
+  private readonly boardAsks = new Map<string, string>();
   /** What the owner typed/chose on each board while it waits, kept across a
    * reword so the newest wording opens with the same choice and note. */
   private readonly boardDrafts = new Map<string, { readonly optionId: string | null; readonly note: string }>();
@@ -1043,7 +1045,8 @@ export class PlanRoomView {
     const bandRoot = options.forYouRoot ?? el('section');
     if (options.forYouRoot === undefined) options.root.before(bandRoot);
     this.forYou = new PlanForYouBand(bandRoot, {
-      openDeck: (cardKey) => this.openDeck(cardKey),
+      // The questions row names no card: past the ones with their own row.
+      openDeck: (cardKey) => this.openDeck(cardKey ?? this.moreQuestionsAt()),
       mountBoard: (host, cardKey) => this.mountBandBoard(host, cardKey),
       lendBuild: (host) => this.blueprint.lendBuild(host),
       showBuildPlan: (approve) => {
@@ -1297,7 +1300,7 @@ export class PlanRoomView {
           this.revealFor = { planId, key: at };
           this.drawForYou();
         } else this.say('That card is not here on this plan.');
-      } else if (this.view !== null && waitingQuestions(this.view.questions).length > 0) this.openDeck();
+      } else if (this.view !== null && waitingQuestions(this.view.questions).length > 0) this.openDeck(this.moreQuestionsAt());
     }
   }
 
@@ -1860,6 +1863,14 @@ export class PlanRoomView {
   // The deck
   // ------------------------------------------------------------------
 
+  /** The card FOR YOU's questions row and its link (`?deck=1`) open; null
+   * for the deck's own first. */
+  private moreQuestionsAt(): string | null {
+    const waiting = this.view === null ? [] : waitingQuestions(this.view.questions);
+    const key = firstWithoutRow(waiting);
+    return key === waiting[0]?.key ? null : key;
+  }
+
   /** Put the deck up, at `startAt` when a card is named (the Blueprint
    * opens it at a step's card) and at the first that waits otherwise. */
   private openDeck(startAt: string | null = null): void {
@@ -1942,6 +1953,14 @@ export class PlanRoomView {
     const previous = this.mountedBoards.get(slot);
     if (previous !== undefined && previous.root !== root) previous.handle.destroy();
     const handle = mountPlanBoard(root, this.boardOptions(planId, question, place));
+    // Words for another take, typed and not sent, are there again when the
+    // owner comes back to the board from another question (#820).
+    const askBox = root.querySelector<HTMLInputElement>('.plan-board__ask-box');
+    const card = `${planId}:${question.key}`;
+    if (askBox !== null) {
+      askBox.value = this.boardAsks.get(card) ?? '';
+      askBox.addEventListener('input', () => { this.boardAsks.set(card, askBox.value); });
+    }
     this.mountedBoards.set(slot, { root, handle, planId, key: question.key, place });
   }
 
@@ -1955,6 +1974,17 @@ export class PlanRoomView {
     if (question === undefined || question.card.kind !== 'options' || question.card.board === undefined) return false;
     this.mountBoard(view.plan.id, host, question, 'band');
     return true;
+  }
+
+  /** A board in the deck is sending: the deck stays on it until it settles. */
+  private async deckWaits<T>(place: 'deck' | 'band', send: () => Promise<T>): Promise<T> {
+    const deck = place === 'deck' ? this.deck : null;
+    deck?.sending(true);
+    try {
+      return await send();
+    } finally {
+      deck?.sending(false);
+    }
   }
 
   /** One board's options from the page's current plan, build view and turn. */
@@ -1987,7 +2017,7 @@ export class PlanRoomView {
         else this.boardErrors.set(slot, message);
       },
       pictures: this.pictures,
-      onApprove: async (input) => {
+      onApprove: (input) => this.deckWaits(place, async () => {
         try {
           const result = await this.client.approveBuild(planId, input);
           spendWavesProfileChoices(planId, result.handedOver.map((entry) => entry.key));
@@ -2012,14 +2042,15 @@ export class PlanRoomView {
           if (planId === this.planId) await this.refresh();
           throw error;
         }
-      },
-      onAsk: async (text) => {
+      }),
+      onAsk: (text) => this.deckWaits(place, async () => {
         const sent = await this.client.say(planId, text, question.key);
+        this.boardAsks.delete(slot);
         if (planId !== this.planId) return;
         this.addMessages([sent.message]);
         this.owed = Math.max(this.owed, 1);
         this.applyTurn(sent.turn);
-      },
+      }),
       ...(this.client.boardHistory === undefined ? {} : { onHistory: () => this.client.boardHistory!(planId, question.key) }),
     };
   }

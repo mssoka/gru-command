@@ -12,9 +12,11 @@ import {
   createDeck,
   deckKeyCommand,
   deckOrder,
+  deckPlaces,
   deckScreen,
   describeAnswer,
   draftFor,
+  jumpTo,
   mergeQuestions,
   parkSaved,
   pendingAnswer,
@@ -192,9 +194,9 @@ describe('opened at an answered card', () => {
     const again = createDeck([answered, WEB], first.drafts, { 'data-storage': { tone: 'info', text: 'Saved.', code: null, cardRevision: 1 } }, 'data-storage');
     expect(again.drafts['data-storage']).toMatchObject({ choice: 'shared', note: 'ask my partner' });
     expect(again.notices['data-storage']).toBeUndefined();
-    // Words typed when the card read otherwise give way to the answer as it stands.
+    // A pick made when the card read otherwise gives way to the answer as it stands; the note stays.
     const reworded = { ...answered, cardRevision: 2 };
-    expect(createDeck([reworded, WEB], first.drafts, {}, 'data-storage').drafts['data-storage']).toMatchObject({ choice: 'local', note: 'no server', cardRevision: 2 });
+    expect(createDeck([reworded, WEB], first.drafts, {}, 'data-storage').drafts['data-storage']).toMatchObject({ choice: 'local', note: 'ask my partner', cardRevision: 2 });
   });
 
   it('drops a draft made before Margo recorded the answer, and opens filled in from the answer on record', () => {
@@ -717,5 +719,247 @@ describe('stamps and words', () => {
     expect(describeAnswer(KEEP_CARD, { kind: 'your-call' })).toBe("A web app · Margo's call");
     expect(describeAnswer(OPEN_CARD, { kind: 'your-call' })).toBe("Margo's call");
     expect(describeAnswer(KEEP_CARD, { kind: 'change', text: 'a phone app' })).toBe('Change to: a phone app');
+  });
+});
+
+describe('moving between the questions (#820)', () => {
+  const FOURTH = question('fourth', 4, OPTIONS_CARD);
+  const FOUR = [DATA, WEB, NEVER, FOURTH] as const;
+  const BOARD = question('layout', 5, { ...OPTIONS_CARD, board: { releases: [] } });
+  const answeredAs = (card: PlanQuestionJson, optionId = 'local'): PlanQuestionJson =>
+    ({ ...card, status: 'answered', answer: { kind: 'option', optionId }, answeredBy: 'owner', parkedAt: null });
+  const places = (state: PlanDeckState): readonly string[] => deckPlaces(state).map((place) => `${place.key}:${place.status}`);
+  const at = (state: PlanDeckState): readonly [number, number] => {
+    const screen = deckScreen(state);
+    if (screen.kind !== 'card') throw new Error('expected a card on screen');
+    // The count is the shown card's place in the list the dots are drawn from.
+    expect(deckPlaces(state)[screen.position - 1]?.key).toBe(screen.question.key);
+    expect(deckPlaces(state).length).toBe(screen.total);
+    return [screen.position, screen.total];
+  };
+
+  it('a jump changes only the card shown: order, drafts, parks and answers stay', () => {
+    const typed = setNote(chooseNumber(createDeck(FOUR), 2), 'half a tho');
+    const jumped = jumpTo(typed, 'never');
+    expect(jumped).toEqual({ ...typed, current: 'never' });
+    expect(at(jumped)).toEqual([3, 4]);
+    const written = setWords(jumped, 'never sell');
+    const back = jumpTo(written, 'data-storage');
+    expect(draftFor(back, DATA)).toMatchObject({ choice: 'local', note: 'half a tho' });
+    expect(draftFor(jumpTo(back, 'never'), NEVER).words).toBe('never sell');
+  });
+
+  it('does nothing while a card is being sent, for the card already shown, or for a key with no place', () => {
+    const state = createDeck(FOUR);
+    const busy = beginAction(state, 'data-storage', 'answer');
+    expect(jumpTo(busy, 'never')).toBe(busy);
+    expect(jumpTo(state, 'data-storage')).toBe(state);
+    expect(jumpTo(state, 'nothing')).toBe(state);
+  });
+
+  it('counts the shown card by its place, opened at a card that is not first too', () => {
+    expect(at(createDeck(FOUR, {}, {}, 'never'))).toEqual([3, 4]);
+    expect(at(createDeck(FOUR))).toEqual([1, 4]);
+  });
+
+  it('goes on to the next question that waits after the one answered, then wraps round to the skipped ones', () => {
+    let state = lockIn(jumpTo(createDeck(FOUR), 'web-app'));
+    expect([shownKey(state), at(state)]).toEqual(['never', [3, 4]]);
+    state = lockIn(jumpTo(state, 'fourth'));
+    expect([shownKey(state), at(state)]).toEqual(['data-storage', [1, 4]]);
+    state = lockIn(state);
+    expect(shownKey(state)).toBe('never');
+    expect(places(state)).toEqual(['data-storage:answered', 'web-app:answered', 'never:waiting', 'fourth:answered']);
+  });
+
+  it('a park goes to the back and the next one after it is up', () => {
+    const state = park(jumpTo(createDeck(FOUR), 'web-app'));
+    expect(places(state)).toEqual(['data-storage:waiting', 'never:waiting', 'fourth:waiting', 'web-app:parked']);
+    expect([shownKey(state), at(state)]).toEqual(['never', [2, 4]]);
+  });
+
+  it('a parked card keeps its place at the back once answered, parked in this sitting or before it', () => {
+    const before = { ...DATA, parkedAt: '2026-12-15T09:00:00.000Z' };
+    let state = park(createDeck([before, WEB, NEVER]));
+    expect(places(state)).toEqual(['never:waiting', 'data-storage:parked', 'web-app:parked']);
+    state = lockIn(jumpTo(state, 'web-app'));
+    state = lockIn(jumpTo(state, 'data-storage'));
+    state = mergeQuestions(state, [answeredAs(before), answeredAs(WEB), NEVER]);
+    expect(places(state)).toEqual(['never:waiting', 'data-storage:answered', 'web-app:answered']);
+    expect(at(state)).toEqual([1, 3]);
+  });
+
+  it('new questions, withdrawn ones and ones answered elsewhere keep the count and the list together', () => {
+    let state = jumpTo(createDeck([DATA, NEVER, FOURTH]), 'never');
+    state = mergeQuestions(state, [DATA, WEB, NEVER, FOURTH]);
+    expect(at(state)).toEqual([3, 4]);
+    state = mergeQuestions(state, [{ ...DATA, status: 'withdrawn' }, WEB, NEVER, FOURTH]);
+    expect(at(state)).toEqual([2, 3]);
+    state = mergeQuestions(state, [{ ...DATA, status: 'withdrawn' }, WEB, NEVER, answeredAs(FOURTH)]);
+    expect(places(state)).toEqual(['web-app:waiting', 'never:waiting', 'fourth:answered']);
+    // Taken back while shown: it keeps its place until the owner moves on.
+    state = mergeQuestions(state, [{ ...DATA, status: 'withdrawn' }, WEB, { ...NEVER, status: 'withdrawn' }, answeredAs(FOURTH)]);
+    expect([places(state), at(state)]).toEqual([['web-app:waiting', 'never:gone', 'fourth:answered'], [2, 3]]);
+    expect(places(jumpTo(state, 'web-app'))).toEqual(['web-app:waiting', 'fourth:answered']);
+  });
+
+  it('opens an answer as Change does, keeps a change half made, and comes back to the card left', () => {
+    const answered = lockIn(createDeck(FOUR));
+    const changing = chooseNumber(jumpTo(setNote(answered, 'web note'), 'data-storage'), 2);
+    expect(deckScreen(changing)).toMatchObject({ kind: 'card', mode: 'change', position: 1, total: 4 });
+    const away = jumpTo(changing, 'never');
+    expect([away.editing, shownKey(away)]).toEqual([null, 'never']);
+    const again = jumpTo(away, 'data-storage');
+    expect(draftFor(again, DATA).choice).toBe('local');
+    const saved = lockIn(again);
+    expect(shownKey(saved)).toBe('never');
+    expect(draftFor(saved, WEB).note).toBe('web note');
+    expect(saved.answeredHere.map((entry) => entry.answer)).toEqual([{ kind: 'option', optionId: 'local' }]);
+  });
+
+  it('keeps the answered card the deck was opened at in the list after a jump away', () => {
+    const state = createDeck([answeredAs(DATA), WEB, NEVER], {}, {}, 'data-storage');
+    expect(at(state)).toEqual([1, 3]);
+    const away = jumpTo(chooseNumber(state, 3), 'never');
+    expect(places(away)).toEqual(['data-storage:answered', 'web-app:waiting', 'never:waiting']);
+    expect(draftFor(jumpTo(away, 'data-storage'), DATA).choice).toBe('paper');
+  });
+
+  it('a board approved while the deck is up opens again to read only, and moving on leaves it behind', () => {
+    const approved = mergeQuestions(createDeck([DATA, BOARD], {}, {}, 'layout'), [DATA, answeredAs(BOARD)]);
+    expect(deckScreen(approved)).toMatchObject({ mode: 'ask', gone: { kind: 'answered' } });
+    const next = skipGone(approved);
+    expect(shownKey(next)).toBe('data-storage');
+    const reading = jumpTo(next, 'layout');
+    expect(deckScreen(reading)).toMatchObject({ kind: 'card', mode: 'read', gone: null, position: 2, total: 2 });
+    expect(shownKey(cancelChange(reading))).toBe('data-storage');
+    // Straight from the approved board to another answer: it is not come back to.
+    const other = mergeQuestions(createDeck([DATA, WEB, BOARD], {}, {}, 'layout'), [answeredAs(DATA), WEB, answeredAs(BOARD)]);
+    expect(shownKey(cancelChange(jumpTo(other, 'data-storage')))).toBe('web-app');
+  });
+
+  it('a park from the middle goes on to the next one, also when the page reads the plan again before the park settles', () => {
+    const sent = beginAction(jumpTo(createDeck(FOUR), 'web-app'), 'web-app', 'park');
+    const read = mergeQuestions(sent, [DATA, { ...WEB, parkedAt: '2026-12-15T12:00:00.000Z' }, NEVER, FOURTH]);
+    const state = parkSaved(read, WEB);
+    expect([shownKey(state), places(state)]).toEqual(['never', ['data-storage:waiting', 'never:waiting', 'fourth:waiting', 'web-app:parked']]);
+  });
+
+  it('Next card on a card answered elsewhere goes on from its place, not back to the first', () => {
+    const shownThird = jumpTo(createDeck(FOUR), 'web-app');
+    const state = skipGone(mergeQuestions(shownThird, [DATA, answeredAs(WEB), NEVER, FOURTH]));
+    expect(shownKey(state)).toBe('never');
+  });
+
+  describe('an answer recorded over what the owner had not sent', () => {
+    const recorded = (card: PlanQuestionJson, answer: PlanQuestionJson['answer'], note: string | null = null): PlanQuestionJson =>
+      ({ ...card, status: 'answered', answer, note, answeredBy: 'planner' });
+
+    it('keeps the words and the note, and says what was recorded', () => {
+      const typed = jumpTo(setNote(setWords(createDeck([NEVER, FOURTH]), 'my long answer'), 'my question'), 'fourth');
+      const hers = recorded(NEVER, { kind: 'text', text: 'hers' });
+      const state = jumpTo(mergeQuestions(typed, [hers, FOURTH]), 'never');
+      expect(draftFor(state, hers)).toMatchObject({ words: 'my long answer', note: 'my question' });
+      const line = 'Margo recorded your answer from the conversation: hers. Your own answer is still here: lock it in to change that one. Your question is still in the box: Ask Margo sends it.';
+      expect(state.notices['never']).toMatchObject({ tone: 'info', text: line });
+      // There on coming back, with its line; and in a deck opened at the card.
+      const again = jumpTo(jumpTo(state, 'fourth'), 'never');
+      expect([draftFor(again, hers).words, again.notices['never']?.text]).toEqual(['my long answer', line]);
+      const opened = createDeck([hers, FOURTH], typed.drafts, {}, 'never');
+      expect([draftFor(opened, hers).words, opened.notices['never']?.text]).toEqual(['my long answer', line]);
+      // Next card while it was on screen keeps them too.
+      const onScreen = setWords(createDeck([NEVER, FOURTH]), 'my long answer');
+      const back = jumpTo(skipGone(mergeQuestions(onScreen, [hers, FOURTH])), 'never');
+      expect(draftFor(back, hers).words).toBe('my long answer');
+    });
+
+    it('keeps a "change it" with its words, a note beside the recorded one, and says when a pick was replaced', () => {
+      const change = jumpTo(setWords(chooseNumber(createDeck([WEB, FOURTH]), 2), 'a phone app'), 'fourth');
+      const kept = recorded(WEB, { kind: 'keep' });
+      expect(pendingAnswer(jumpTo(mergeQuestions(change, [kept, FOURTH]), 'web-app'))).toEqual({ ok: true, answer: { kind: 'change', text: 'a phone app' }, note: null });
+      const picked = jumpTo(setNote(chooseNumber(createDeck([DATA, WEB]), 3), 'mine'), 'web-app');
+      const local = recorded(DATA, { kind: 'option', optionId: 'local' }, 'hers');
+      const state = jumpTo(mergeQuestions(picked, [local, WEB]), 'data-storage');
+      expect(draftFor(state, local)).toMatchObject({ choice: 'local', note: 'mine' });
+      expect(state.notices['data-storage']?.text).toBe('Margo recorded your answer from the conversation: On each phone. Your note is still here: lock it in to send it with the answer chosen here. The note on that answer is: “hers” Your earlier pick was replaced by that answer.');
+      const only = jumpTo(mergeQuestions(jumpTo(chooseNumber(createDeck([DATA, WEB]), 3), 'web-app'), [local, WEB]), 'data-storage');
+      expect(draftFor(only, local)).toMatchObject({ choice: 'local', note: 'hers' });
+      expect(only.notices['data-storage']?.text).toBe('Margo recorded your answer from the conversation: On each phone. Your earlier pick was replaced by that answer.');
+    });
+
+    it('says about what is kept only what Lock it in would do with it', () => {
+      const said = (typed: PlanDeckState, answered: PlanQuestionJson): [string, ReturnType<typeof pendingAnswer>, PlanDeckState] => {
+        const state = jumpTo(mergeQuestions(jumpTo(typed, 'fourth'), [answered, FOURTH]), answered.key);
+        return [state.notices[answered.key]!.text.replace(/^Margo recorded your answer from the conversation: [^.]*\. /u, ''), pendingAnswer(state), state];
+      };
+      const hers = recorded(NEVER, { kind: 'text', text: 'hers' });
+      const open = createDeck([NEVER, FOURTH]);
+      const keep = chooseNumber(createDeck([WEB, FOURTH]), 2);
+      const kept = recorded(WEB, { kind: 'keep' });
+      // Open card: the words are the answer; the box only asks.
+      expect(said(setWords(open, 'mine'), hers).slice(0, 2)).toEqual([
+        'Your own answer is still here: lock it in to change that one.', { ok: true, answer: { kind: 'text', text: 'mine' }, note: null },
+      ]);
+      expect(said(setNote(open, 'What does this cost?'), hers).slice(0, 2)).toEqual([
+        'Your question is still in the box: Ask Margo sends it.', { ok: true, answer: { kind: 'text', text: 'hers' }, note: null },
+      ]);
+      // Keep card: words under "Change it", chosen or not, and a note.
+      expect(said(setWords(keep, 'a phone app'), kept).slice(0, 2)).toEqual([
+        'Your own answer is still here: lock it in to change that one.', { ok: true, answer: { kind: 'change', text: 'a phone app' }, note: null },
+      ]);
+      const [line, pending, state] = said(chooseNumber(setWords(keep, 'a phone app'), 1), kept);
+      expect([line, pending]).toEqual([
+        'Your words “a phone app” wait under “Change it”: choose it to send them.', { ok: true, answer: { kind: 'keep' }, note: null },
+      ]);
+      expect(pendingAnswer(chooseNumber(state, 2))).toEqual({ ok: true, answer: { kind: 'change', text: 'a phone app' }, note: null });
+      expect(said(setNote(createDeck([WEB, FOURTH]), 'mine'), kept).slice(0, 2)).toEqual([
+        'Your note is still here: lock it in to send it with the answer chosen here.', { ok: true, answer: { kind: 'keep' }, note: 'mine' },
+      ]);
+      expect(said(setNote(setWords(keep, 'a phone app'), 'mine'), kept).slice(0, 2)).toEqual([
+        'Your own answer is still here: lock it in to change that one. Your note goes with it.', { ok: true, answer: { kind: 'change', text: 'a phone app' }, note: 'mine' },
+      ]);
+    });
+
+    it('a question in an open card\'s box outlives the answer: locked in, left to Margo or kept, it is there on coming back', () => {
+      const typed = jumpTo(setNote(createDeck([NEVER, FOURTH]), 'What does this cost?'), 'fourth');
+      const hers = recorded(NEVER, { kind: 'text', text: 'hers' });
+      const opened = jumpTo(mergeQuestions(typed, [hers, FOURTH]), 'never');
+      const text = { kind: 'text' as const, text: 'hers' };
+      const after = [
+        jumpTo(answerSaved(beginAction(opened, 'never', 'answer'), hers, text, null), 'never'),
+        jumpTo(cancelChange(opened), 'never'),
+        jumpTo(answerSaved(beginAction(setNote(createDeck([NEVER, FOURTH]), 'What does this cost?'), 'never', 'answer'), NEVER, { kind: 'your-call' }, null), 'never'),
+      ];
+      expect(after.map((state) => state.drafts['never']?.note)).toEqual(['What does this cost?', 'What does this cost?', 'What does this cost?']);
+      expect(after.map((state) => state.drafts['never']?.words)).toEqual(['hers', 'hers', '']);
+      // It is the owner's own answer, not one recorded over them: no line.
+      expect(after.map((state) => state.notices['never'])).toEqual([undefined, undefined, undefined]);
+      // Read again from the server, it is still taken up as it was left.
+      const read = mergeQuestions(jumpTo(after[0]!, 'fourth'), [{ ...hers, answeredBy: 'owner' }, FOURTH]);
+      expect(draftFor(jumpTo(read, 'never'), hers).note).toBe('What does this cost?');
+      // Sent, it is gone; a note is part of its answer, and a recorded one is no question.
+      expect(askSent(beginAction(opened, 'never', 'ask'), hers, 'What does this cost?').drafts['never']?.note).toBe('');
+      const noted = setNote(createDeck([WEB, FOURTH]), 'mine');
+      expect(answerSaved(beginAction(noted, 'web-app', 'answer'), WEB, { kind: 'keep' }, 'mine').drafts).toEqual({});
+      expect(cancelChange(createDeck([recorded(NEVER, text, 'said in passing'), FOURTH], {}, {}, 'never')).drafts).toEqual({});
+    });
+
+    it('says when words are replaced, keeps what a rewording cleared said, and says nothing when nothing was put on the card', () => {
+      // Words behind a choice since taken back, under a recorded change.
+      const hidden = jumpTo(chooseNumber(setWords(chooseNumber(createDeck([WEB, FOURTH]), 2), 'a phone app'), 1), 'fourth');
+      const hers = recorded(WEB, { kind: 'change', text: 'a desktop app' });
+      const state = jumpTo(mergeQuestions(hidden, [hers, FOURTH]), 'web-app');
+      expect(draftFor(state, hers)).toMatchObject({ choice: 'change', words: 'a desktop app' });
+      expect(state.notices['web-app']?.text).toContain('Your words “a phone app” were replaced by that answer.');
+      const written = jumpTo(setWords(createDeck([NEVER, FOURTH]), 'mine'), 'fourth');
+      const reworded = mergeQuestions(written, [{ ...recorded(NEVER, { kind: 'text', text: 'hers' }), cardRevision: 2 }, FOURTH]);
+      expect(jumpTo(reworded, 'never').notices['never']?.text).toContain('so what you wrote was cleared');
+      const plain = jumpTo(mergeQuestions(jumpTo(createDeck([DATA, WEB]), 'web-app'), [recorded(DATA, { kind: 'option', optionId: 'local' }, 'hers'), WEB]), 'data-storage');
+      expect([plain.drafts['data-storage']?.note, plain.notices['data-storage']]).toEqual(['hers', undefined]);
+      // A change opened and left as it was follows the answer recorded since.
+      const opened = jumpTo(createDeck([recorded(DATA, { kind: 'option', optionId: 'local' }, 'old'), WEB], {}, {}, 'data-storage'), 'web-app');
+      const anew = jumpTo(mergeQuestions(opened, [recorded(DATA, { kind: 'option', optionId: 'paper' }, 'new'), WEB]), 'data-storage');
+      expect([anew.drafts['data-storage']?.note, anew.notices['data-storage']]).toEqual(['new', undefined]);
+    });
   });
 });
