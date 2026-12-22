@@ -1226,14 +1226,17 @@ export function createBuildHandoff(options: BuildHandoffOptions): BuildHandoff {
     }
     // The same approval again: the newest one, with the same version,
     // sha256, ticks and copy choice. While none of its heists failed, it
-    // went through already (even after Margo wrote a newer version).
+    // went through already (even after Margo wrote a newer version). A
+    // heist it amended in place has no hand-over of its own from it, so
+    // what each ticked heist stands on now counts too (#817).
     const died = (item: Handed): boolean =>
       item.dead || state.handed.some((other) => other.key === item.key && item.prerequisites.includes(other.entryId) && other.dead);
-    if (newest !== null && newest.approvalId === approvalIdOf(input, newest.after, normalizedProfiles) && !state.handed.some((item) => item.approvalId === newest.approvalId && died(item))) {
-      const own = state.handed.filter((item) => item.approvalId === newest.approvalId);
-      return { approval: newest, handedOver: handedOver(own), cancelled: [], again: true, words: alreadyWords(plan.name) };
-    }
     const same = newest !== null && newest.approvalId === approvalIdOf(input, newest.after, normalizedProfiles);
+    if (same) {
+      const own = state.handed.filter((item) => item.approvalId === newest.approvalId);
+      const ticked = input.selected.flatMap((key) => state.current.get(key) ?? []);
+      if (![...own, ...ticked].some(died)) return { approval: newest, handedOver: handedOver(own), cancelled: [], again: true, words: alreadyWords(plan.name) };
+    }
     if (seen !== (newest?.approvalId ?? null)) throw overtaken(plan.name);
     const approvalId = approvalIdOf(input, newest?.approvalId ?? null, normalizedProfiles);
     if (newest !== null && newest.revision > input.revision) throw new BuildHandoffError('build_stale', BUILD_REFUSAL_WORDS.newerApproved(), { revision: view.blueprint?.revision ?? input.revision, changes: [] });

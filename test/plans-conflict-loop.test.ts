@@ -801,6 +801,53 @@ describe('plan conflicts: the answer turn and the amendment', () => {
     }
   });
 
+  it('tries an amended heist again when its job ended, with the very ticks that amended it; a double press still does nothing twice (#817)', async () => {
+    for (const end of ['binned', 'done'] as const) {
+      const h = await handoffFixture({ status: true });
+      const planId = h.agreedPlan();
+      expect((await h.approve(planId, ['shared-list', 'live-updates'], { blueprintFile: false })).status, end).toBe(200);
+      const base = start(h, 'shared-list');
+      const says = (h.ledger.getPlanView(planId).blueprint as unknown as { document: Doc }).document.requirements.find((requirement) => requirement.id === 'R1')!.text;
+      const outcome = h.ledger.reportPlanConflict({ jobId: base.id, by: 'minion', body: { ...REPORT, part: 'requirement-R1', says } });
+      const card = h.ledger.getPlanView(planId).questions.find((question) => question.key === outcome.key)!;
+      h.ledger.answerPlanQuestion(planId, outcome.key, { answer: { kind: 'change', text: 'Typing is enough.' }, cardRevision: card.cardRevision });
+      h.ledger.holdPlanConflictJob(base.id);
+      writeVersion(h, planId, (doc) => {
+        const typed = doc as Doc;
+        const build = doc['build'] as { heists: Record<string, unknown>[] };
+        return {
+          ...typed,
+          flow: { ...typed.flow!, steps: typed.flow!.steps.map((step) => (step.id === 'save' ? { ...step, decidedBy: [...step.decidedBy, outcome.key] } : step)) },
+          build: { heists: build.heists.map((heist) => (heist['key'] === 'shared-list' ? { ...heist, goal: 'One list, by typing.' } : heist)) },
+        };
+      });
+      // One press, always the same: it amends Shared list and queues Barcode scanning.
+      const press = async (): Promise<unknown[]> => {
+        const { status, body } = await h.approve(planId, ['shared-list', 'barcode-scanning'], { blueprintFile: false });
+        expect(status, `${end}: ${JSON.stringify(body)}`).toBe(200);
+        return [body['again'], (body['handedOver'] as { key: string }[]).map((item) => item.key).sort(), h.ledger.listPipelineEntries().length, h.ledger.listJobAmendments(base.id).length];
+      };
+      expect(await press(), end).toEqual([false, ['barcode-scanning', 'shared-list'], 3, 1]);
+      const amended = entriesByHeist(h);
+      expect(await press(), end).toEqual([true, ['barcode-scanning'], 3, 1]);
+
+      h.db.handle.prepare('UPDATE jobs SET status = ? WHERE id = ?').run(end, base.id);
+      expect((await h.buildView(planId)).heists.find((heist) => heist.key === 'shared-list'), end).toMatchObject({ handover: 'failed' });
+      // Shared list goes again, Live updates moves onto it, Barcode scanning stays.
+      expect(await press(), end).toEqual([false, ['live-updates', 'shared-list'], 5, 1]);
+      const retried = entriesByHeist(h);
+      expect(retried.get('shared-list')!.id, end).not.toBe(base.id);
+      expect(retried.get('shared-list')!.prerequisites, end).toEqual([]);
+      expect(retried.get('live-updates')!.prerequisites, end).toEqual([{ id: retried.get('shared-list')!.id, milestone: 'merged' }]);
+      expect(retried.get('barcode-scanning')!.id, end).toBe(amended.get('barcode-scanning')!.id);
+      expect(await press(), end).toEqual([true, ['live-updates', 'shared-list'], 5, 1]);
+      // Barcode scanning, which the retry left standing, stops later: the same again.
+      start(h, 'barcode-scanning');
+      h.db.handle.prepare('UPDATE jobs SET status = ? WHERE id = ?').run(end, retried.get('barcode-scanning')!.id);
+      expect(await press(), end).toEqual([false, ['barcode-scanning'], 6, 1]);
+    }
+  });
+
   it('a raising heist whose job merges during the press is read again, as anything that moved in the queue (#817)', async () => {
     const h = await handoffFixture();
     const planId = h.agreedPlan();
