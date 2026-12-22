@@ -1727,7 +1727,7 @@ describe('changes after building started (#693 step 6)', () => {
     };
     const drop = (goal?: string): void => writeVersion(h, planId, (doc) => {
       const build = doc['build'] as { heists: Record<string, unknown>[] };
-      return { ...doc, build: { heists: build.heists.map((heist) => (heist['key'] === key ? { ...heist, key: 'offline', ...(goal === undefined ? {} : { goal }) } : heist)) } };
+      return { ...doc, build: { heists: build.heists.map((heist) => (heist['key'] === key ? { ...heist, key: 'offline', title: 'Offline', ...(goal === undefined ? {} : { goal }) } : heist)) } };
     });
     await ok(ALL);
     const built = entriesFor(h, key)[0]!;
@@ -1739,7 +1739,7 @@ describe('changes after building started (#693 step 6)', () => {
     start(h, { ...out, title: 'Take out Offline ticks' });
     writeVersion(h, planId, (doc) => {
       const heists = (doc['build'] as { heists: Record<string, unknown>[] }).heists;
-      return beside ? { ...doc, build: { heists: [...heists, { ...heists.find((heist) => heist['key'] === key)!, key: 'offline' }] } } : doc;
+      return beside ? { ...doc, build: { heists: [...heists, { ...heists.find((heist) => heist['key'] === key)!, key: 'offline', title: 'Offline' }] } } : doc;
     });
     const reader = createBuildStatusReader({ ledger: h.ledger, repoPath: h.repos.pathOf, workflow: () => h.intake.workflow() });
     const job = (id: string, status: string): void => { h.db.handle.prepare('UPDATE jobs SET status = ? WHERE id = ?').run(status, id); };
