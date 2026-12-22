@@ -7,6 +7,7 @@ import {
   approvalEffect,
   approvalWords,
   blockedTicks,
+  boardPress,
   canApprove,
   firstTicks,
   heldHeists,
@@ -21,6 +22,7 @@ import {
   untickHeist,
   takeOutHeistId,
   versionChanges,
+  type BoardViewFacts,
   type BuildFacts,
   type BuildHandover,
   type DroppedStanding,
@@ -415,5 +417,44 @@ describe('the route\'s words', () => {
     expect(changed.words).toBe('Live updates changed; Sync is new; Offline ticks is gone');
     expect(changed.changes.map((item) => `${item.key}:${item.change}`)).toEqual(['live-updates:changed', 'sync:new', 'offline-ticks:removed']);
     expect(versionChanges(before, before).words).toBe('its build plan reads the same, but other parts of the Blueprint changed');
+  });
+});
+
+describe('a decision board\'s press while another board waits (#819)', () => {
+  const view = (heists: Readonly<Record<string, Partial<BoardViewFacts['heists'][number]>>>, holds: readonly BuildHold[], extra: Partial<BoardViewFacts> = {}): BoardViewFacts => ({
+    heists: ALL.map((key) => ({ key, handover: 'handed-over', entry: { state: 'waiting', job: null }, moves: [], ...heists[key] })),
+    dropped: [], holds, limits: [], approvals: [], ...extra,
+  });
+  const boardB = (heists: readonly string[]): BuildHold => ({ key: 'board-b', reason: 'waiting', steps: [], wholePlan: false, heists, board: true });
+  const press = (doc: BlueprintDocument, facts: BoardViewFacts, releases: readonly string[]) => boardPress(doc, doc.build!, facts, { key: 'board-a', releases });
+
+  it('goes past the other board\'s hold, but never for a heist a dashed step holds or one amended in place', () => {
+    const doc = pantry();
+    const facts = view({ 'live-updates': { handover: 'changed', moves: ['offline-ticks'] } }, [boardB(['live-updates', 'offline-ticks'])]);
+    const goes = press(doc, facts, ['live-updates']);
+    expect([keys(goes.ticks), [...goes.blocked], goes.holds]).toEqual([['live-updates'], [], []]);
+    // A step dashed on the other board: its heist is never handed over.
+    const covered = doc.build!.heists.find((heist) => heist.key === 'live-updates')!.covers[0]!;
+    const dashed: BlueprintDocument = { ...doc, flow: { ...doc.flow!, steps: doc.flow!.steps.map((step, at) => (at === 0 ? { ...step, unsure: 'board-b', requirements: [covered] } : step)) } };
+    const stopped = press(dashed, facts, ['live-updates']);
+    expect([keys(stopped.ticks), [...stopped.blocked]]).toEqual([[], [['live-updates', 'Waits on your answer.']]]);
+    expect(stopped.holds[0]!.heists).toContain('live-updates');
+    // Amended in place, the change would reach the running minion before board B's choice.
+    const running = view({ 'shared-list': { handover: 'started', amend: true, entry: { state: 'admitted', job: 'working' } }, 'live-updates': { handover: 'changed' } }, [boardB(['shared-list'])]);
+    expect([...press(doc, running, ['live-updates']).blocked]).toEqual([['live-updates', 'Waits for Shared list, which waits on your answer.']]);
+  });
+
+  it('still waits for an ordinary answer and a limit', () => {
+    const facts = (holds: readonly BuildHold[], limits: BoardViewFacts['limits'] = []) => view({ 'live-updates': { handover: 'changed', moves: ['offline-ticks'] } }, holds, { limits });
+    const { board: _board, ...ordinary } = boardB(['offline-ticks']);
+    expect([...press(pantry(), facts([ordinary]), ['live-updates']).blocked.values()]).toEqual(['Offline ticks would go with it, and Offline ticks waits on your answer.']);
+    expect([...press(pantry(), facts([], [{ kind: 'heist', heists: ['live-updates'] }]), ['live-updates']).blocked.values()]).toEqual(['Too much for one minion: ask Margo to split it.']);
+  });
+
+  it('takes along what every approval moves: a changed heist whose work waits on a dropped heist\'s', () => {
+    const facts = view({ 'quick-add': { handover: 'changed' }, 'live-updates': { handover: 'changed' } }, [], { dropped: [{ key: 'sync', title: 'Sync', started: false, moves: ['quick-add'] }] });
+    const goes = press(pantry(), facts, ['live-updates']);
+    expect(keys(goes.ticks)).toEqual(['live-updates', 'quick-add']);
+    expect(approvalEffect(goes.facts, goes.ticks, false, true).refusal).toBeNull();
   });
 });

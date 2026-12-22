@@ -1825,6 +1825,11 @@ const DIRECTIVE_CONTROL_SQL = `kind IN ('silas.directive-retired', 'silas.direct
   OR (kind = 'ruling.recorded' AND json_extract(payload, '$.permission') = 'fresh-current-approved-recovery-successor')
   OR kind IN ('silas.recovery-owner-stop-confirmed', 'silas.rebrief-control-closed')`;
 
+/** Why a decision board holds a heist's entry in the pipeline (#745). */
+function boardHoldReason(question: string): string {
+  return `the board “${question}” decides it: approve your choice to start it`.slice(0, 500);
+}
+
 export class LedgerApi {
   private readonly db: DatabaseSync;
   /** Resolved {@link sharedJobProjection} for this connection. */
@@ -14422,6 +14427,10 @@ export class LedgerApi {
           ...(input.deferReason != null ? { defer_reason: input.deferReason } : {}),
         },
       });
+      // A board asked (or its answer changed) during the admission could not
+      // hold the entry then (#819). A heist let go from its boards by hand
+      // stays let go: only a board asked or answered since holds it.
+      if (input.outcome !== 'failed') this.holdForNextBoard(input.id, this.boardsLetGoSeq(input.id));
       return this.getPipelineEntry(input.id) as PipelineEntryRecord;
     });
   }
@@ -14681,6 +14690,7 @@ export class LedgerApi {
         throw new Error(`pipeline entry "${input.id}" is ${row.state} — only a waiting/ready hold can be cleared`);
       }
       if (row.holdReason === null) return row; // idempotent
+      const byBoard = this.boardHoldOf(row) !== null;
       const ts = nowIso();
       this.db.prepare('UPDATE pipeline_entries SET hold_reason = NULL, updated_at = ? WHERE id = ?').run(ts, input.id);
       if (this.hasPipelineSupersessionSchema()) {
@@ -14688,8 +14698,11 @@ export class LedgerApi {
       }
       this.appendEvent({
         kind: 'pipeline.hold-cleared',
-        payload: { entry_id: input.id, reason: input.reason ?? null, by: input.by ?? null },
+        payload: { entry_id: input.id, reason: input.reason ?? null, by: input.by ?? null, ...(byBoard ? { board_let_go: true } : {}) },
       });
+      // Someone's own hold stood in for the boards that decide the heist
+      // (#819). Letting a board's hold go is deliberate, and starts it.
+      if (!byBoard) this.holdForNextBoard(input.id);
       return this.getPipelineEntry(input.id) as PipelineEntryRecord;
     });
   }
@@ -17121,6 +17134,7 @@ export class LedgerApi {
         this.updatePlanConflictHoldReason(id, key, question.card, input);
         this.promotePlanConflicts(id, now);
       }
+      if (isBoardCard(question.card)) this.syncPlanBoardHolds(id, key);
       return this.requirePlanQuestion(id, key);
     });
   }
@@ -17695,26 +17709,25 @@ export class LedgerApi {
   }
 
   /**
-   * Holds the not-started pipeline entries of the heists an open decision
-   * board releases, so none starts before the owner's choice (#745 review).
+   * Holds the not-started pipeline entries of the heists a decision board
+   * releases while they lack its choice (`lacksBoardChoice`), so none starts
+   * before the owner's choice (#745 review) or with an answer they changed.
    * The hold names the board and follows a reworded board's releases; a
    * withdrawn board, or a card that is no longer a board, lets its heists go
-   * as they are. A board answered on its own keeps its holds: those entries
-   * lack the choice, and the approval that hands them over again replaces
-   * them. Archiving the plan ends its boards' holds (`archived`), as it ends
-   * its conflict holds. Only this board's own holds are placed, reworded or
-   * cleared: an entry someone else holds is left as it is.
+   * as they are. The approval that hands a held heist over again replaces
+   * its entry; an answer changed back lets it go. Archiving the plan ends
+   * its boards' holds (`archived`), as it ends its conflict holds. Only this
+   * board's own holds are placed, reworded or cleared: an entry someone else
+   * holds is left as it is.
    */
   private syncPlanBoardHolds(planId: string, key: string, archived = false): void {
     const question = selectQuestion(this.db, planId, key);
-    if (question?.status === 'answered' && !archived) return;
-    const live = !archived && question !== null && question.status === 'open' && isBoardCard(question.card);
-    const reason = live ? `the board “${question.card.question}” decides it: approve your choice to start it`.slice(0, 500) : null;
+    const live = !archived && question !== null && question.status !== 'withdrawn' && isBoardCard(question.card);
+    const reason = live ? boardHoldReason(question.card.question) : null;
     const notStarted = (entry: PipelineEntryRecord | null): entry is PipelineEntryRecord => entry !== null && (entry.state === 'waiting' || entry.state === 'ready');
     const ownHold = (entry: PipelineEntryRecord): boolean => {
-      if (entry.holdReason === null) return false;
-      const payload = this.latestEventByPayloadField('pipeline.held', 'entry_id', entry.id)?.payload as { reason?: unknown; board?: { planId?: unknown; key?: unknown } } | undefined;
-      return payload?.reason === entry.holdReason && payload.board?.planId === planId && payload.board.key === key;
+      const board = this.boardHoldOf(entry);
+      return board !== null && board.planId === planId && board.key === key;
     };
     const held = new Set<string>();
     if (live) {
@@ -17723,8 +17736,8 @@ export class LedgerApi {
         if (handOver.takeOut !== true) newest.set(handOver.key, handOver.entryId);
       }
       for (const released of boardReleasesOf(question.card)) {
-        const entryId = newest.get(released);
-        if (entryId !== undefined) held.add(entryId);
+        const entry = this.getPipelineEntry(newest.get(released) ?? '');
+        if (notStarted(entry) && this.lacksBoardChoice(entry, question)) held.add(entry.id);
       }
     }
     const ours = (this.db.prepare(
@@ -17736,16 +17749,90 @@ export class LedgerApi {
       if (held.has(id) || !notStarted(entry) || !ownHold(entry)) continue;
       this.db.prepare('UPDATE pipeline_entries SET hold_reason = NULL, updated_at = ? WHERE id = ?').run(ts, id);
       if (this.hasPipelineSupersessionSchema()) this.db.prepare('UPDATE pipeline_entries SET hold_witness = NULL WHERE id = ?').run(id);
-      this.appendEvent({ kind: 'pipeline.hold-cleared', payload: { entry_id: id, reason: archived ? 'the plan was archived' : question?.status === 'withdrawn' ? 'the board was withdrawn' : 'the board no longer releases it', by: 'owner', board: { planId, key } } });
+      this.appendEvent({ kind: 'pipeline.hold-cleared', payload: { entry_id: id, reason: archived ? 'the plan was archived' : question?.status === 'withdrawn' ? 'the board was withdrawn' : question?.status === 'answered' ? 'it carries the board\'s choice' : 'the board no longer releases it', by: 'owner', board: { planId, key } } });
+      // An entry has one hold: the next board that decides it takes over
+      // (none on an archived plan).
+      this.holdForNextBoard(id);
     }
     if (reason === null) return;
     for (const id of held) {
       const entry = this.getPipelineEntry(id);
       if (!notStarted(entry) || entry.holdReason === reason || (entry.holdReason !== null && !ownHold(entry))) continue;
-      this.db.prepare("UPDATE pipeline_entries SET hold_reason = ?, state = 'waiting', updated_at = ? WHERE id = ?").run(reason, ts, id);
-      if (this.hasPipelineSupersessionSchema()) this.db.prepare('UPDATE pipeline_entries SET hold_witness = ? WHERE id = ?').run(randomUUID(), id);
-      this.appendEvent({ kind: 'pipeline.held', payload: { entry_id: id, reason, by: 'owner', board: { planId, key } } });
+      this.placeHold(id, reason, { by: 'owner', board: { planId, key } });
     }
+  }
+
+  /** The decision board whose hold an entry carries; null when it has no
+   * hold, or someone else's. */
+  private boardHoldOf(entry: PipelineEntryRecord): { readonly planId?: unknown; readonly key?: unknown } | null {
+    if (entry.holdReason === null) return null;
+    const payload = this.latestEventByPayloadField('pipeline.held', 'entry_id', entry.id)?.payload as { reason?: unknown; board?: { planId?: unknown; key?: unknown } } | undefined;
+    return payload?.reason === entry.holdReason ? payload.board ?? null : null;
+  }
+
+  private placeHold(id: string, reason: string, who: { readonly by: string | null; readonly board?: { readonly planId: string; readonly key: string } }): void {
+    this.db.prepare("UPDATE pipeline_entries SET hold_reason = ?, state = 'waiting', updated_at = ? WHERE id = ?").run(reason, nowIso(), id);
+    if (this.hasPipelineSupersessionSchema()) this.db.prepare('UPDATE pipeline_entries SET hold_witness = ? WHERE id = ?').run(randomUUID(), id);
+    this.appendEvent({ kind: 'pipeline.held', payload: { entry_id: id, reason, ...who } });
+  }
+
+  /** Holds a plan heist's entry for the first board, in the deck's order,
+   * that releases it and whose choice it lacks (#819); of those, only one
+   * asked, reworded or answered after the event `since`. */
+  private holdForNextBoard(id: string, since = 0): void {
+    const entry = this.getPipelineEntry(id);
+    const slice = entry === null ? null : jobPlanSlice(entry.briefing);
+    if (entry === null || slice === null || selectPlan(this.db, slice.planId)?.status === 'archived') return;
+    const next = selectQuestions(this.db, slice.planId).find((question) => boardReleasesOf(question.card).includes(slice.heist) &&
+      (since === 0 || this.boardMovedSeq(slice.planId, question.key) > since) && this.lacksBoardChoice(entry, question));
+    if (next !== undefined) this.placeHold(id, boardHoldReason(next.card.question), { by: 'owner', board: { planId: slice.planId, key: next.key } });
+  }
+
+  /** Whether an entry of a heist the board releases lacks its choice: the
+   * board is open or parked, or its answer as it is now is not the one in
+   * the entry's briefing. */
+  private lacksBoardChoice(entry: PipelineEntryRecord, question: PlanQuestion): boolean {
+    if (question.status !== 'answered') return question.status === 'open';
+    const slice = jobPlanSlice(entry.briefing);
+    if (slice === null) return false;
+    const part = `decision-${question.key}`;
+    const now = planBuildCapture(this.planBuildSource(slice.planId, slice.revision)).snapshots.find((snapshot) => snapshot.id === part);
+    return slice.parts.get(part) !== now?.sha256;
+  }
+
+  /** When someone last let the entry's board hold go by hand; 0 if never. */
+  private boardsLetGoSeq(id: string): number {
+    const row = this.db.prepare(
+      "SELECT MAX(seq) AS seq FROM events WHERE kind = 'pipeline.hold-cleared' AND json_extract(payload, '$.entry_id') = ? AND json_extract(payload, '$.board_let_go') = 1",
+    ).get(id) as Row;
+    return Number(row.seq ?? 0);
+  }
+
+  /** When a board was last asked, reworded or answered. */
+  private boardMovedSeq(planId: string, key: string): number {
+    const row = this.db.prepare(
+      "SELECT MAX(seq) AS seq FROM events WHERE kind IN ('plan.question.asked', 'plan.question.revised', 'plan.question.answered') AND json_extract(payload, '$.planId') = ? AND json_extract(payload, '$.key') = ?",
+    ).get(planId, key) as Row;
+    return Number(row.seq ?? 0);
+  }
+
+  /**
+   * The holds a board's approval leaves on what it hands over (#819), inside
+   * its transaction and before it cancels the entries it replaces: a hold
+   * someone else placed goes with the heist onto its new entry, and any
+   * other new entry waits for the next open board that releases it.
+   */
+  holdPlanHandOvers(entries: readonly { readonly entryId: string; readonly replaces: string | null }[]): void {
+    this.transaction(() => {
+      for (const { entryId, replaces } of entries) {
+        const before = replaces === null ? null : this.getPipelineEntry(replaces);
+        const waiting = before !== null && (before.state === 'waiting' || before.state === 'ready');
+        if (waiting && before.holdReason !== null && this.boardHoldOf(before) === null) {
+          const held = this.latestEventByPayloadField('pipeline.held', 'entry_id', before.id)?.payload as { by?: unknown } | undefined;
+          this.placeHold(entryId, before.holdReason, { by: typeof held?.by === 'string' ? held.by : null });
+        } else this.holdForNextBoard(entryId);
+      }
+    });
   }
 
   /**

@@ -59,6 +59,8 @@ import {
   alreadyWords,
   gameRepoProposalWords,
   approvalEffect,
+  boardPress,
+  openBoardPress,
   approvalWords,
   agreeRefusal,
   agreeStanding,
@@ -3478,23 +3480,21 @@ function approveBuild(entry: MockPlan, body: Record<string, unknown>): PlanBuild
     const names = keys.map((key) => droppedTitle(entry, key));
     throw new BuildRefusal(409, 'build_stale', BUILD_REFUSAL_WORDS.alreadyTakingOut(names), { heists: keys, revision: latest, changes: [] });
   }
-  const facts = buildFactsOf(full.build, { ...view, holds: [], limits: [] }, true);
-  const ticked = new Set(same ? read.selected.filter((key) => takenOutKey(key) !== null || facts.standing.get(key)?.handover !== 'handed-over') : read.selected);
+  const holdsNow = buildHolds(full, previewQuestions);
+  const limits = limitsOf(entry, full);
+  // A board's press, by the rule the route reads; sent again, its choice is
+  // in the hand-overs already.
+  const board = boardDecisionInput === undefined || decisionCheck === null ? null : { key: boardDecisionInput.key, releases: decisionCheck.releases };
+  const pressView = { ...view, holds: holdsNow, limits };
+  const press = board === null ? null : decisionCheck!.question.status === 'answered' ? boardPress(full, full.build, pressView, board) : openBoardPress(full, full.build, pressView, board);
+  const facts = press?.facts ?? buildFactsOf(full.build, { ...view, holds: [], limits: [] }, true);
+  const asked = new Set(same ? read.selected.filter((key) => takenOutKey(key) !== null || facts.standing.get(key)?.handover !== 'handed-over') : read.selected);
+  const ticked = new Set([...asked, ...(press?.ticks ?? [])]);
   const copyWanted = read.blueprintFile && !view.blueprintFile.current;
   const effect = approvalEffect(facts, ticked, copyWanted, boardDecisionInput !== undefined);
   if (effect.refusal !== null) throw new BuildRefusal(409, effect.refusal.code, effect.refusal.words, effect.refusal.heists.length === 0 ? {} : { heists: effect.refusal.heists });
-  if (boardDecisionInput !== undefined && decisionCheck !== null) {
-    const missing = decisionCheck.releases.filter((key) => byKey.has(key) && tickKind(facts, key) !== null && !read.selected.includes(key));
-    if (missing.length > 0) {
-      const names = missing.map((key) => titles.get(key) ?? key);
-      throw new BuildRefusal(409, 'build_selection',
-        `${joinNames(names)} ${missing.length === 1 ? 'waits' : 'wait'} on the board's choice: tick ${missing.length === 1 ? 'it' : 'them'} too, so the choice and ${missing.length === 1 ? 'its heist' : 'its heists'} go together.`,
-        { heists: missing });
-    }
-  }
   const goingKeys = new Set([...effect.going, ...effect.takeOuts.map(takeOutHeistId)]);
-  const holds = buildHolds(full, previewQuestions);
-  const limits = limitsOf(entry, full);
+  const holds = press?.holds ?? holdsNow;
   const held = heldRefusal(holds, limits.filter((limit) => limit.kind !== 'blueprint' && limit.kind !== 'approval'), goingKeys, (key) => entry.questions.find((question) => question.key === key)?.card.question ?? key, titles);
   const copyLimit = copyWanted ? limits.find((limit) => limit.kind === 'blueprint') : undefined;
   if (held !== null || copyLimit !== undefined) {
@@ -3503,6 +3503,20 @@ function approveBuild(entry: MockPlan, body: Record<string, unknown>): PlanBuild
       limits: limits.filter((limit) => limit.heists.some((key) => goingKeys.has(key)) || limit === copyLimit),
     });
   }
+  if (press !== null) {
+    if (press.blocked.size > 0) {
+      throw new BuildRefusal(409, 'build_selection', [...press.blocked].map(([key, why]) => `${titles.get(key) ?? key}: ${why}`).join(' '), { heists: [...press.blocked.keys()] });
+    }
+    const missing = board!.releases.filter((key) => ['build', 'again'].includes(tickKind(facts, key) ?? '') && !asked.has(key));
+    if (missing.length > 0) {
+      const names = missing.map((key) => titles.get(key) ?? key);
+      throw new BuildRefusal(409, 'build_selection',
+        `${joinNames(names)} ${missing.length === 1 ? 'waits' : 'wait'} on the board's choice: tick ${missing.length === 1 ? 'it' : 'them'} too, so the choice and ${missing.length === 1 ? 'its heist' : 'its heists'} go together.`,
+        { heists: missing });
+    }
+  }
+  // What another open board still decides waits in its new entry (#819).
+  const decidedElsewhere = new Set(holdsNow.filter((hold) => hold.board === true && hold.key !== board?.key).flatMap((hold) => hold.heists));
   const dropped = droppedOf(entry, full).filter((heist) => !heist.started);
   const replaced = effect.going.filter((key) => entry.handed.has(key) && ['changed', 'handed-over'].includes(facts.standing.get(key)?.handover ?? 'new'));
   const failedAgain = effect.ticked.filter((key) => facts.standing.get(key)?.handover === 'failed').map((key) => titles.get(key)!);
@@ -3598,7 +3612,7 @@ function approveBuild(entry: MockPlan, body: Record<string, unknown>): PlanBuild
   const handedOver = [
     ...effect.going.map((key) => ({
       key, title: titles.get(key)!, entryId: entry.handed.get(key)!.entryId || `entry-${key}`,
-      state: amended.has(key) ? 'admitted' : (effect.waits.get(key) ?? []).length === 0 ? 'ready' : 'waiting',
+      state: amended.has(key) ? 'admitted' : (effect.waits.get(key) ?? []).length === 0 && !decidedElsewhere.has(key) ? 'ready' : 'waiting',
     })),
     ...effect.takeOuts.map((key) => {
       const baseState = droppedBaseState(entry, key, droppedNow.find((item) => item.key === key)?.started === true);

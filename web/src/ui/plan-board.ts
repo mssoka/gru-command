@@ -32,7 +32,7 @@ import type { PlanBoardApprovalDecision } from '../../../src/plans/board.js';
 import type { PlanBoardHistoryEntryJson } from '../lib/plan-client.js';
 import type { PlanBuildApproveInput, PlanBuildApprovedJson, PlanBuildJson } from '../lib/plan-client.js';
 import type { PlanCardJson, PlanCardOptionJson, PlanQuestionJson } from '../lib/plan-deck.js';
-import { approvalEffect, blockedTicks, buildFactsOf, tickKind } from '../../../src/plans/build-rules.js';
+import { approvalEffect, openBoardPress, tickKind } from '../../../src/plans/build-rules.js';
 import { DEFAULT_BUILD_HEIST_PROFILE } from '../../../src/plans/profile-names.js';
 import { BOARD_AGREE_FIRST_WORDS, approveBoardLabel, boardReleases, boardOptionOrder, boardWait } from '../lib/plan-board.js';
 import { el } from './dom.js';
@@ -444,18 +444,25 @@ export function mountPlanBoard(root: HTMLElement, options: PlanBoardOptions): Pl
     readonly refused: string | null;
     /** Released heists the approval hands over again carrying the choice. */
     readonly again: readonly string[];
+    /** Heists the board does not release that go with them. */
+    readonly along: readonly string[];
+    /** Heists that go and still wait for another open board's choice (#819). */
+    readonly held: readonly string[];
   }
 
-  /** Released heists handed over before the choice that have not started:
-   * the approval itself hands them over again carrying it (#745 review). */
+  /** Released heists handed over before the choice that have not started, or
+   * that stopped: the approval hands them over again carrying it (#745
+   * review). */
   function goesAgain(build: PlanBuildJson | null, releases: readonly string[]): readonly string[] {
     return releases.filter((key) => {
       const heist = build?.heists.find((candidate) => candidate.key === key);
-      return heist !== undefined && heist.handover === 'handed-over' && heist.entry !== null && (heist.entry.state === 'waiting' || heist.entry.state === 'ready');
+      if (heist === undefined) return false;
+      return heist.handover === 'changed' || heist.handover === 'failed' ||
+        (heist.handover === 'handed-over' && (heist.entry?.state === 'waiting' || heist.entry?.state === 'ready'));
     });
   }
 
-  function releaseWords(): string {
+  function releaseWords(state: Computed): string {
     const buildPlan: BuildPlan | null = current.document?.build ?? null;
     const releases = boardReleases(current.question.card);
     const titles = releases.map((key) => buildPlan?.heists.find((heist) => heist.key === key)?.title ?? key);
@@ -468,7 +475,7 @@ export function mountPlanBoard(root: HTMLElement, options: PlanBoardOptions): Pl
         const heist = build?.heists.find((candidate) => candidate.key === key);
         return heist !== undefined && heist.handover !== 'new';
       });
-      const again = goesAgain(build, releases);
+      const again = state.again.length > 0 ? state.again : goesAgain(build, releases);
       const titleOf = (key: string): string => titles[releases.indexOf(key)] ?? key;
       if (again.length > 0) {
         const kept = releases.filter((key) => !again.includes(key) && build?.heists.find((candidate) => candidate.key === key)?.handover !== 'new');
@@ -478,6 +485,9 @@ export function mountPlanBoard(root: HTMLElement, options: PlanBoardOptions): Pl
         lead = handed ? `Already handed over: ${joinNames(titles)}.` : `Releases for the build: ${joinNames(titles)}.`;
       }
     }
+    const name = (keys: readonly string[]): string => joinNames(keys.map((key) => buildPlan?.heists.find((heist) => heist.key === key)?.title ?? key));
+    if (state.along.length > 0) lead += ` ${name(state.along)} ${state.along.length === 1 ? 'goes' : 'go'} along.`;
+    if (state.held.length > 0) lead += ` ${name(state.held)} still ${state.held.length === 1 ? 'waits' : 'wait'} for your choice on another board.`;
     return `${lead}${build === null ? '' : build.repo === null ? ' No repository yet: name it on the build plan first.' : ` Build in ${build.repo}.`}`;
   }
 
@@ -492,7 +502,7 @@ export function mountPlanBoard(root: HTMLElement, options: PlanBoardOptions): Pl
     const questionNow = current.question;
     const build = current.build;
     const buildPlan: BuildPlan | null = current.document?.build ?? null;
-    const empty = (wait: string): Computed => ({ wait, ticks: [], copy: false, refused: null, again: [] });
+    const empty = (wait: string): Computed => ({ wait, ticks: [], copy: false, refused: null, again: [], along: [], held: [] });
     if (current.readOnlyReason !== undefined && current.readOnlyReason !== null && current.readOnlyReason.trim() !== '') return empty(current.readOnlyReason);
     if (current.archived) return empty('This plan is archived: the board takes no choice.');
     if (questionNow.status === 'withdrawn') return empty('Margo took this board back.');
@@ -518,25 +528,16 @@ export function mountPlanBoard(root: HTMLElement, options: PlanBoardOptions): Pl
     if (unknown.length > 0) {
       return empty(`This board releases ${unknown.map((key) => `"${key}"`).join(', ')}, which this build plan no longer has: ask Margo to reword the board.`);
     }
-    // The board's own hold is what its choice releases: compute the heists'
-    // standing as if the board were answered, so its holds do not block them.
-    const holds = build.holds.filter((hold) => hold.key !== question.key);
-    const facts = buildFactsOf(buildPlan, { heists: build.heists, dropped: build.dropped, holds, limits: build.limits, approvals: build.approvals }, true);
-    const blocked = blockedTicks(facts);
-    const released = releases.filter((key) => heistKeys.has(key));
-    const tickable = released.filter((key) => tickKind(facts, key) !== null && !blocked.has(key));
-    const blockedReleased = released.filter((key) => tickKind(facts, key) !== null && blocked.has(key));
-    if (blockedReleased.length > 0) {
-      const why = blockedReleased.map((key) => {
-        const title = buildPlan.heists.find((heist) => heist.key === key)?.title ?? key;
-        return `${title}: ${blocked.get(key)}`;
-      }).join(' ');
-      return empty(why);
+    // What GC's route does with this press, by the rule it reads itself.
+    const press = openBoardPress(current.document, buildPlan, build, { key: question.key, releases });
+    if (press.blocked.size > 0) {
+      return empty([...press.blocked].map(([key, why]) => `${buildPlan.heists.find((heist) => heist.key === key)?.title ?? key}: ${why}`).join(' '));
     }
+    const ticks = buildPlan.heists.map((heist) => heist.key).filter((key) => press.ticks.has(key));
     const copyCurrent = build.blueprintFile.current;
     const copyLimit = build.limits.find((limit) => limit.kind === 'blueprint');
     const copy = !copyCurrent && copyLimit === undefined;
-    const effect = approvalEffect(facts, new Set(tickable), copy, true);
+    const effect = approvalEffect(press.facts, press.ticks, copy, true);
     const refused = effect.refusal?.words ?? null;
     const wait = boardWait({
       planName: current.planName,
@@ -547,21 +548,25 @@ export function mountPlanBoard(root: HTMLElement, options: PlanBoardOptions): Pl
       unreadable: false,
       sameVersion: true,
       refusal: refused,
-      releases: tickable.length,
+      releases: ticks.length,
     });
     // A game plan: each heist handed over for the first time goes with a
     // profile, as the waves send it (the owner's pick there, else the
     // Blueprint's, else GC's default); GC refuses one with none.
     const profiles: Record<string, string> = {};
     if (build.gameDev === true) {
-      for (const key of tickable) {
-        if (tickKind(facts, key) !== 'build') continue;
+      for (const key of ticks) {
+        if (tickKind(press.facts, key) !== 'build') continue;
         const own = buildPlan.heists.find((heist) => heist.key === key)?.profile;
         const chosen = current.profileFor?.(key) ?? own ?? DEFAULT_BUILD_HEIST_PROFILE;
         if (chosen !== own) profiles[key] = chosen;
       }
     }
-    return { wait, ticks: tickable, copy, refused, again: goesAgain(build, released), ...(build.gameDev === true ? { profiles } : {}) };
+    const elsewhere = new Set(build.holds.filter((hold) => hold.board === true && hold.key !== question.key).flatMap((hold) => hold.heists));
+    return {
+      wait, ticks, copy, refused, again: releases.filter((key) => goesAgain(build, releases).includes(key) || (press.ticks.has(key) && tickKind(press.facts, key) !== 'build')),
+      along: effect.going.filter((key) => !releases.includes(key)), held: effect.going.filter((key) => elsewhere.has(key)), ...(build.gameDev === true ? { profiles } : {}),
+    };
   }
 
   function setRefusal(message: string | null): void {
@@ -592,7 +597,7 @@ export function mountPlanBoard(root: HTMLElement, options: PlanBoardOptions): Pl
     statusLine.hidden = shown === '';
     errorLine.textContent = refusal ?? '';
     errorLine.hidden = refusal === null;
-    releaseLine.textContent = releaseWords();
+    releaseLine.textContent = releaseWords(state);
     releaseLine.hidden = current.build === null && current.document === null;
     ask.textContent = asking ? 'Asking…' : 'Ask for another take';
     if (asking || locked) ask.setAttribute('aria-disabled', 'true');

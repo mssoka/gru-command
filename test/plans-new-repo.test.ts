@@ -1073,8 +1073,13 @@ describe('the owner\'s approval creates the repository, then hands the heists ov
     const heists = (document['build'] as { heists: { key: string; profile?: string }[] }).heists;
     for (const heist of heists) heist.profile = 'engineer';
     const f = await approvalFixture(document, undefined, { listed: true });
-    await f.build.approve(f.planId, { ...f.bodyOf(heists.map((heist) => heist.key)), profiles: { 'barcode-scanning': 'quick' } });
+    const press = { ...f.bodyOf(heists.map((heist) => heist.key)), profiles: { 'barcode-scanning': 'quick' } } as const;
+    expect((await f.build.approve(f.planId, press)).again).toBe(false);
     expect(f.build.view(f.planId).blueprintFile.current).toBe(true);
+    // The same press again reads the profiles it chose, too (#819).
+    const entries = f.ledger.listPipelineEntries().length;
+    expect((await f.build.approve(f.planId, press)).again).toBe(true);
+    expect(f.ledger.listPipelineEntries()).toHaveLength(entries);
     const copy = f.ledger.listPipelineEntries().find((row) => row.title === 'Put the Blueprint in the repository')!;
     expect(copy.briefing).toContain('quick');
     const scanning = f.ledger.listPipelineEntries().find((row) => row.title === 'Barcode scanning')!;

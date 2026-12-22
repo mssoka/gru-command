@@ -2623,12 +2623,40 @@ choice to start it". So none of them starts before the choice, even once
 the designer heist merges. The `pipeline.held` event carries `board:
 {planId, key}`, and only that board's own holds are ever placed, reworded
 or cleared: an entry already held for another reason is left as it is. A
-reworded board's holds follow its new `releases`; withdrawing the board, or
-archiving the plan, clears them (`pipeline.hold-cleared`), and the heists
-go as they are. The board's approval replaces the held entries (they are
+reworded board's holds follow its new `releases`; withdrawing the board
+clears them (`pipeline.hold-cleared`), and the heists go as they are unless
+another board still decides them (below). Archiving the plan clears every
+board's holds. The board's approval replaces the held entries (they are
 cancelled and handed over again carrying the choice). A board answered
 separately keeps its holds: those entries lack the choice, so the heists
-show as changed on the waves until an approval hands them over again.
+show as changed on the waves until an approval hands them over again. The
+same when the owner changes an answered board's answer or note: GC holds the
+not-started entries whose briefing carries the old one, and an approval from
+the waves, or changing the answer back, frees them. A board asked while its
+heist is being admitted can't hold it then; if that admission fails or is
+put off, the entry goes back to waiting held for the board.
+
+**Several boards open at once (#819).** A heist that waits on two designer
+heists is released by both of their boards, and boards that share no heist
+can release heists queued one behind the other. Each board can still be
+approved, in any order: another open **board's** hold never refuses a board's
+approval. The heists go with this choice, and in the approval's own
+transaction GC holds each new entry another board still decides, one that
+only moved included, so nothing starts before every board that releases it
+is chosen; the last approval's briefing carries every choice. An entry has
+one hold at a time: when the board that holds it is withdrawn or reworded to
+release less, or a hold Gru or the owner placed is let go, the next board
+whose choice the entry lacks holds it (still open or parked, or answered
+otherwise than its briefing says). A hold Gru or the owner placed goes with
+the heist onto the new entry a board's approval makes. Letting go of a
+board's own hold in the pipeline is deliberate: the heist starts without it,
+unless a board that releases it is asked, reworded or answered since.
+Every other hold blocks a board as it blocks the waves: an ordinary card, a
+conflict card, a newer answer, a limit, and two of another board's: a heist a
+dashed step holds, and one whose change would amend its running job in
+place. Two boards that both release such a running heist can refuse each
+other: ask Margo to withdraw one, or reword it so it no longer releases it. An approval from the waves, with no `decision`, still waits for every
+board that holds a heist it hands over.
 
 **One approval records the choice and releases the heists.** The Plan room's
 board and the inline board in FOR YOU share `web/src/ui/plan-board.ts`:
@@ -2671,7 +2699,8 @@ board and the inline board in FOR YOU share `web/src/ui/plan-board.ts`:
   **Approve and build: A grid** when it hands heists over, **Approve: A
   grid** when it records the choice only. A released heist handed over before the choice that
   has not started goes again carrying it, and the board says so (`Shared
-  list goes again, carrying your choice`).
+  list goes again, carrying your choice`), which other heists go along, and
+  which still wait for your choice on another board (#819).
   A plan with no repository cannot name one on the board: the board says to
   name it on the build plan's waves view first. An answered board, an older
   Blueprint revision or an archived plan shows the board read-only (chosen
@@ -2703,14 +2732,17 @@ board and the inline board in FOR YOU share `web/src/ui/plan-board.ts`:
   A note typed on the board is local until approval.
 - **Approve and build: <the pick>** posts `POST /api/plans/:id/build/approve` with
   the usual `{surface, revision, sha256, selected, blueprintFile, ...}` plus
-  `decision: {key, optionId, note?, cardRevision}`. `selected` carries every
-  released heist that has a tick (and only the board's released ticks). The
-  page reads the build as it stands before the choice, so the approval
-  ticks the rest itself: every released heist the choice changes that was
-  handed over and has not started, with what has to go with it (a heist
-  whose queued work waits on it moves onto its new entry). A released heist
-  that already started keeps its work; a change to it is a follow-up the
-  owner ticks on the waves;
+  `decision: {key, optionId, note?, cardRevision}`. What a press ticks is one
+  rule the page, the route and the mock share (`boardPress`,
+  `src/plans/build-rules.ts`): every released heist that has not started,
+  with what has to go with it (a changed heist queued behind it, a heist it
+  waits for that is not handed over as it reads now), and a changed heist
+  whose queued work waited on a heist the plan dropped. One queued behind it
+  that did not change moves onto its new entry. The page sends them all in
+  `selected`; the route ticks the ones handed over before by itself. A
+  released heist that already started keeps its work, unless a released
+  heist queued behind it needs its change; else that change is a follow-up
+  the owner ticks on the waves;
   `blueprintFile` follows the waves default (include the copy when it is not
   current). The button is disabled with the route's words while Margo works,
   the view is stale, the Blueprint is not agreed, a note waits, a released
@@ -2727,8 +2759,8 @@ board and the inline board in FOR YOU share `web/src/ui/plan-board.ts`:
   separately) takes no second decision: `409 question_answered` ("The board
   “<question>” is already decided: <choice>. A different choice needs a new
   board: ask Margo for one."), and only the approval that decided it, sent
-  again, carries its choice a second time; an unknown release answers `409
-  plan_board_releases`; a missing tick on a released heist that has not
+  again while its choice is still the answer, carries it a second time; an
+  unknown release answers `409 plan_board_releases`; a missing tick on a released heist that has not
   started and was never handed over answers `409 build_selection`
   ("tick it too, so the choice and its heists go together"); a stale
   Blueprint sha, a newer approval or a rival concurrent approval change
@@ -3159,7 +3191,9 @@ said):
    then approve what is left." (`build_overtaken`). The same approval
    twice answers 200 both times; the second says "This approval of Pantry
    Pal went through already: nothing is handed over twice." (`again:
-   true`).
+   true`). The same ticks are a new approval once a heist they name, or the
+   copy, no longer reads as it was handed over, as when a board's answer
+   changed since (#819).
 4. An older version after the owner approved a newer one: "You approved a
    newer version of this plan since. Open it again." (`build_stale`).
 5. The version read is still the newest. A newer one is refused with what
