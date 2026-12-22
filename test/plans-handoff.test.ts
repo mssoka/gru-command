@@ -1715,8 +1715,9 @@ describe('changes after building started (#693 step 6)', () => {
   });
 
   /** Offline ticks handed over and merged, dropped by version 2, its
-   * take-out approved and started, and back in version 3. */
-  const broughtBack = async () => {
+   * take-out approved and started, and back in version 3; with `beside`,
+   * the heist that took its place is handed over too, and stays. */
+  const broughtBack = async (beside = false) => {
     const h = await fixture();
     const planId = h.agreedPlan();
     const key = 'offline-ticks';
@@ -1733,10 +1734,13 @@ describe('changes after building started (#693 step 6)', () => {
     start(h, { ...built, title: 'Offline ticks' }, 'merged');
     drop();
     const takeOutId = takeOutHeistId(key);
-    await ok([takeOutId]);
+    await ok(beside ? ['offline', takeOutId] : [takeOutId]);
     const out = entriesFor(h, takeOutId)[0]!;
     start(h, { ...out, title: 'Take out Offline ticks' });
-    writeVersion(h, planId, (doc) => doc);
+    writeVersion(h, planId, (doc) => {
+      const heists = (doc['build'] as { heists: Record<string, unknown>[] }).heists;
+      return beside ? { ...doc, build: { heists: [...heists, { ...heists.find((heist) => heist['key'] === key)!, key: 'offline' }] } } : doc;
+    });
     const reader = createBuildStatusReader({ ledger: h.ledger, repoPath: h.repos.pathOf, workflow: () => h.intake.workflow() });
     const job = (id: string, status: string): void => { h.db.handle.prepare('UPDATE jobs SET status = ? WHERE id = ?').run(status, id); };
     /** The page's answer and the summary's, which always agree. */
@@ -1807,6 +1811,19 @@ describe('changes after building started (#693 step 6)', () => {
     expect(f.h.pipeline.entry(again.id)?.state).toBe('cancelled');
     expect(f.h.pipeline.entry(f.out.id)?.state).toBe('admitted');
     expect((await f.read()).view.dropped).toEqual([expect.objectContaining({ key: f.key, started: true, takeOut: true })]);
+    f.dispose();
+  });
+
+  it('offers the approval that cancels a heist dropped again while its take-out runs, on the page and in the summary (#814)', async () => {
+    const f = await broughtBack(true);
+    await f.ok([f.key]);
+    f.drop();
+    const dropped = await f.read();
+    expect(dropped.view.heists.map((heist) => heist.handover)).toEqual(dropped.view.heists.map(() => 'handed-over'));
+    expect(dropped.view.dropped).toEqual([expect.objectContaining({ key: f.key, started: false })]);
+    expect(dropped.approvable).toBe(true);
+    await f.ok([]);
+    expect((await f.read()).approvable).toBe(false);
     f.dispose();
   });
 
