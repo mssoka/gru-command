@@ -54,6 +54,9 @@ export interface HeistStanding {
   readonly hasBase: boolean;
   /** That entry's work is merged: a change starts at once. */
   readonly baseMerged: boolean;
+  /** That entry takes the heist's work out: it came back, and is built from
+   * the start once that is merged (#814). */
+  readonly takenOut?: boolean;
   /** What changed from the current entry to this version, in the owner's
    * words; empty when nothing did. */
   readonly changes: readonly BuildHeistChange[];
@@ -133,7 +136,7 @@ export interface BuildViewFacts {
     readonly key: string;
     readonly handover: string;
     readonly entry: { readonly job: string | null } | null;
-    readonly base?: { readonly job: string | null } | null;
+    readonly base?: { readonly job: string | null; readonly takeOut?: boolean } | null;
     readonly amend?: boolean;
     readonly changes?: readonly BuildHeistChange[];
     readonly moves: readonly string[];
@@ -165,6 +168,7 @@ export function buildFactsOf(build: BuildPlan, view: BuildViewFacts | null, live
     builtAs: builtAs(heist.key),
     hasBase: heist.base != null,
     baseMerged: heist.base?.job === 'merged',
+    ...(heist.base?.takeOut === true ? { takenOut: true } : {}),
     changes: heist.changes ?? [],
     unknown: !knownHandover(heist.handover),
     ...(heist.amend === true ? { amend: true } : {}),
@@ -209,9 +213,12 @@ export function tickKind(facts: BuildFacts, key: string): TickKind | null {
 }
 
 /** "It is built as version 1 reads it.": a heist that started before it
- * changed (a tick that changes work that has started comes later). */
+ * changed (a tick that changes work that has started comes later); one that
+ * came back says what became of its earlier work. */
 export function startedWords(facts: BuildFacts, key: string): string {
-  const version = facts.standing.get(key)?.builtAs ?? null;
+  const standing = facts.standing.get(key);
+  if (standing?.takenOut === true) return standing.baseMerged ? 'Its earlier version was taken out.' : 'Its earlier version is being taken out.';
+  const version = standing?.builtAs ?? null;
   return version === null ? 'It is built as you approved it before.' : `It is built as version ${version} reads it.`;
 }
 

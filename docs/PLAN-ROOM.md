@@ -1438,7 +1438,10 @@ pipeline has it.
   the reason say when), "Build the new version" (changed since it was
   approved, not started), "Try it again" (it stopped: a new minion starts
   it from the beginning, or, when it changes work that started, changes
-  that work), "Make the change once it's merged" (started work, not merged
+  that work), "Build it once it's taken out" (it came back while its
+  take-out runs; "Build it" once that is merged; a take-out that ended
+  without a merge took nothing out, so it reads as stopped),
+  "Make the change once it's merged" (started work, not merged
   yet), "Send the change now" (the raising heist of an answered conflict:
   approving amends its held minion in place), or "Make the change" (started
   work already merged, or a change to a waiting follow-up on a merged base).
@@ -3189,7 +3192,8 @@ version as a `plan` source and freezes its records of the approval, every
 briefing in them, and what the plan keeps of each heist. A follow-up's
 briefing carries its changes from the base and its prerequisite on the
 base; a take-out's carries the work it removes, its built slice and what
-to keep; `approvalLimits` measures both with their `builtOn` base, so a
+to keep; a heist that comes back once its take-out started is built from the
+start, with no changes to list, and waits for the take-out to merge; `approvalLimits` measures both with their `builtOn` base, so a
 change that pushes a briefing past the heist limit is held back with what
 the owner can do ("Leave its change unticked, so it stays as it was
 built, …"). Then it writes
@@ -3809,7 +3813,10 @@ failed too: the work it changes failed". A take-out is the dropped heist's
 own change, named as such ("Merged as version 1 read it; version 2's
 take-out is queued", "… is being built"), with its words saying it waits
 for the earlier version to merge before taking it out or is queued to take
-it out. A heist counts as merged only when nothing of it is under way or
+it out. A heist that came back is named beside its take-out ("Being taken
+out as version 2 asked; version 3's new build follows once this is
+merged"), and reads not approved yet once the take-out is merged and nothing
+was handed over since. A heist counts as merged only when nothing of it is under way or
 waiting. Each job finds its plan through its own entry, whichever approval
 made it, so both jobs' rows on the board and Gru's wakes name the plan.
 

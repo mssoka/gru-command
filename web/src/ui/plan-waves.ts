@@ -222,8 +222,13 @@ function tickWords(facts: BuildFacts, key: string, title: string): { readonly la
   if (kind === 'change' && standing?.amend === true && standing.baseMerged !== true) {
     return { label: 'Send the change now', aria: `Send the change to ${title} to its held minion now` };
   }
+  if (kind === 'change' && standing?.takenOut === true) {
+    return standing.baseMerged
+      ? { label: 'Build it', aria: `Build ${title}` }
+      : { label: "Build it once it's taken out", aria: `Build ${title} from the beginning once its earlier version is taken out` };
+  }
   if (kind === 'change' && standing?.baseMerged === true) return { label: 'Make the change', aria: `Make the change to ${title}` };
-  if (kind === 'again' && facts.standing.get(key)?.hasBase === true) return { label: 'Try it again', aria: `Try ${title} again: a new minion changes that work` };
+  if (kind === 'again' && standing?.hasBase === true && standing.takenOut !== true) return { label: 'Try it again', aria: `Try ${title} again: a new minion changes that work` };
   const words = TICK_WORDS[kind];
   return { label: words.label, aria: words.aria(title) };
 }
@@ -832,7 +837,7 @@ class WavesView implements BlueprintPartHandle {
     sentence.setAttribute('aria-live', 'polite');
     const repo = buildView.repo ?? newRepo?.choice()?.name ?? null;
     if (repo !== null && doc.shape === 'agreed' && f.effect.refusal === null) {
-      const changes = [...f.effect.ticked].filter((key) => tickKind(f.rules, key) === 'change');
+      const changes = [...f.effect.ticked].filter((key) => tickKind(f.rules, key) === 'change' && f.rules.standing.get(key)?.takenOut !== true);
       const amended = changes.filter((key) => f.rules.standing.get(key)?.amend === true);
       for (const part of approveSentenceParts({ build, effect: f.effect, repo, mergedBy: buildView.mergedBy ?? 'owner', cancels: f.cancels, takeOuts: f.takeOuts, changes, amended })) {
         sentence.append(part.title ? el('b', 'plan-waves__name', part.text) : part.text);
@@ -1471,7 +1476,7 @@ class WavesView implements BlueprintPartHandle {
         const why = status === undefined || status.state === 'planned' ? 'It stopped.' : null;
         const standing = facts.rules.standing.get(key);
         const retry = facts.ticking
-          ? standing?.hasBase === true
+          ? standing?.hasBase === true && standing.takenOut !== true
             ? standing.baseMerged === true
               ? 'Try it again hands the change to a new minion, who changes that work.'
               : 'Try it again hands the change to a new minion, who changes that work once it is merged.'

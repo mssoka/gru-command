@@ -1068,6 +1068,20 @@ describe('the owner\'s approval creates the repository, then hands the heists ov
     };
   };
 
+  it('the copy names the profile the owner chose, and is current right after the approval (#815)', async () => {
+    const document = structuredClone(pantryPalNewRepoDocument());
+    const heists = (document['build'] as { heists: { key: string; profile?: string }[] }).heists;
+    for (const heist of heists) heist.profile = 'engineer';
+    const f = await approvalFixture(document, undefined, { listed: true });
+    await f.build.approve(f.planId, { ...f.bodyOf(heists.map((heist) => heist.key)), profiles: { 'barcode-scanning': 'quick' } });
+    expect(f.build.view(f.planId).blueprintFile.current).toBe(true);
+    const copy = f.ledger.listPipelineEntries().find((row) => row.title === 'Put the Blueprint in the repository')!;
+    expect(copy.briefing).toContain('quick');
+    const scanning = f.ledger.listPipelineEntries().find((row) => row.title === 'Barcode scanning')!;
+    expect(JSON.parse(scanning.briefing)).toMatchObject({ heist: { profile: 'quick' } });
+    assertNoRealHost(f.box.host);
+  });
+
   it('a merged set-up reads handed over as it was, with nothing to approve, on the page and in the summary (#812)', async () => {
     for (const game of [null, { listed: true }]) {
       const document = structuredClone(pantryPalNewRepoDocument());
