@@ -303,6 +303,12 @@ describe('what an approval means for heists approved before', () => {
     // Held back, it says why on its card instead.
     const held = factsOf(stand, new Map([['live-updates', 'answer']]));
     expect(approvedBeforeWords(held, approvalEffect(held, new Set(['barcode-scanning', 'quick-add']), false))).toEqual([]);
+    // Amended in place, with an earlier change waiting: what waited on that
+    // change waits on the heist's own running work (#817).
+    const amended = factsOf({ ...stand, 'shared-list': { handover: 'changed', hasBase: true, amend: true, moves: ['quick-add'] }, 'barcode-scanning': { handover: 'handed-over' }, 'live-updates': { handover: 'handed-over' }, 'quick-add': { handover: 'handed-over' } });
+    expect(approvedBeforeWords(amended, approvalEffect(amended, new Set(['shared-list']), false))).toEqual([
+      'GC hands Quick add over again too: it waits on Shared list.',
+    ]);
   });
 
   it('says what moves because a heist this version dropped is cancelled', () => {

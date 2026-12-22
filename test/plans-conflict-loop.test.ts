@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import type { BuildView } from '../src/plans/build-handoff.js';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -739,6 +740,65 @@ describe('plan conflicts: the answer turn and the amendment', () => {
     expect(h.ledger.listJobAmendments(quick.id)).toEqual([]);
     const retry = entries().find((entry) => entry.id !== quick.id && entry.id !== follow.id)!;
     expect([retry.state, retry.prerequisites.some((item) => item.id === quick.id)]).toEqual(['waiting', true]);
+  });
+
+  it('amending a raising heist moves what waits on its own waiting change, which that cancels, and nothing when none waits (#817)', async () => {
+    for (const waits of [false, true]) {
+      const h = await handoffFixture({ status: true });
+      const planId = h.agreedPlan();
+      const version = (goal: string, decided?: string) => (doc: Record<string, unknown>): Record<string, unknown> => {
+        const typed = doc as Doc;
+        const build = doc['build'] as { heists: Record<string, unknown>[] };
+        return {
+          ...typed,
+          ...(decided === undefined ? {} : { flow: { ...typed.flow!, steps: typed.flow!.steps.map((step) => (step.id === 'save' ? { ...step, decidedBy: [...step.decidedBy, decided] } : step)) } }),
+          build: { heists: build.heists.map((heist) => (heist['key'] === 'shared-list' ? { ...heist, goal } : heist)) },
+        };
+      };
+      const ok = async (selected: readonly string[]): Promise<readonly string[]> => {
+        const reply = await h.approve(planId, selected, { blueprintFile: false });
+        expect(reply.status, JSON.stringify(reply.body)).toBe(200);
+        return (reply.body['approval'] as { moved: readonly string[] }).moved;
+      };
+      const read = async () => {
+        const view = await h.buildView(planId) as unknown as BuildView;
+        const status = view.status!;
+        return {
+          handover: view.heists.find((heist) => heist.key === 'shared-list')!.handover,
+          unreadable: status.summary.unreadable, merged: status.summary.merged,
+          states: Object.fromEntries(status.heists.map((heist) => [heist.key, heist.state])),
+        };
+      };
+      await ok(ALL);
+      const base = start(h, 'shared-list');
+      if (waits) {
+        writeVersion(h, planId, version('One list on a server.'));
+        expect(await ok(['shared-list'])).toEqual(['quick-add', 'live-updates', 'offline-ticks']);
+      }
+      const before = entriesByHeist(h);
+      expect(before.get('live-updates')!.prerequisites).toEqual([{ id: before.get('shared-list')!.id, milestone: 'merged' }]);
+      expect(before.get('shared-list')!.id === base.id).toBe(!waits);
+
+      const says = (h.ledger.getPlanView(planId).blueprint as unknown as { document: Doc }).document.requirements.find((requirement) => requirement.id === 'R1')!.text;
+      const outcome = h.ledger.reportPlanConflict({ jobId: base.id, by: 'minion', body: { ...REPORT, part: 'requirement-R1', says } });
+      const card = h.ledger.getPlanView(planId).questions.find((question) => question.key === outcome.key)!;
+      h.ledger.answerPlanQuestion(planId, outcome.key, { answer: { kind: 'change', text: 'Typing is enough.' }, cardRevision: card.cardRevision });
+      h.ledger.holdPlanConflictJob(base.id);
+      writeVersion(h, planId, version('One list, by typing.', outcome.key));
+
+      expect(await ok(['shared-list'])).toEqual(waits ? ['quick-add', 'live-updates', 'offline-ticks'] : []);
+      expect(h.ledger.listJobAmendments(base.id)).toHaveLength(1);
+      const after = entriesByHeist(h);
+      for (const key of ['quick-add', 'live-updates', 'offline-ticks']) expect(after.get(key)!.id === before.get(key)!.id, key).toBe(!waits);
+      // Whatever waits on Shared list waits on the amended job itself.
+      for (const key of ['quick-add', 'live-updates']) expect(after.get(key)!.prerequisites, key).toContainEqual({ id: base.id, milestone: 'merged' });
+      if (waits) expect(h.pipeline.entry(before.get('shared-list')!.id)?.state).toBe('cancelled');
+      expect(await read()).toMatchObject({ handover: 'handed-over', unreadable: false, states: { 'live-updates': 'waiting', 'offline-ticks': 'waiting' } });
+
+      // The amended job merges: its heist reads merged, and what waited can start.
+      for (const status of ['working', 'in-review', 'merged'] as const) if (h.ledger.getJob(base.id)!.status !== status) h.ledger.setJobStatus(base.id, status);
+      expect(await read()).toMatchObject({ handover: 'handed-over', unreadable: false, merged: 1, states: { 'shared-list': 'merged', 'live-updates': 'queued', 'offline-ticks': 'waiting' } });
+    }
   });
 
   it('a raising heist whose job merges during the press is read again, as anything that moved in the queue (#817)', async () => {

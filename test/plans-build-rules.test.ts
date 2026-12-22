@@ -128,6 +128,17 @@ describe('each heist\'s tick', () => {
     expect(approvalEffect(ordinary, new Set(['shared-list']), false).moved).toEqual(['live-updates']);
   });
 
+  it('an amended heist whose earlier change still waits moves what waits on that change, or asks for it (#817)', () => {
+    const amended = { handover: 'changed', hasBase: true, amend: true, moves: ['live-updates'] } as const;
+    const effect = approvalEffect(factsOf(handedOver({ 'shared-list': amended })), new Set(['shared-list']), false);
+    expect([effect.refusal, effect.moved, effect.waits.get('shared-list')]).toEqual([null, ['live-updates'], []]);
+    const both = factsOf(handedOver({ 'shared-list': amended, 'live-updates': { handover: 'changed' } }));
+    expect(approvalEffect(both, new Set(['shared-list']), false).refusal).toEqual({
+      code: 'build_selection', heists: ['live-updates'],
+      words: 'Live updates waits on the earlier change to Shared list, which this approval replaces: tick Live updates too, so it waits on what the plan says now.',
+    });
+  });
+
   it('gives a dropped heist that started a take-out tick, off by default, never in the first ticks, and none once taken out or not started', () => {
     const dropped: DroppedStanding[] = [
       { key: 'sync', title: 'Sync', started: true, moves: [] },

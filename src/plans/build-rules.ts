@@ -65,7 +65,8 @@ export interface HeistStanding {
   readonly unknown: boolean;
   /** A held conflict heist changed in place (#693 phase 6): its change is
    * an amendment to the running job, so no follow-up waits on its base and
-   * what waits on it does not move. */
+   * what waits on that job does not move. What waits on an earlier change
+   * of it that still waits does: the amendment replaces that change (#817). */
   readonly amend?: boolean;
 }
 
@@ -453,11 +454,13 @@ export function approvalEffect(facts: BuildFacts, ticked: ReadonlySet<string>, c
   // What moves: queued work waiting on work that goes again or is taken
   // out, or on a dropped heist's work this approval cancels, near or far.
   const moved = new Set<string>();
-  const gone: { readonly key: string; readonly verb: string; readonly change?: true }[] = [
+  const gone: { readonly key: string; readonly verb: string; readonly change?: string }[] = [
     ...inOrder(new Set(tickedBuild)).filter((key) => tickKind(facts, key) !== 'build' && facts.standing.get(key)?.amend !== true).map((key) => ({ key, verb: 'hands over again' })),
+    // Changed, not started: its newest hand-over is a change still waiting.
+    ...tickedBuild.filter((key) => facts.standing.get(key)?.amend === true && handoverOf(facts, key) === 'changed').map((key) => ({ key, verb: 'replaces', change: 'the earlier change to ' })),
     ...facts.dropped.filter((heist) => !heist.started).map((heist) => ({ key: heist.key, verb: 'cancels' })),
     ...facts.dropped.filter((heist) => heist.started && takeOuts.includes(heist.key)).map((heist) => ({ key: heist.key, verb: 'takes out' })),
-    ...facts.dropped.filter((heist) => heist.changeWaits === true).map((heist) => ({ key: heist.key, verb: 'cancels', change: true as const })),
+    ...facts.dropped.filter((heist) => heist.changeWaits === true).map((heist) => ({ key: heist.key, verb: 'cancels', change: 'the change to ' })),
   ];
   for (const { key, verb, change } of gone) {
     const movers = byKey.has(key) ? moversOf(facts, key) : facts.dropped.find((heist) => heist.key === key)!.moves.filter((other) => byKey.has(other));
@@ -465,7 +468,7 @@ export function approvalEffect(facts: BuildFacts, ticked: ReadonlySet<string>, c
       if (ticked.has(mover) || moved.has(mover)) continue;
       if (!standsApproved(facts, mover)) {
         const name = byKey.get(mover)!.title;
-        const on = `${change === true ? 'the change to ' : ''}${byKey.get(key)?.title ?? facts.dropped.find((heist) => heist.key === key)!.title}`;
+        const on = `${change ?? ''}${byKey.get(key)?.title ?? facts.dropped.find((heist) => heist.key === key)!.title}`;
         const why = cannot(mover);
         return refuse(why === null
           ? `${name} waits on ${on}, which this approval ${verb}: tick ${name} too, so it waits on what the plan says now.`
