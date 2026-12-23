@@ -1127,6 +1127,7 @@ export class ChatView {
         this.splitStreamAtMessage();
         const card = this.drawings.card(frame);
         this.log.append(card);
+        this.followGrowth(card, live);
         if (at !== null) {
           this.timeline.mark(card, at, this.activeTool !== null);
           this.timeline.stamp(card, 'gru', at);
@@ -1421,6 +1422,15 @@ export class ChatView {
       cancelAnimationFrame(this.settleFrame);
       this.settleFrame = null;
     }
+  }
+
+  /** A drawing is read after its card is in place, and the card grows then:
+   * a log at its end stays there, with nothing left below unsaid (#825). */
+  private followGrowth(card: HTMLElement, live: boolean): void {
+    if (typeof ResizeObserver !== 'function') return;
+    new ResizeObserver(() => {
+      if (this.stickToBottom && card.isConnected) this.scrollToEnd(live ? 'auto' : 'instant');
+    }).observe(card);
   }
 
   /** Programmatic scroll to the bottom; always re-engages. A log that has

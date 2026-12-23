@@ -419,6 +419,8 @@ export class PlanRoomView {
   private readonly talkUnreadWords: HTMLElement;
   /** The shown plan's conversation is on screen: a reply after this is new. */
   private logDrawn = false;
+  /** Whether the log had a box when its size was last looked at. */
+  private logHadBox = false;
   private lastLogScrollTop = 0;
   private readonly logEmpty: HTMLElement;
   /** Her live words: outside the log, so they are not read out word by
@@ -2374,6 +2376,7 @@ export class PlanRoomView {
         void this.fillOwnerMedia(message, node);
       }
     }
+    if (message.media !== undefined || (message.pictures?.length ?? 0) > 0) this.followGrowth(node, this.logDrawn);
     return node;
   }
 
@@ -2390,6 +2393,15 @@ export class PlanRoomView {
     if (media.name !== null) caption.append(` · ${media.name}`);
     figure.append(box, caption);
     return figure;
+  }
+
+  /** A picture or clip is read after its message is in place, and the message
+   * grows then: a log at its end stays there (#825). */
+  private followGrowth(message: HTMLElement, live: boolean): void {
+    if (typeof ResizeObserver !== 'function') return;
+    new ResizeObserver(() => {
+      if (this.stickToBottom && this.scroller.clientHeight > 0 && message.isConnected) this.scrollToEnd(live ? 'auto' : 'instant');
+    }).observe(message);
   }
 
   private async fillOwnerMedia(message: PlanMessageJson, node: HTMLElement): Promise<void> {
@@ -3335,8 +3347,12 @@ export class PlanRoomView {
    * never scrolled to it); one who scrolled up keeps their place, with
    * ↓ Latest when there is more below. */
   private onLogResize(): void {
-    if (this.scroller.clientHeight === 0) return;
-    if (this.stickToBottom) this.scrollToEnd('instant');
+    const shown = !this.logHadBox;
+    this.logHadBox = this.scroller.clientHeight > 0;
+    if (!this.logHadBox) return;
+    // Only a log just shown goes there at once: a sent message empties the
+    // composer, the log's box grows, and that message still glides in.
+    if (this.stickToBottom) this.scrollToEnd(shown ? 'instant' : 'auto');
     else this.showJump();
   }
 

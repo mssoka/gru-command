@@ -68,7 +68,8 @@ test('PLAN → BUILD: Gru\'s chat opens at its last message', async ({ page }) =
   await openedAtEnd(page);
 });
 
-test('BUILD → PLAN: Margo\'s chat opens at its last message', async ({ page }) => {
+/** A plan whose chat with Margo is taller than the log. */
+async function longPlan(page: Page): Promise<void> {
   await pair(page);
   await page.goto('/plan');
   await page.locator('#plan-new-name').fill('Pantry');
@@ -80,10 +81,72 @@ test('BUILD → PLAN: Margo\'s chat opens at its last message', async ({ page })
     await expect(page.locator('.plan-talk__msgs .plan-msg--owner', { hasText: name })).toBeVisible();
     await expect(page.locator('#plan-turn')).toHaveText('ready');
   }
+}
+
+/** How far a log rests from its end. */
+const fromEnd = (page: Page, selector: string): Promise<number> =>
+  page.locator(selector).evaluate((log) => log.scrollHeight - log.clientHeight - log.scrollTop);
+
+test('BUILD → PLAN: Margo\'s chat opens at its last message', async ({ page }) => {
+  await longPlan(page);
   const plan = page.url();
   await page.goto('/');
   await watchLog(page, '.plan-talk__log');
   await page.goto(plan);
   await expect(page.locator('.plan-talk__msgs .plan-msg--owner', { hasText: 'second' })).toBeAttached();
   await openedAtEnd(page);
+});
+
+test('a drawing at the end of Gru\'s chat is in view on a load, though it is read later', async ({ page }) => {
+  await pair(page);
+  await expect(page.locator('#chat-new')).toBeEnabled();
+  await page.locator('#chat-input').fill(`first ${LONG}`);
+  await page.locator('#chat-send').click();
+  await expect(page.locator('#chat-log .msg--gru', { hasText: 'You said: "first' })).toBeVisible();
+  await expect(page.locator('#chat-log .msg--streaming')).toHaveCount(0);
+  expect((await page.request.post(`${MOCK_BASE}/__explainer`, { headers: AUTH, data: {} })).ok()).toBe(true);
+  await expect(page.locator('#chat-log .gru-card .plan-flow__svg')).toBeVisible();
+  await page.reload();
+  await expect(page.locator('#chat-log .gru-card .plan-flow__svg')).toBeVisible();
+  await expect.poll(() => fromEnd(page, '#chat-log')).toBeLessThanOrEqual(2);
+});
+
+test('a picture at the end of Margo\'s chat is in view on a load, though it is read later', async ({ page }) => {
+  await longPlan(page);
+  const png = await page.evaluate(() => {
+    const canvas = document.createElement('canvas');
+    canvas.width = 600;
+    canvas.height = 500;
+    canvas.getContext('2d')!.fillRect(0, 0, 600, 500);
+    return canvas.toDataURL('image/png').split(',')[1]!;
+  });
+  await page.locator('#plan-compose input[type="file"]').setInputFiles({ name: 'shelf.png', mimeType: 'image/png', buffer: Buffer.from(png, 'base64') });
+  await page.locator('#plan-input').fill('The shelf');
+  await page.locator('#plan-send').click();
+  const picture = page.locator('.plan-msg__media-img');
+  await expect(picture).toBeVisible();
+  await expect(page.locator('#plan-turn')).toHaveText('ready');
+  await page.reload();
+  await expect(picture).toBeVisible();
+  await expect.poll(() => picture.evaluate((image: HTMLImageElement) => image.naturalHeight)).toBe(500);
+  await expect.poll(() => fromEnd(page, '.plan-talk__log')).toBeLessThanOrEqual(2);
+});
+
+test('a message of several lines still glides into Margo\'s chat, though sending it shrinks the box it was typed in', async ({ page }) => {
+  await longPlan(page);
+  await expect.poll(() => fromEnd(page, '.plan-talk__log')).toBeLessThanOrEqual(2);
+  await page.locator('#plan-input').fill('one\ntwo\nthree\nfour\nfive');
+  await expect.poll(() => fromEnd(page, '.plan-talk__log')).toBeLessThanOrEqual(2);
+  await page.evaluate(() => {
+    const log = document.querySelector('.plan-talk__log')!;
+    const tops = new Set<number>();
+    (window as unknown as { tops: Set<number> }).tops = tops;
+    const look = (): void => { tops.add(Math.round(log.scrollTop)); requestAnimationFrame(look); };
+    look();
+  });
+  await page.locator('#plan-send').click();
+  await expect(page.locator('.plan-talk__msgs .plan-msg--owner', { hasText: 'five' })).toBeVisible();
+  await expect.poll(() => fromEnd(page, '.plan-talk__log')).toBeLessThanOrEqual(2);
+  // A jump has a place or two; a glide has one for nearly every frame.
+  expect(await page.evaluate(() => (window as unknown as { tops: Set<number> }).tops.size)).toBeGreaterThan(5);
 });
