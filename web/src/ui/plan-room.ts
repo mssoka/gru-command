@@ -419,6 +419,8 @@ export class PlanRoomView {
   private readonly talkUnreadWords: HTMLElement;
   /** The shown plan's conversation is on screen: a reply after this is new. */
   private logDrawn = false;
+  /** Whether the log had a box when its size was last looked at. */
+  private logHadBox = false;
   private lastLogScrollTop = 0;
   private readonly logEmpty: HTMLElement;
   /** Her live words: outside the log, so they are not read out word by
@@ -2331,7 +2333,8 @@ export class PlanRoomView {
       at.remove();
       at = next;
     }
-    if (this.stickToBottom) this.scrollToEnd();
+    // A plan's first messages open at the last one; later ones glide in.
+    if (this.stickToBottom) this.scrollToEnd(this.logDrawn ? 'auto' : 'instant');
     else this.showJump();
     // A reply that lands while a phone shows the Blueprint is counted on the
     // Margo switch; what she said before the plan was shown is not new.
@@ -2373,6 +2376,7 @@ export class PlanRoomView {
         void this.fillOwnerMedia(message, node);
       }
     }
+    if (message.media !== undefined || (message.pictures?.length ?? 0) > 0) this.followGrowth(node, this.logDrawn);
     return node;
   }
 
@@ -2389,6 +2393,15 @@ export class PlanRoomView {
     if (media.name !== null) caption.append(` · ${media.name}`);
     figure.append(box, caption);
     return figure;
+  }
+
+  /** A picture or clip is read after its message is in place, and the message
+   * grows then: a log at its end stays there (#825). */
+  private followGrowth(message: HTMLElement, live: boolean): void {
+    if (typeof ResizeObserver !== 'function') return;
+    new ResizeObserver(() => {
+      if (this.stickToBottom && this.scroller.clientHeight > 0 && message.isConnected) this.scrollToEnd(live ? 'auto' : 'instant');
+    }).observe(message);
   }
 
   private async fillOwnerMedia(message: PlanMessageJson, node: HTMLElement): Promise<void> {
@@ -3334,8 +3347,12 @@ export class PlanRoomView {
    * never scrolled to it); one who scrolled up keeps their place, with
    * ↓ Latest when there is more below. */
   private onLogResize(): void {
-    if (this.scroller.clientHeight === 0) return;
-    if (this.stickToBottom) this.scrollToEnd();
+    const shown = !this.logHadBox;
+    this.logHadBox = this.scroller.clientHeight > 0;
+    if (!this.logHadBox) return;
+    // Only a log just shown goes there at once: a sent message empties the
+    // composer, the log's box grows, and that message still glides in.
+    if (this.stickToBottom) this.scrollToEnd(shown ? 'instant' : 'auto');
     else this.showJump();
   }
 
@@ -3343,9 +3360,12 @@ export class PlanRoomView {
     this.jumpRow.hidden = this.stickToBottom || this.scroller.scrollHeight <= this.scroller.clientHeight;
   }
 
-  private scrollToEnd(): void {
+  /** To the last message; at once (`instant`) for a log just drawn or shown,
+   * which the log's smooth scroll would run through from the top (#825). */
+  private scrollToEnd(behavior: 'instant' | 'auto' = 'auto'): void {
     this.setStuck(true);
-    this.scroller.scrollTop = this.scroller.scrollHeight;
+    if (behavior === 'instant') this.scroller.scrollTo({ top: this.scroller.scrollHeight, behavior });
+    else this.scroller.scrollTop = this.scroller.scrollHeight;
     this.jumpRow.hidden = true;
   }
 

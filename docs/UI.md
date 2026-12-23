@@ -875,7 +875,10 @@ whose card types the client uses too.
   auto-grow; a send empties the box only of what it sent, so words typed
   while it was out stay), attachment chips above the input, and stick-to-bottom with
   **↓ Latest** while the reader is in history (kept when a phone's switch
-  shows the log again or its box changes size). At 1100px and wider the
+  shows the log again or its box changes size). Both chats open at their
+  last message at once on a page load, so a BUILD ↔ PLAN switch never runs
+  through the history; only later messages and **↓ Latest** glide (#825).
+  At 1100px and wider the
   page is BUILD's cockpit layout (owner 2026-12-20): Margo's pane is
   BUILD's chat pane, pinned on the left under the bar at the window's
   height, then BUILD's drag boundary (`#plan-splitter`, the
