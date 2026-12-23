@@ -29,6 +29,10 @@ async function watchLog(page: Page, selector: string): Promise<void> {
   }, selector);
 }
 
+/** The last line may still settle by less than its own height (a time, a
+ * status line). */
+const A_LINE = 40;
+
 /** The log rests at its end, and every frame found it at its top (not filled
  * yet) or at an end it had: the history may arrive in two parts, and the log
  * then goes to the end of each. A glide stands at places that never were one. */
@@ -38,7 +42,7 @@ async function openedAtEnd(page: Page): Promise<void> {
   const last = seen.at(-1)!;
   expect(last.end - last.top, 'rests at the last message').toBeLessThanOrEqual(2);
   const ends = seen.map(({ end }) => end);
-  const between = new Set(seen.map(({ top }) => top).filter((top) => top > 2 && !ends.some((end) => Math.abs(end - top) <= 2)).map(Math.round));
+  const between = new Set(seen.map(({ top }) => top).filter((top) => top > 2 && !ends.some((end) => Math.abs(end - top) <= A_LINE)).map(Math.round));
   expect([...between], 'places passed on the way').toEqual([]);
 }
 
