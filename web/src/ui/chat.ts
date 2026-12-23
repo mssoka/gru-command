@@ -412,7 +412,7 @@ export class ChatView {
     this.replyStartedAt = prior.replyStartedAt;
     this.renderUnread();
     this.pendingResetView = null;
-    this.scrollToEnd();
+    this.scrollToEnd('instant');
   }
 
   setControlsConnected(connected: boolean): void {
@@ -872,7 +872,7 @@ export class ChatView {
   /** Hand the composer focus (the FAB/rail expanding the console pane). */
   focusComposer(): void {
     this.input.focus();
-    this.scrollToEnd();
+    this.scrollToEnd('instant');
   }
 
   /** Console (v5): the pane collapsed to its slim rail. Unread counting
@@ -897,7 +897,7 @@ export class ChatView {
     this.scrim.hidden = !open;
     if (open) {
       this.clearUnread();
-      this.scrollToEnd();
+      this.scrollToEnd('instant');
     }
   }
 
@@ -1412,7 +1412,7 @@ export class ChatView {
     this.cancelSettleScroll();
     this.settleFrame = requestAnimationFrame(() => {
       this.settleFrame = null;
-      if (this.stickToBottom) this.scrollToEnd();
+      if (this.stickToBottom) this.scrollToEnd('instant');
     });
   }
 
@@ -1423,10 +1423,14 @@ export class ChatView {
     }
   }
 
-  /** Programmatic scroll to the bottom; always re-engages. */
-  private scrollToEnd(): void {
+  /** Programmatic scroll to the bottom; always re-engages. A log that has
+   * just been filled or shown goes there at once (`instant`): BUILD and PLAN
+   * are separate pages, so the log's smooth scroll would run through the
+   * whole history on every switch (#825). */
+  private scrollToEnd(behavior: 'instant' | 'auto' = 'auto'): void {
     this.setStuck(true);
-    this.log.scrollTop = this.log.scrollHeight;
+    if (behavior === 'instant') this.log.scrollTo({ top: this.log.scrollHeight, behavior });
+    else this.log.scrollTop = this.log.scrollHeight;
   }
 }
 

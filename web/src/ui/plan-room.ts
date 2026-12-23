@@ -2331,7 +2331,8 @@ export class PlanRoomView {
       at.remove();
       at = next;
     }
-    if (this.stickToBottom) this.scrollToEnd();
+    // A plan's first messages open at the last one; later ones glide in.
+    if (this.stickToBottom) this.scrollToEnd(this.logDrawn ? 'auto' : 'instant');
     else this.showJump();
     // A reply that lands while a phone shows the Blueprint is counted on the
     // Margo switch; what she said before the plan was shown is not new.
@@ -3335,7 +3336,7 @@ export class PlanRoomView {
    * ↓ Latest when there is more below. */
   private onLogResize(): void {
     if (this.scroller.clientHeight === 0) return;
-    if (this.stickToBottom) this.scrollToEnd();
+    if (this.stickToBottom) this.scrollToEnd('instant');
     else this.showJump();
   }
 
@@ -3343,9 +3344,12 @@ export class PlanRoomView {
     this.jumpRow.hidden = this.stickToBottom || this.scroller.scrollHeight <= this.scroller.clientHeight;
   }
 
-  private scrollToEnd(): void {
+  /** To the last message; at once (`instant`) for a log just drawn or shown,
+   * which the log's smooth scroll would run through from the top (#825). */
+  private scrollToEnd(behavior: 'instant' | 'auto' = 'auto'): void {
     this.setStuck(true);
-    this.scroller.scrollTop = this.scroller.scrollHeight;
+    if (behavior === 'instant') this.scroller.scrollTo({ top: this.scroller.scrollHeight, behavior });
+    else this.scroller.scrollTop = this.scroller.scrollHeight;
     this.jumpRow.hidden = true;
   }
 

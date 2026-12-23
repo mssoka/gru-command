@@ -127,8 +127,9 @@ export default defineConfig({
       // The Break Room's daily card (owner rulings 2026-12-19): the mock's
       // break-room board mode, GIPHY routed in the browser (no live call);
       // and BUILD's one scrollbar with a busy crew rail (2026-12-20).
+      // And each room's chat opening at its last message (#825).
       name: 'break-room',
-      testMatch: ['break-room.spec.ts', 'rail-scroll.spec.ts', 'for-you-focus-scroll.spec.ts'],
+      testMatch: ['break-room.spec.ts', 'rail-scroll.spec.ts', 'for-you-focus-scroll.spec.ts', 'chat-opens-at-end.spec.ts'],
       use: { baseURL: `http://localhost:${PREVIEW_PORT}` },
     },
     {
