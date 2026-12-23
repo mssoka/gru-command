@@ -4,7 +4,7 @@ import { AUTH, MOCK_BASE, pair } from './break-room-fixture.js';
 /**
  * Switching between BUILD and PLAN loads a page, and each room's chat opens
  * at its last message (#825): the log is never seen part way through its
- * history on the way there. Every position the log is painted at is kept,
+ * history on the way there. Where the log stands is read
  * frame by frame, from the page's first script on.
  */
 
@@ -29,14 +29,17 @@ async function watchLog(page: Page, selector: string): Promise<void> {
   }, selector);
 }
 
-/** The log rests at its end, and was never painted gliding towards it: at
- * most the frame it was filled in and the next stand elsewhere. */
+/** The last line may still settle by its own height as the page's font and
+ * the message's time arrive; a glide passes places far above that. */
+const A_LINE = 40;
+
+/** The log rests at its end, and no frame found it between its top and there. */
 async function openedAtEnd(page: Page): Promise<void> {
   await page.waitForFunction(() => (window as unknown as { logSeen: unknown[] }).logSeen.length > 40);
   const seen = await page.evaluate(() => (window as unknown as { logSeen: Seen[] }).logSeen);
   const last = seen.at(-1)!;
   expect(last.end - last.top, 'rests at the last message').toBeLessThanOrEqual(2);
-  const between = new Set(seen.filter(({ top, end }) => top > 2 && end - top > 2).map(({ top }) => Math.round(top)));
+  const between = new Set(seen.filter(({ top, end }) => top > 2 && end - top > A_LINE).map(({ top }) => Math.round(top)));
   expect([...between], 'places passed on the way').toEqual([]);
 }
 
