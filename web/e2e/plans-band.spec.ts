@@ -77,7 +77,7 @@ test('Margo asks: one FOR YOU row for the plan and its stage in PLANS; Open the 
   await expect(band).toHaveAttribute('data-stage', 'decide');
   await expect(band.locator('[aria-current="step"]')).toHaveText('Decide · 2, 2 for you');
   await expect(band.locator('[data-step="shape"]')).toHaveText('Shape, drafting');
-  await expect(plans.getByRole('link', { name: 'All plans' })).toHaveAttribute('href', '/plan');
+  await expect(plans.getByRole('link', { name: 'All plans' })).toHaveAttribute('href', '/plan?all=1');
   // The section nav jumps to the band, between FOR YOU and IN FLIGHT.
   const navIds = page.locator('#board-nav .board-nav__link');
   await expect(navIds.nth(1)).toHaveAttribute('data-nav', 'plans');

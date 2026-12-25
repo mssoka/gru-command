@@ -128,7 +128,7 @@ describe('the PLANS band', () => {
     expect(pantry?.querySelector('ol')?.getAttribute('aria-label')).toBe('Where Pantry Pal stands');
     const all = band().querySelector<HTMLAnchorElement>('.board-plans__all');
     expect(all?.textContent).toBe('All plans');
-    expect(all?.getAttribute('href')).toBe('/plan');
+    expect(all?.getAttribute('href')).toBe('/plan?all=1');
     expect(band().querySelector('.board-plans__more')?.textContent).toBe('+2 more');
   });
 
@@ -280,7 +280,7 @@ describe('the PLANS band', () => {
     // shortcut strip orders it; the pill is the way to All plans.
     expect(folded()).toEqual(['plans', 'in-flight', 'pipeline', 'for-gru', 'settled', 'cold']);
     const empty = pill()!;
-    expect(empty.getAttribute('href')).toBe('/plan');
+    expect(empty.getAttribute('href')).toBe('/plan?all=1');
     expect(empty.dataset.empty).toBe('true');
     expect(empty.dataset.unknown).toBe('false');
     expect(empty.querySelector('.board-folded__label')?.textContent).toBe('PLANS');
@@ -304,7 +304,7 @@ describe('the PLANS band', () => {
     const line = band().querySelector<HTMLElement>('.board-plans__unreadable');
     expect(line?.getAttribute('role')).toBe('status');
     expect(line?.textContent).toBe('The plans could not be read, so questions from Margo may be waiting. Open them in the Plan room.All plans');
-    expect(line?.querySelector('a')?.getAttribute('href')).toBe('/plan');
+    expect(line?.querySelector('a')?.getAttribute('href')).toBe('/plan?all=1');
     expect(rows()).toHaveLength(0);
     view.render(snapshot([plan('one')]));
     expect(band().dataset.state).toBe('listed');
@@ -443,7 +443,7 @@ describe('a done plan settles, then goes cold, by itself (owner 2026-12-20)', ()
     expect(empty.querySelector('.board-folded__count')?.textContent).toBe('0');
     expect(empty.querySelector('.board-folded__reason')?.textContent).toBe('nothing in motion · 2 cold · All plans');
     expect(empty.getAttribute('aria-label')).toBe('PLANS 0, nothing in motion · 2 cold · All plans');
-    expect(empty.getAttribute('href')).toBe('/plan');
+    expect(empty.getAttribute('href')).toBe('/plan?all=1');
     const link = document.querySelector<HTMLAnchorElement>('#board-nav .board-nav__link[data-nav="plans"]')!;
     expect([link.textContent, link.getAttribute('href'), link.title]).toEqual(['Plans0', '#board-plans-folded', 'Plans: 0 — jump to section']);
     // Margo drafts a change to Physio: in flight again, nothing stored.

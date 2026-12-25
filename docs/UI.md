@@ -830,12 +830,15 @@ plan on screen and only opens its stream. The view is `web/src/ui/plan-room.ts`,
 name) is the one constant `PLANNER_NAME` in `web/src/lib/plan-deck.ts`,
 whose card types the client uses too.
 
-- **Plan picker** (top bar) — every plan, the most recently changed
-  first, with what waits on the owner. The list is read when the room
-  starts, when the picker opens (a press, or the focus), and after a plan
+- **Plan menu** (top bar) — the live plans, the one on screen, a search
+  over every plan from 8 plans on, and **All plans** (`/plan?all=1`), the
+  page that lists every one with a search and filters
+  ([PLAN-ROOM.md](./PLAN-ROOM.md)). Arrow keys walk it; Escape or a press
+  outside puts it away. The list is read when the room
+  starts, when the menu or All plans opens, and after a plan
   is started or archived, never on a `plan` event; the plan shown is named
   as its own reads have it, its count from its open cards. A list read
-  that fails says so in the notice and leaves the picker as it was.
+  that fails says so in the notice and leaves the menu as it was.
   **+ New plan** opens the form
   (a name and, optionally, one of the managed repositories, read from the
   board's repository overview). With no plans the form is the page, a

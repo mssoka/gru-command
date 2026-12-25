@@ -45,10 +45,11 @@ import { PlanPictureShelf } from './plan-pictures.js';
 import { mountPlanStageStrip, planStageRows, type PlanStageStrip } from './plan-stage-strip.js';
 import { PlanChapters, chapterOfPlace, openingChapter, type ChapterDot, type ChapterKey } from './plan-chapters.js';
 import { PlanForYouBand } from './plan-for-you.js';
+import { PlanAllPage, PlanMenu } from './plan-list.js';
 import { PlanStandingBand } from './plan-standing.js';
 import { allMergedOffer, buildingWords, foldsByItself, heistsToApprove, planStanding, standingFoldKey, standingWords, type PlanStandingView } from '../lib/plan-standing.js';
 import { approvalAnswerWords, approvalLeavesSome, firstWithoutRow, pickerCountWords, planOwnerRows, roomCounts, type RoomCounts } from '../lib/plan-for-you.js';
-import { PLAN_GROUP_LABELS, PLAN_GROUP_ORDER, planGroup, type PlanGroup } from '../lib/plan-band.js';
+import { planListEntries } from '../lib/plan-list.js';
 import { liveOwnerRows, type OwnerRow } from '../lib/owner-band.js';
 import { confirmModal } from './modal.js';
 import { ChatTimeline } from './chat-timeline.js';
@@ -100,6 +101,9 @@ export interface PlanRoomRouter {
   /** The plan id the address names, or null for `/plan`. */
   current(): string | null;
   go(planId: string, replace: boolean): void;
+  /** Whether the address asks for All plans (`/plan?all=1`). */
+  all(): boolean;
+  goAll(): void;
   /** Back and forward. */
   listen(onChange: () => void): void;
 }
@@ -369,7 +373,9 @@ export class PlanRoomView {
   private readonly stuckReadMs: number;
 
   // Top bar
-  private readonly pickerSelect: HTMLSelectElement;
+  private readonly menu: PlanMenu;
+  /** Every plan (`/plan?all=1`), in the room's place. */
+  private readonly allPage: PlanAllPage;
   private readonly newButton: HTMLButtonElement;
   // Room
   private readonly notice: HTMLElement;
@@ -652,26 +658,31 @@ export class PlanRoomView {
     this.onCounts = options.onCounts ?? null;
 
     // ── Top bar: the picker and "New plan".
-    this.pickerSelect = el('select', 'pp-input plan-picker__select');
-    this.pickerSelect.id = 'plan-picker';
-    this.pickerSelect.setAttribute('aria-label', 'Plan');
-    // Opened (a press, or the focus from the keyboard): the list is read
-    // again for the other plans' news, one read at a time.
-    this.pickerSelect.addEventListener('pointerdown', () => void this.readPlans());
-    this.pickerSelect.addEventListener('focus', () => void this.readPlans());
-    this.pickerSelect.addEventListener('change', () => {
-      const id = this.pickerSelect.value;
-      if (id !== '' && id !== this.planId) {
-        this.router.go(id, false);
-        void this.show(id);
-      }
+    const pick = (planId: string): void => {
+      if (planId === this.planId) return;
+      this.router.go(planId, false);
+      void this.show(planId);
+    };
+    // Opened: the list is read again for the other plans' news, one read at
+    // a time.
+    this.menu = new PlanMenu({
+      onOpen: () => void this.readPlans(),
+      onPick: pick,
+      onAll: () => {
+        this.router.goAll();
+        this.showAll();
+      },
+    }, this.outside.signal);
+    this.allPage = new PlanAllPage((planId) => {
+      pick(planId);
+      // The row pressed is gone with the page.
+      this.menu.focus();
     });
     this.newButton = el('button', 'pp-btn pp-btn--secondary plan-picker__new', '+ New plan');
     this.newButton.type = 'button';
     this.newButton.id = 'plan-new';
     this.newButton.addEventListener('click', () => this.openNewForm());
-    options.pickerRoot.replaceChildren(this.pickerSelect, this.newButton);
-    this.pickerSelect.hidden = true;
+    options.pickerRoot.replaceChildren(this.menu.root, this.newButton);
 
     // ── Notices (a refused plan, an archived one, a lost connection).
     this.notice = el('div', 'plan-room__notice');
@@ -1058,16 +1069,20 @@ export class PlanRoomView {
       },
     });
 
-    options.root.replaceChildren(this.notice, this.newForm, this.viewSwitch, this.panes, this.deckLayer, this.newDialog);
+    options.root.replaceChildren(this.notice, this.newForm, this.allPage.root, this.viewSwitch, this.panes, this.deckLayer, this.newDialog);
     this.placeBand();
     this.router.listen(() => {
+      if (this.router.all()) {
+        if (this.allPage.root.hidden) this.showAll();
+        return;
+      }
       const id = this.router.current();
       if (id !== null && id !== this.planId) void this.show(id);
     });
   }
 
-  /** Read the plans and show the one the address names, or the last one
-   * this browser showed, or the newest. */
+  /** Read the plans and show the one the address names, or All plans when
+   * it asks for them, or the last one this browser showed, or the newest. */
   async start(): Promise<void> {
     const generation = this.generation;
     let plans: readonly PlanSummaryJson[];
@@ -1088,6 +1103,10 @@ export class PlanRoomView {
     const named = this.router.current();
     if (named !== null) {
       await this.show(named);
+      return;
+    }
+    if (this.router.all() && this.plans.length > 0) {
+      this.showAll();
       return;
     }
     const last = this.storage.getItem(LAST_PLAN_KEY);
@@ -1149,6 +1168,7 @@ export class PlanRoomView {
       void again();
       return;
     }
+    if (!this.allPage.root.hidden) void this.readPlans();
     if (this.planId === null || this.view === null) return;
     this.endStream();
     this.reconnectAttempt = 1;
@@ -1183,6 +1203,29 @@ export class PlanRoomView {
   // ------------------------------------------------------------------
 
   async show(planId: string): Promise<void> {
+    this.allPage.hide();
+    delete this.roomRoot.dataset['page'];
+    const generation = this.turnTo(planId);
+    await this.firstRead(planId, generation);
+  }
+
+  /** Every plan, in the room's place: the plan that was shown is let go. */
+  private showAll(): void {
+    this.turnTo(null);
+    this.panes.hidden = true;
+    this.placeBand();
+    this.viewSwitch.hidden = true;
+    this.drawForYou();
+    this.roomRoot.dataset['page'] = 'all';
+    this.allPage.show();
+    this.renderPicker();
+    document.title = 'All plans · Plan room';
+    void this.readPlans();
+  }
+
+  /** Let the plan shown go and turn to `planId`, not read yet, or to none
+   * (All plans); the generation its reads belong to. */
+  private turnTo(planId: string | null): number {
     const generation = ++this.generation;
     // The deck the address asked for is that plan's only.
     if (planId !== this.deckFor) this.deckFor = null;
@@ -1225,7 +1268,7 @@ export class PlanRoomView {
     // The last plan's Blueprint parts are let go; this plan's are made
     // when it is read.
     this.renderBlueprint();
-    await this.firstRead(planId, generation);
+    return generation;
   }
 
   /** The shown plan's first read; a failed one is tried again. */
@@ -2220,61 +2263,26 @@ export class PlanRoomView {
     this.say(this.drawFailedNotice);
   }
 
+  /** The header's menu and All plans: one reading of the plans for both. */
   private renderPicker(): void {
     // The plan shown is named as its own reads have it: the list is read
-    // only when the picker opens. The counts are FOR YOU's. The plans are
-    // grouped as BUILD's bands are (plan-band.ts): Needs you, In progress,
-    // Settled, Cold, then Archived, leaving out a group with none.
-    const shownView = this.view !== null && this.view.plan.id === this.planId ? this.view : null;
-    const now = Date.now();
-    const groups = new Map<PlanGroup, HTMLOptionElement[]>();
-    const put = (group: PlanGroup, option: HTMLOptionElement): void => {
-      groups.set(group, [...(groups.get(group) ?? []), option]);
-    };
-    for (const listed of this.plans) {
-      const plan = shownView !== null && listed.id === shownView.plan.id
-        ? { ...listed, name: shownView.plan.name, status: shownView.plan.status }
-        : listed;
-      // Its count is FOR YOU's, from BUILD's rows: the same as the band's.
-      const count = this.pickerCounts.get(plan.id);
-      const said = plan.status === 'archived' ? ' · archived' : pickerCountWords(count, this.ownerRowsNow !== null);
-      const option = el('option', '', `${plan.name}${said}`);
-      option.value = plan.id;
-      put(planGroup(plan, { forYou: count ?? 0, now }), option);
-    }
-    let shown = this.planId !== null && this.plans.some((plan) => plan.id === this.planId);
-    if (this.planId !== null && !shown && this.view?.plan.id === this.planId) {
-      // Shown but not listed yet (just started): it is real, so it is named,
-      // first of the plans in progress.
-      const option = el('option', '', this.view.plan.name);
-      option.value = this.planId;
-      const group: PlanGroup = this.view.plan.status === 'archived' ? 'archived' : 'in-flight';
-      groups.set(group, [option, ...(groups.get(group) ?? [])]);
-      shown = true;
-    }
-    const nodes: (HTMLOptionElement | HTMLOptGroupElement)[] = PLAN_GROUP_ORDER.flatMap((group) => {
-      const options = groups.get(group) ?? [];
-      if (options.length === 0) return [];
-      const optgroup = el('optgroup');
-      optgroup.label = PLAN_GROUP_LABELS[group];
-      optgroup.append(...options);
-      return [optgroup];
-    });
-    if (this.planId !== null && !shown && nodes.length > 0) {
-      // A plan that is not here is never listed: the picker asks for one.
-      const pick = el('option', '', 'Pick a plan');
-      pick.value = '';
-      pick.disabled = true;
-      nodes.unshift(pick);
-    }
-    // Drawn again only when it changed: a list open on screen is left alone.
-    const said = (list: readonly HTMLOptionElement[]): string => JSON.stringify(list.map((option) => [
-      option.parentElement?.tagName === 'OPTGROUP' ? (option.parentElement as HTMLOptGroupElement).label : '', option.value, option.textContent, option.disabled,
-    ]));
-    const options = nodes.flatMap((node) => (node instanceof HTMLOptionElement ? [node] : [...node.querySelectorAll('option')]));
-    if (said(options) !== said([...this.pickerSelect.querySelectorAll('option')])) this.pickerSelect.replaceChildren(...nodes);
-    this.pickerSelect.hidden = options.length === 0;
-    this.pickerSelect.value = shown && this.planId !== null ? this.planId : '';
+    // only when the menu or All plans opens. The counts are FOR YOU's.
+    const shown = this.view !== null && this.view.plan.id === this.planId ? this.view : null;
+    const listed = this.plans.map((plan) => (shown !== null && plan.id === shown.plan.id
+      ? { ...plan, name: shown.plan.name, status: shown.plan.status }
+      : plan));
+    // Shown but not listed yet (just started): it is real, so it is first.
+    const plans = shown !== null && !listed.some((plan) => plan.id === shown.plan.id)
+      ? [{ ...shown.plan, openQuestions: 0, oldestWaitingAt: null, shape: null }, ...listed]
+      : listed;
+    const entries = planListEntries(plans, { forYou: this.pickerCounts, now: Date.now() });
+    const current = entries.find((entry) => entry.id === this.planId) ?? null;
+    // A plan that is not here is never named: the menu asks for one.
+    const words = current === null
+      ? this.planId === null && !this.allPage.root.hidden ? 'All plans' : 'Pick a plan'
+      : `${current.name}${current.group === 'archived' ? ' · archived' : pickerCountWords(this.pickerCounts.get(current.id), this.ownerRowsNow !== null)}`;
+    this.menu.update({ entries, currentId: current?.id ?? null, words });
+    this.allPage.update(entries);
   }
 
   private renderPlan(): void {

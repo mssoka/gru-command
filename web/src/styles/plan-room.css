@@ -18,17 +18,101 @@
   flex: 0 1 auto;
 }
 
-/* 320px, not a share of the picker: the bar's line breaking reads the
-   picker at its widest, and a share of a width not yet known would let a
-   long plan name claim its full length there and push the picker (and the
-   theme toggle after it) off the tabs' row. Below 1024px the picker has a
-   row of its own, wider than this; on a phone the select takes the row. */
-.plan-picker__select {
-  min-width: 0;
-  max-width: 320px;
+/* The plan menu (owner 2026-12-25). 320px, not a share of the picker: the
+   bar's line breaking reads the picker at its widest, and a share of a
+   width not yet known would let a long plan name claim its full length
+   there and push the picker (and the theme toggle after it) off the tabs'
+   row. Below 1024px the picker has a row of its own, wider than this. */
+.plan-menu { position: relative; min-width: 0; max-width: 320px; }
+.plan-menu__button {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  box-sizing: border-box;
+  max-width: 100%;
   padding: 7px 12px;
   font-weight: 800;
+  text-align: left;
+  cursor: pointer;
 }
+.plan-menu__words { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.plan-menu__chevron {
+  flex: none;
+  width: 7px;
+  height: 7px;
+  margin: -4px 2px 0;
+  border: solid currentColor;
+  border-width: 0 2.5px 2.5px 0;
+  transform: rotate(45deg);
+}
+.plan-menu__panel {
+  position: absolute;
+  top: calc(100% + 8px);
+  left: 0;
+  z-index: 1;
+  box-sizing: border-box;
+  width: 400px;
+  max-height: calc(100vh - var(--chrome-h, 72px) - 16px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 10px;
+  border: var(--outline);
+  border-radius: var(--radius-md);
+  background: var(--card);
+  box-shadow: var(--shadow-card);
+}
+.plan-list__search { box-sizing: border-box; width: 100%; min-width: 0; padding: 8px 12px; }
+.plan-menu__label { padding: 10px 10px 2px; }
+.plan-list__row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  min-height: 40px;
+  box-sizing: border-box;
+  padding: 6px 10px;
+  border-radius: var(--radius-sm);
+  color: var(--ink);
+  text-decoration: none;
+}
+.plan-list__row:hover { background: var(--soft); }
+.plan-list__row:focus-visible { outline: 3px solid var(--work); outline-offset: -3px; }
+.plan-list__row[aria-current='page'] { box-shadow: inset 0 0 0 2.5px var(--work); }
+.plan-list__name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 700; }
+.plan-list__status, .plan-list__changed { flex: none; font-size: 13px; font-weight: 600; color: var(--muted); }
+.plan-list__status { max-width: 60%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.plan-list__status[data-tone='alert'], .plan-list__status[data-tone='done'] {
+  padding: 1px 10px;
+  border-radius: 999px;
+  background: var(--alert);
+  color: var(--on-state);
+  font-weight: 800;
+}
+.plan-list__status[data-tone='done'] { background: var(--done); }
+.plan-list__none { margin: 0; padding: 12px 10px; color: var(--muted); font-weight: 600; }
+.plan-list__none:empty { display: none; }
+.plan-menu__all { margin-top: 8px; border-top: 2.5px dashed var(--line); border-radius: 0; }
+.plan-menu__all .plan-list__name { font-weight: 800; }
+
+/* All plans: a page that scrolls, never a list that scrolls inside it. */
+.plan-room[data-page='all'] { height: auto; min-height: 0; }
+.plan-all { padding: 20px; display: grid; gap: 14px; }
+.plan-all__title { margin: 0; font-size: 24px; }
+.plan-all__title:focus { outline: none; }
+.plan-all__tools { display: flex; flex-wrap: wrap; gap: 10px; }
+.plan-all__tools .plan-list__search { flex: 1 1 240px; width: auto; }
+.plan-all__filters { display: flex; flex-wrap: wrap; gap: 8px; }
+.plan-all__filter[aria-pressed='true'] { background: var(--accent); color: var(--accent-text); }
+.plan-all__rows { list-style: none; margin: 0; padding: 0; }
+.plan-all__rows > li { border-top: 2.5px solid var(--line); }
+.plan-all__rows > li:first-child { border-top: 0; }
+.plan-all__rows .plan-list__row {
+  display: grid;
+  grid-template-columns: minmax(0, 2fr) minmax(0, 1fr) 120px;
+  min-height: 48px;
+}
+.plan-all__rows .plan-list__status { justify-self: start; max-width: 100%; }
+.plan-all__rows .plan-list__changed { text-align: right; }
 
 .plan-bar__spacer { flex: 1 1 0; }
 
@@ -1117,6 +1201,18 @@ body.plan-deck-open { overflow: hidden; }
    and the toggle keeps the brand's (the tabs stay where BUILD has them). */
 @media (max-width: 1023px) {
   .plan-bar__picker { order: 3; flex: 1 1 100%; }
+}
+
+/* On a phone the menu is as wide as the bar, and a plan in All plans is
+   its name over how it stands and when it changed. */
+@media (max-width: 719px) {
+  .plan-bar__picker { position: relative; }
+  .plan-menu { position: static; }
+  .plan-menu__panel { width: 100%; }
+  .plan-list__row { min-height: 44px; }
+  .plan-all { padding: 14px; }
+  .plan-all__rows .plan-list__row { grid-template-columns: minmax(0, 1fr) auto; gap: 2px 12px; padding: 10px; }
+  .plan-all__rows .plan-list__name { grid-column: 1 / -1; }
 }
 
 /* Below 1100px one pane at a time, by the switch under the bar: Margo, or
