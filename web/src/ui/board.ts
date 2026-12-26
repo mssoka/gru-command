@@ -126,7 +126,7 @@ import {
   type OwnerProposalRow,
 } from '../lib/owner-band.js';
 import {
-  PLAN_ROOM_HREF,
+  PLAN_ALL_HREF,
   jobAsked,
   planDisplayName,
   planNameInText,
@@ -2548,7 +2548,7 @@ export class BoardView {
     head.id = 'board-plans-head';
     head.append(el('span', 'board-band__label', 'PLANS'));
     const all = el('a', 'board-plans__all', 'All plans');
-    all.href = PLAN_ROOM_HREF;
+    all.href = PLAN_ALL_HREF;
     all.dataset.focusKey = 'plans:all';
     if (list.state === 'unreadable') {
       mount.dataset.state = 'unreadable';
@@ -3424,7 +3424,7 @@ export class BoardView {
   private plansPill(cold: number): HTMLElement {
     const pill = el('a', 'board-folded__pill board-folded__pill--link');
     pill.id = PLANS_FOLDED_ID;
-    pill.href = PLAN_ROOM_HREF;
+    pill.href = PLAN_ALL_HREF;
     pill.dataset.section = PLANS_NAV_ID;
     pill.dataset.empty = 'true';
     pill.dataset.unknown = 'false';

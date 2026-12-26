@@ -127,7 +127,7 @@ function room(options: { deckAsked?: boolean; path?: string | null; views?: Map<
   };
   let path: string | null = options.path === undefined ? PLAN : options.path;
   const stored: string[] = [];
-  const router = { current: () => path, go: vi.fn((planId: string) => { path = planId; }), listen: vi.fn() };
+  const router = { current: () => path, go: vi.fn((planId: string) => { path = planId; }), all: () => false, goAll: vi.fn(), listen: vi.fn() };
   const root = document.createElement('div');
   const pickerRoot = document.createElement('div');
   document.body.append(pickerRoot, root);

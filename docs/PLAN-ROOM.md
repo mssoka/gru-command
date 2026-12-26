@@ -222,12 +222,20 @@ focus in it keeps it.
   (PLAN: what waits in plans; BUILD: its whole band), and each plan in
   the picker says "· 2 for you" or "· nothing waits". None at zero, none
   before the first snapshot. Answering on the page lowers them at once.
-- **The picker** (All plans) lists every plan, grouped as BUILD's bands
-  are ([On the board](#on-the-board)): **Needs you**, **In progress**,
-  **Settled**, **Cold**, then **Archived** (`<optgroup>`s, a group with
-  none left out). Each plan keeps its words ("Pantry Pal · 2 for you",
-  "Old trip · archived"); the plan shown stays chosen and named as its
-  own reads have it.
+- **The plan menu** (owner 2026-12-25: a dropdown of every plan would
+  become "a long cumbersome list") lists the live plans only, grouped as
+  BUILD's bands are ([On the board](#on-the-board)): **Needs you**, **In
+  progress**, **Settled**, a group with none left out, each plan with how
+  it stands. A cold or archived plan on screen is listed first, under
+  **Open now**. From 8 plans on it has a search, which finds every plan,
+  cold and archived too (Enter opens the first). Its last line opens All
+  plans.
+- **All plans** (`/plan?all=1`, also BUILD's **All plans** link) lists
+  every plan, the newest change first, with how it stands and when it
+  changed; a search and the filters **All**, **Open** (needs you, in
+  progress), **Done** (settled, cold) and **Archived**, each with its
+  count. A bare `/plan` still opens the last plan shown. The rows are
+  links in both lists, so a plan opens in a new tab as any link does.
   A count sits on its tab's top right corner, as the bell's does, so the
   tabs keep their width and the bar its rows at every size.
   A screen reader hears a tab's count with its name, and a change of the
@@ -781,7 +789,7 @@ BUILD shows the plans in two places ([BOARD.md](./BOARD.md)):
   with the first approval. Like a pull request ready to merge, it counts
   as ready, not as a question.
 - **PLANS**, right after FOR YOU, lists the plans in motion, then those
-  settled today, with the stage each is at, then **All plans** (`/plan`)
+  settled today, with the stage each is at, then **All plans** (`/plan?all=1`)
   and how many cold plans are behind it (`+2 cold`). With nothing in
   motion and nothing settled today (every plan cold or archived, or none
   yet) it folds into BUILD's Empty row as a `PLANS 0` pill that links to
@@ -789,7 +797,7 @@ BUILD shows the plans in two places ([BOARD.md](./BOARD.md)):
 
 **Settled, then Cold, by itself** (owner 2026-12-20: "once the plan is
 done … moved to settled or cold … like we have in build"). A plan sits in
-one of BUILD's bands, by one rule the band and the picker read
+one of BUILD's bands, by one rule the band and the plan menu read
 (`web/src/lib/plan-band.ts`), with nothing stored:
 
 | Band | When |
@@ -4147,7 +4155,7 @@ page reads it with `fetch`, not `EventSource`. Events, each with JSON data:
 | `turn` | `{type, state, partial, answersWakeAt?}` | sent first, then at every change of state, including a quiet window armed, cleared or fired |
 | `delta` | `{type, text}` | the planner's next words in the running turn |
 | `tool` | `{type, name}` | she started a tool: what she said so far was working talk, and her reply starts again after it |
-| `plan` | `{type}` | something recorded about the plan changed, or a heist of its build changed state: read the plan, the conversation and the build again (the Plan room reads the plan list only for its picker: when it opens, and after a plan is started or archived) |
+| `plan` | `{type}` | something recorded about the plan changed, or a heist of its build changed state: read the plan, the conversation and the build again (the Plan room reads the plan list only for its menu and All plans: when either opens, and after a plan is started or archived) |
 
 `type` repeats the event's name. Nothing is replayed. A page that reconnects
 reads the plan and the messages after the last id it has. A page read that

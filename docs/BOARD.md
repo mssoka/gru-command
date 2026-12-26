@@ -350,7 +350,7 @@ and — as the last-attached handler — terminates unclaimed upgrade paths
   head counts what it lists in its rows' words ("2 in motion · 1 settled
   today"). A build GC can't read says
   "Build plan · GC can't tell how it stands" and nothing more, and is never
-  done. Then **All plans** (`/plan`), `+N more` past five, and `+K cold`:
+  done. Then **All plans** (`/plan?all=1`), `+N more` past five, and `+K cold`:
   the plans done before today, which the band counts in BUILD's quiet way
   ("+K older settled") and never draws; a screen reader hears "+2 cold,
   done before today, in All plans". A done plan is one whose newest
@@ -701,7 +701,7 @@ project names anywhere, ever.
   and FOR YOU's plan row against the mock planner (`plans-band.spec.ts`),
   and PLANS folding into the Empty row once the last open plan is archived
   from its page, and a built plan settling today, going cold the day after
-  (folding PLANS), filed under Cold in the picker and back when something
+  (folding PLANS), under Open now in the plan menu and back when something
   new waits on the owner (`plans-band-build.spec.ts`);
   real-service
   board (API-seeded jobs, live push, crew rail, real transcript open +

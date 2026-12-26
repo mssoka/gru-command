@@ -129,7 +129,7 @@ test('BUILD → PLAN: start a plan, her reply streams in, the Blueprint renders,
   await expect(forYouAct(page, 'questions')).toHaveAccessibleName('Answer the questions');
   await expect(page.locator('#plan-waiting-count, #plan-deck-open')).toHaveCount(0);
   await expect(rooms.getByRole('link', { name: /^PLAN\s*,\s*1 waits on you$/u })).toBeVisible();
-  await expect(page.locator('#plan-picker option:checked')).toHaveText('Pantry Pal · 1 for you');
+  await expect(page.locator('#plan-picker')).toHaveText('Pantry Pal · 1 for you');
 
   // The plan's own address reloads to the same plan, conversation and all.
   const address = page.url();
@@ -629,7 +629,7 @@ test('the PLAN bar keeps the tabs on the brand\'s row from 720px and the picker 
   await pair(page);
   await page.goto('/plan');
   await startPlan(page, 'Pantry Pal');
-  await expect(page.locator('#plan-picker option:checked')).toHaveText('Pantry Pal · nothing waits');
+  await expect(page.locator('#plan-picker')).toHaveText('Pantry Pal · nothing waits');
   await sweepPlanBar(page, 'one short name');
 
   // The longest name a plan takes, with its questions waiting in the
@@ -642,7 +642,7 @@ test('the PLAN bar keeps the tabs on the brand\'s row from 720px and the picker 
   await startPlan(page, long);
   await page.locator('#plan-input').fill('A household app that knows what is in the pantry.');
   await page.locator('#plan-send').click();
-  await expect(page.locator('#plan-picker option:checked')).toHaveText(`${long} · 1 for you`);
+  await expect(page.locator('#plan-picker')).toHaveText(`${long} · 1 for you`);
   await sweepPlanBar(page, '80 characters');
 });
 
@@ -714,7 +714,7 @@ test('the PLAN and BUILD tabs are in the same place at the same size on BUILD an
   // PLAN with a plan and two cards (the picker in its widest reading), and
   // BUILD paired with its health pill drawn, side by side in one browser.
   await planWithCards(page, 'Pantry Pal');
-  await expect(page.locator('#plan-picker option:checked')).toHaveText('Pantry Pal · 1 for you');
+  await expect(page.locator('#plan-picker')).toHaveText('Pantry Pal · 1 for you');
   const build = await page.context().newPage();
   await build.goto('/');
   await expect(build.locator('#command-health')).toBeVisible();
@@ -1059,4 +1059,59 @@ test('dark theme: no deck control fades or dims its yellow while a card is sent,
   await expect(layer.locator('.plan-deck__card--end')).toBeVisible();
   expect(await stamps(page)).toEqual(['plan-deck__stamp plan-deck__stamp--done|Agreed', 'plan-deck__stamp plan-deck__stamp--done|Kept']);
   expect(await fades()).toEqual([]);
+});
+
+test('the plan menu stays short as plans pile up, finds an archived one, and All plans lists every one, on a desktop and a phone (owner 2026-12-25)', async ({ page }) => {
+  await pair(page);
+  await page.goto('/plan');
+  await startPlan(page, 'Pantry Pal');
+  const auth = { authorization: `Bearer ${process.env.GRU_MOCK_TOKEN ?? 'dev-token'}` };
+  const long = 'Harbour Tycoon: a harbour that grows one pier at a time, and the crew that runs it';
+  for (const name of [long.slice(0, 80), 'Shop checkout', ...Array.from({ length: 8 }, (_, index) => `Old plan ${index + 1}`)]) {
+    const made = await page.request.post('/api/plans', { headers: auth, data: { name, repo: null } });
+    expect(made.ok(), await made.text()).toBe(true);
+    if (!name.startsWith('Old plan')) continue;
+    const { plan } = (await made.json()) as { plan: { id: string } };
+    expect((await page.request.post(`/api/plans/${plan.id}/archive`, { headers: auth, data: {} })).ok()).toBe(true);
+  }
+  const menu = page.locator('#plan-menu');
+  const all = page.locator('#plan-all');
+  const fits = (): Promise<{ sideways: boolean; inside: boolean; scrolls: boolean }> => page.evaluate(() => {
+    const panel = document.getElementById('plan-menu')!;
+    const box = panel.getBoundingClientRect();
+    return {
+      sideways: document.documentElement.scrollWidth > document.documentElement.clientWidth,
+      inside: box.left >= 0 && box.right <= innerWidth && box.bottom <= innerHeight,
+      scrolls: panel.scrollHeight > panel.clientHeight,
+    };
+  });
+  for (const [width, height] of [[1440, 900], [390, 844]] as const) {
+    await page.setViewportSize({ width, height });
+    await page.locator('#plan-picker').click();
+    // The live plans and All plans; none of the archived ones.
+    await expect(menu.locator('a')).toHaveCount(4);
+    await expect(menu.locator('.plan-menu__all')).toHaveText('All plans11');
+    expect(await fits(), `${width}px`).toEqual({ sideways: false, inside: true, scrolls: false });
+    await page.locator('#plan-menu-search').fill('plan 7');
+    await expect(menu.locator('[data-plan-id] .plan-list__name')).toHaveText('Old plan 7');
+    await page.locator('#plan-menu-search').fill('');
+    await menu.locator('.plan-menu__all').click();
+    await expect(page).toHaveURL(/\/plan\?all=1$/u);
+    await expect(menu).toBeHidden();
+    await expect(all.locator('.plan-list__row')).toHaveCount(11);
+    await expect(page.locator('#plan-room .plan-room__panes')).toBeHidden();
+    // The page scrolls, never a list inside it.
+    expect(await all.evaluate((node) => [...node.querySelectorAll('*')].some((part) => /auto|scroll/u.test(getComputedStyle(part).overflowY)))).toBe(false);
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth)).toBe(true);
+    await all.getByRole('button', { name: 'Archived 8' }).click();
+    await expect(all.locator('.plan-list__row')).toHaveCount(8);
+    await all.getByRole('button', { name: 'Open 3' }).click();
+    await all.getByRole('link', { name: /^Pantry Pal/u }).click();
+    await expect(page.locator('#plan-scope')).toContainText('about Pantry Pal only');
+    await expect(all).toBeHidden();
+  }
+  // A reload of All plans stays on it.
+  await page.goto('/plan?all=1');
+  await expect(all).toBeVisible();
+  await expect(page.locator('#plan-picker')).toHaveText('All plans');
 });

@@ -215,6 +215,17 @@ export function questionCount(count: number): string {
 /** The Plan room's address, `/plan`. */
 export const PLAN_ROOM_HREF = '/plan';
 
+/** The query that opens the list of every plan (`/plan?all=1`): a bare
+ * `/plan` opens the last plan shown. */
+export const PLAN_ALL_PARAM = 'all';
+/** The All plans page's address. */
+export const PLAN_ALL_HREF = `${PLAN_ROOM_HREF}?${PLAN_ALL_PARAM}=1`;
+
+/** True when an address asks for All plans (`?all=1`). */
+export function allPlansAsked(search: string): boolean {
+  return new URLSearchParams(search).get(PLAN_ALL_PARAM) === '1';
+}
+
 /** The query a link to the Plan room adds to open the question deck. */
 export const PLAN_DECK_PARAM = 'deck';
 /** The query that opens the deck at one card (`?card=<key>`). */

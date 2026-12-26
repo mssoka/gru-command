@@ -152,7 +152,7 @@ interface OpenStream {
   readonly fail: (error: unknown) => void;
 }
 
-function harness(options: { path?: string | null; mountDeck?: PlanDeckMount; stored?: string; reconnectDelaysMs?: readonly number[]; stuckReadMs?: number; blueprintParts?: PlanBlueprintParts; cardAsked?: string | null; deckAsked?: boolean; buildAsked?: boolean } = {}) {
+function harness(options: { path?: string | null; all?: boolean; mountDeck?: PlanDeckMount; stored?: string; reconnectDelaysMs?: readonly number[]; stuckReadMs?: number; blueprintParts?: PlanBlueprintParts; cardAsked?: string | null; deckAsked?: boolean; buildAsked?: boolean } = {}) {
   const views = new Map<string, PlanViewJson>([
     [PLAN, {
       plan: { ...summary(PLAN, 'Pantry Pal'), blueprintRevision: 3 },
@@ -325,10 +325,13 @@ function harness(options: { path?: string | null; mountDeck?: PlanDeckMount; sto
       })),
   };
   let path: string | null = options.path === undefined ? PLAN : options.path;
+  let all = options.all ?? false;
   const router = {
     current: () => path,
-    go: vi.fn((planId: string, _replace: boolean) => { path = planId; }),
-    listen: vi.fn(),
+    go: vi.fn((planId: string, _replace: boolean) => { path = planId; all = false; }),
+    all: () => all,
+    goAll: vi.fn(() => { path = null; all = true; }),
+    listen: vi.fn((_onChange: () => void) => undefined),
   };
   const store = new Map<string, string>(options.stored === undefined ? [] : [[LAST_PLAN_KEY, options.stored]]);
   const storage = { getItem: (key: string) => store.get(key) ?? null, setItem: (key: string, value: string) => { store.set(key, value); } };
@@ -385,16 +388,27 @@ function harness(options: { path?: string | null; mountDeck?: PlanDeckMount; sto
     button.click();
   };
   const text = (selector: string): string => $(selector).textContent ?? '';
+  /** The header's plan menu, opened and read as [label, ...rows] per
+   * group; a row is its plan's name and how it stands. */
+  const openMenu = (): void => { if ($('#plan-menu').hidden) $<HTMLButtonElement>('#plan-picker').click(); };
+  const rowWords = (row: Element): string => [...row.querySelectorAll('span')].map((part) => part.textContent ?? '').join(' | ');
+  const menuGroups = (): string[][] => [...$('#plan-menu').querySelectorAll('.plan-menu__group')]
+    .map((group) => [group.getAttribute('aria-label') ?? '', ...[...group.querySelectorAll('a')].map(rowWords)]);
+  const findInMenu = (query: string): void => {
+    const search = $<HTMLInputElement>('#plan-menu-search');
+    search.value = query;
+    search.dispatchEvent(new Event('input', { bubbles: true }));
+  };
   const stream = (): OpenStream => streams.at(-1)!;
   const settle = async (): Promise<void> => {
     for (let i = 0; i < 6; i += 1) await new Promise((resolve) => setTimeout(resolve, 0));
   };
   return {
     view, root, client, router, store, streams, stream, $, text, settle, onUnauthorized, views, conversations,
-    forYouRoot, forYou, fyRow, answerQuestions, counts,
+    forYouRoot, forYou, fyRow, answerQuestions, counts, openMenu, menuGroups, findInMenu, rowWords,
     setOwed: (value: number) => { owed = value; },
     setOwedAnswers: (value: number) => { owedAnswers = value; },
-    setPath: (value: string | null) => { path = value; },
+    setPath: (value: string | null, toAll = false) => { path = value; all = toAll; },
     /** The bubbles of the recorded conversation, in order. */
     said: (): string[] => [...root.querySelectorAll<HTMLElement>('#plan-log .plan-msg')].map((node) => node.textContent ?? ''),
   };
@@ -409,12 +423,14 @@ describe('the Plan room page', () => {
     // The picker lists every plan; what waits on the owner in each is
     // FOR YOU's count, once BUILD's rows are known (owner ruling 2026-12-19,
     // option A).
-    const options = (): string[][] => [...h.$<HTMLSelectElement>('#plan-picker').options].map((option) => [option.value, option.textContent ?? '']);
-    expect(options()).toEqual([[PLAN, 'Pantry Pal'], [OTHER, 'Invoice export']]);
+    h.openMenu();
+    expect(h.text('#plan-picker')).toBe('Pantry Pal');
+    expect(h.menuGroups()).toEqual([['In progress', 'Pantry Pal | Decide · 3 for you', 'Invoice export | Shape · not started']]);
     expect(h.forYouRoot.hidden).toBe(true);
     h.forYou();
-    expect(options()).toEqual([[PLAN, 'Pantry Pal · 1 for you'], [OTHER, 'Invoice export · nothing waits']]);
-    expect(h.$<HTMLSelectElement>('#plan-picker').value).toBe(PLAN);
+    expect(h.menuGroups()).toEqual([['Needs you', 'Pantry Pal | 1 for you'], ['In progress', 'Invoice export | Shape · not started']]);
+    expect(h.text('#plan-picker')).toBe('Pantry Pal · 1 for you');
+    expect(h.$('#plan-menu [aria-current="page"]').dataset['planId']).toBe(PLAN);
     // The conversation: the owner's words as text (never HTML), hers as
     // formatted text, GC's notice as its own line.
     const bubbles = [...h.root.querySelectorAll<HTMLElement>('#plan-log .plan-msg:not(#plan-live)')];
@@ -469,11 +485,10 @@ describe('the Plan room page', () => {
     expect(h.$('.plan-room__panes').hidden).toBe(true);
     // The picker lists the plans that exist, and asks for one: it never
     // names the missing plan as if it were there.
-    const picker = h.$<HTMLSelectElement>('#plan-picker');
-    expect([...picker.options].map((option) => [option.value, option.textContent, option.disabled])).toEqual([
-      ['', 'Pick a plan', true], [PLAN, 'Pantry Pal', false], [OTHER, 'Invoice export', false],
-    ]);
-    expect(picker.value).toBe('');
+    expect(h.text('#plan-picker')).toBe('Pick a plan');
+    h.openMenu();
+    expect(h.menuGroups().flatMap(([, ...rows]) => rows)).toEqual(['Pantry Pal | Decide · 3 for you', 'Invoice export | Shape · not started']);
+    expect(h.$('#plan-menu').querySelector('[aria-current]')).toBeNull();
   });
 
   it('says only to start a new plan when the address names a plan that is not here and there are none', async () => {
@@ -481,16 +496,16 @@ describe('the Plan room page', () => {
     h.client.list.mockResolvedValueOnce([]);
     await h.view.start();
     expect(h.text('.plan-room__notice')).toBe('This plan is not here. Start a new plan.');
-    expect(h.$<HTMLSelectElement>('#plan-picker').hidden).toBe(true);
+    expect(h.$('.plan-menu').hidden).toBe(true);
   });
 
   it('lists the plan just shown when the list does not have it yet, by its own name', async () => {
     const h = harness();
     h.client.list.mockResolvedValueOnce([summary(OTHER, 'Invoice export')]);
     await h.view.start();
-    const picker = h.$<HTMLSelectElement>('#plan-picker');
-    expect([...picker.options].map((option) => [option.value, option.textContent])).toEqual([[PLAN, 'Pantry Pal'], [OTHER, 'Invoice export']]);
-    expect(picker.value).toBe(PLAN);
+    h.openMenu();
+    expect(h.menuGroups()).toEqual([['In progress', 'Pantry Pal | Shape · drafting', 'Invoice export | Shape · not started']]);
+    expect(h.$('#plan-menu [aria-current="page"]').dataset['planId']).toBe(PLAN);
   });
 
   it('keeps a focused Blueprint control in view when a plan read inserts content above it', async () => {
@@ -613,10 +628,11 @@ describe('the Plan room page', () => {
     const h = harness();
     await h.view.start();
     const first = h.stream();
-    const picker = h.$<HTMLSelectElement>('#plan-picker');
-    picker.value = OTHER;
-    picker.dispatchEvent(new Event('change'));
+    h.openMenu();
+    h.$(`#plan-menu [data-plan-id="${OTHER}"]`).click();
     await h.settle();
+    expect(h.$('#plan-menu').hidden).toBe(true);
+    expect(document.activeElement?.id).toBe('plan-picker');
     expect(h.router.go).toHaveBeenCalledWith(OTHER, false);
     expect(first.signal.aborted).toBe(true);
     expect(h.stream().planId).toBe(OTHER);
@@ -733,52 +749,160 @@ describe('the Plan room page', () => {
     expect(dialog().open).toBe(false);
   });
 
-  it('groups the picker in BUILD\'s order — Needs you, In progress, Settled, Cold, Archived — keeping each plan\'s words, and leaves out a group with none (owner 2026-12-20)', async () => {
-    const h = harness();
+  /** Nine plans: two live, one settled today, the rest over. */
+  const manyPlans = (): PlanSummaryJson[] => {
     const doneAt = (daysAgo: number): string => new Date(Date.now() - daysAgo * 86_400_000).toISOString();
+    const old = (id: string, name: string, open = 0): PlanSummaryJson => ({ ...summary(id, name, open), updatedAt: '2026-01-05T10:00:00.000Z' });
     const built = (id: string, name: string, at: string): PlanSummaryJson => ({
-      ...summary(id, name), blueprintRevision: 4, shape: 'agreed',
+      ...old(id, name), blueprintRevision: 4, shape: 'agreed',
       build: { total: 3, merged: 3, ready: 0, failed: 0, held: 0, started: true, unreadable: false, approvable: false, doneAt: at },
     });
-    h.client.list.mockResolvedValue([
+    return [
       built('plan-0000000000d4', 'Physio', doneAt(3)),
-      summary(PLAN, 'Pantry Pal', 3),
-      { ...summary('plan-0000000000e5', 'Old trip'), status: 'archived' },
+      old(PLAN, 'Pantry Pal', 3),
+      { ...old('plan-0000000000e5', 'Old trip'), status: 'archived' },
       built('plan-0000000000f6', 'Bakery', doneAt(0)),
-      summary(OTHER, 'Invoice export'),
+      old(OTHER, 'Invoice export'),
       built('plan-000000000107', 'Garden', doneAt(9)),
-    ]);
+      { ...old('plan-000000000118', 'Trip photos'), status: 'archived' },
+      { ...old('plan-000000000129', 'Chess club'), status: 'archived' },
+      built('plan-00000000013a', 'Weather', doneAt(20)),
+    ];
+  };
+
+  it('lists only the live plans in the menu, in BUILD\'s order; the cold and archived ones are found by the search and wait in All plans (owner 2026-12-25)', async () => {
+    const h = harness();
+    h.client.list.mockResolvedValue(manyPlans());
     await h.view.start();
     h.forYou();
-    const picker = h.$<HTMLSelectElement>('#plan-picker');
-    const groups = (): string[][] => [...picker.querySelectorAll('optgroup')].map((group) => [group.label, ...[...group.querySelectorAll('option')].map((option) => option.textContent ?? '')]);
-    expect(groups()).toEqual([
-      ['Needs you', 'Pantry Pal · 1 for you'],
-      ['In progress', 'Invoice export · nothing waits'],
-      ['Settled', 'Bakery · nothing waits'],
-      ['Cold', 'Physio · nothing waits', 'Garden · nothing waits'],
-      ['Archived', 'Old trip · archived'],
+    h.openMenu();
+    expect(h.menuGroups()).toEqual([
+      ['Needs you', 'Pantry Pal | 1 for you'],
+      ['In progress', 'Invoice export | Shape · not started'],
+      ['Settled', 'Bakery | settled today'],
     ]);
-    // Every option sits in a group; the plan shown stays chosen and named.
-    expect(picker.querySelectorAll(':scope > option')).toHaveLength(0);
-    expect(picker.value).toBe(PLAN);
-    expect(picker.selectedOptions[0]?.textContent).toBe('Pantry Pal · 1 for you');
-    // Its cards answered elsewhere, nothing of it waits: it is in progress.
-    h.client.list.mockResolvedValue([summary(PLAN, 'Pantry Pal'), summary(OTHER, 'Invoice export')]);
-    picker.dispatchEvent(new Event('focus'));
+    expect(h.rowWords(h.$('.plan-menu__all'))).toBe('All plans | 9');
+    expect(h.$('.plan-menu__all').getAttribute('href')).toBe('/plan?all=1');
+    // The search finds every plan, the ones that are over too.
+    expect(document.activeElement?.id).toBe('plan-menu-search');
+    h.findInMenu('TRIP');
+    expect(h.menuGroups()).toEqual([['Archived', 'Old trip | archived', 'Trip photos | archived']]);
+    h.findInMenu('photos trip');
+    expect(h.menuGroups()).toEqual([['Archived', 'Trip photos | archived']]);
+    h.findInMenu('zzz');
+    expect([h.menuGroups(), h.text('#plan-menu .plan-list__none')]).toEqual([[], 'No plan has that name.']);
+    // Enter opens the first plan found.
+    h.findInMenu('invoice');
+    h.$('#plan-menu-search').dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
     await h.settle();
-    h.views.set(PLAN, { ...h.views.get(PLAN)!, questions: [] });
-    h.forYou();
-    expect(groups()).toEqual([['In progress', 'Pantry Pal · nothing waits', 'Invoice export · nothing waits']]);
-    expect(picker.value).toBe(PLAN);
+    expect(h.view.shownPlanId).toBe(OTHER);
   });
 
-  it('reads the plan list when the room starts, after a plan is started or archived, and when the picker opens; a plan event reads the plan, its messages and its build only', async () => {
+  it('keeps an archived plan on screen in the menu, first and marked, and names it on the button', async () => {
+    const h = harness();
+    h.views.set(PLAN, { ...h.views.get(PLAN)!, plan: { ...h.views.get(PLAN)!.plan, status: 'archived' } });
+    h.client.list.mockResolvedValue(manyPlans());
+    await h.view.start();
+    h.openMenu();
+    expect(h.text('#plan-picker')).toBe('Pantry Pal · archived');
+    expect(h.menuGroups()[0]).toEqual(['Open now', 'Pantry Pal | archived']);
+    expect(h.$('#plan-menu [aria-current="page"]').dataset['planId']).toBe(PLAN);
+  });
+
+  it('works the menu by the keys: arrows walk it, Escape puts it away with the focus back; a press outside closes it; few plans need no search', async () => {
     const h = harness();
     await h.view.start();
-    const listed = (): string[] => [...h.$<HTMLSelectElement>('#plan-picker').options].map((option) => option.textContent ?? '');
+    h.openMenu();
+    expect(h.$('#plan-menu-search').hidden).toBe(true);
+    const key = (name: string): void => { document.activeElement!.dispatchEvent(new KeyboardEvent('keydown', { key: name, bubbles: true, cancelable: true })); };
+    const at = (): string => (document.activeElement as HTMLElement).dataset['focus'] ?? '';
+    expect(at()).toBe(`plan:${PLAN}`);
+    key('ArrowDown');
+    expect(at()).toBe(`plan:${OTHER}`);
+    key('ArrowDown');
+    key('ArrowDown');
+    expect(at()).toBe('all');
+    // The list read again under the focus keeps it.
+    h.client.list.mockResolvedValueOnce([summary(PLAN, 'Pantry Pal', 1), summary(OTHER, 'Invoice import')]);
+    await h.settle();
+    expect(at()).toBe('all');
+    key('Escape');
+    expect([h.$('#plan-menu').hidden, h.$('#plan-picker').getAttribute('aria-expanded'), document.activeElement?.id]).toEqual([true, 'false', 'plan-picker']);
+    h.openMenu();
+    document.body.dispatchEvent(new Event('pointerdown', { bubbles: true }));
+    expect(h.$('#plan-menu').hidden).toBe(true);
+  });
+
+  it('opens All plans from the menu: every plan, the newest change first, with a search and filters; a plan pressed opens (owner 2026-12-25)', async () => {
+    const h = harness();
+    h.client.list.mockResolvedValue(manyPlans());
+    await h.view.start();
     h.forYou();
-    expect([h.client.list.mock.calls.length, listed()]).toEqual([1, ['Pantry Pal · 1 for you', 'Invoice export · nothing waits']]);
+    const first = h.stream();
+    h.openMenu();
+    h.$('.plan-menu__all').click();
+    await h.settle();
+    expect(h.router.goAll).toHaveBeenCalledTimes(1);
+    // The plan is let go: no panes, no FOR YOU, no stream of it.
+    expect([h.$('#plan-all').hidden, h.$('.plan-room__panes').hidden, h.forYouRoot.hidden, h.view.shownPlanId, first.signal.aborted]).toEqual([false, true, true, null, true]);
+    expect([h.text('#plan-picker'), document.title]).toEqual(['All plans', 'All plans · Plan room']);
+    const names = (): string[] => [...h.$('.plan-all__rows').querySelectorAll('.plan-list__name')].map((name) => name.textContent ?? '');
+    const filters = (): string[] => [...h.$('.plan-all__filters').querySelectorAll('button')].map((button) => button.textContent ?? '');
+    const press = (filter: string): void => { h.$(`[data-filter="${filter}"]`).click(); };
+    expect(names()).toHaveLength(9);
+    expect(names().slice(0, 4)).toEqual(['Bakery', 'Physio', 'Garden', 'Weather']);
+    expect(filters()).toEqual(['All 9', 'Open 2', 'Done 4', 'Archived 3']);
+    press('archived');
+    expect(names()).toEqual(['Old trip', 'Trip photos', 'Chess club']);
+    expect(h.$('[data-filter="archived"]').getAttribute('aria-pressed')).toBe('true');
+    const search = h.$<HTMLInputElement>('#plan-all-search');
+    search.value = 'physio';
+    search.dispatchEvent(new Event('input'));
+    expect([names(), h.text('#plan-all .plan-list__none')]).toEqual([[], 'No plan here has that name.']);
+    press('all');
+    expect(names()).toEqual(['Physio']);
+    search.value = 'invoice';
+    search.dispatchEvent(new Event('input'));
+    h.$(`.plan-all__rows [data-plan-id="${OTHER}"]`).click();
+    await h.settle();
+    expect([h.$('#plan-all').hidden, h.$('.plan-room__panes').hidden, h.view.shownPlanId, document.activeElement?.id]).toEqual([true, false, OTHER, 'plan-picker']);
+  });
+
+  it('opens All plans when the address asks for it, not the last plan, and follows Back and Forward', async () => {
+    const h = harness({ path: null, all: true, stored: PLAN });
+    await h.view.start();
+    await h.settle();
+    expect([h.$('#plan-all').hidden, h.view.shownPlanId, h.router.go.mock.calls.length]).toEqual([false, null, 0]);
+    expect(h.client.view).not.toHaveBeenCalled();
+    const back = h.router.listen.mock.calls[0]![0];
+    h.setPath(PLAN);
+    back();
+    await h.settle();
+    expect([h.$('#plan-all').hidden, h.view.shownPlanId]).toEqual([true, PLAN]);
+    h.setPath(null, true);
+    back();
+    await h.settle();
+    expect([h.$('#plan-all').hidden, h.view.shownPlanId]).toEqual([false, null]);
+  });
+
+  it('leaves a press with a key held to the browser, which opens the plan in a new tab', async () => {
+    const h = harness();
+    await h.view.start();
+    h.openMenu();
+    const press = new MouseEvent('click', { bubbles: true, cancelable: true, metaKey: true });
+    // Kept from the test page itself; the room must not have taken it.
+    let taken = true;
+    document.addEventListener('click', (event) => { taken = event.defaultPrevented; event.preventDefault(); }, { once: true });
+    h.$(`#plan-menu [data-plan-id="${OTHER}"]`).dispatchEvent(press);
+    expect([taken, h.view.shownPlanId]).toEqual([false, PLAN]);
+    expect(h.$(`#plan-menu [data-plan-id="${OTHER}"]`).getAttribute('href')).toBe(`/plan/${OTHER}`);
+  });
+
+  it('reads the plan list when the room starts, after a plan is started or archived, and when the menu opens; a plan event reads the plan, its messages and its build only', async () => {
+    const h = harness();
+    await h.view.start();
+    h.forYou();
+    expect([h.client.list.mock.calls.length, h.text('#plan-picker')]).toEqual([1, 'Pantry Pal · 1 for you']);
     // A card is answered in another tab: the plan event reads the plan, and
     // the picker's counts follow BUILD's rows.
     const view = h.views.get(PLAN)!;
@@ -786,14 +910,12 @@ describe('the Plan room page', () => {
     h.stream().onEvent({ type: 'plan' });
     await h.settle();
     expect([h.client.list.mock.calls.length, h.client.view.mock.calls.length, h.client.build.mock.calls.length]).toEqual([1, 2, 2]);
-    expect(listed()).toEqual(['Pantry Pal · 1 for you', 'Invoice export · nothing waits']);
-    // The picker opens (a press focuses it): one read, for the other plans' news.
+    expect(h.text('#plan-picker')).toBe('Pantry Pal · 1 for you');
+    // The menu opens: one read, for the other plans' news.
     h.client.list.mockResolvedValueOnce([summary(PLAN, 'Pantry Pal', 2), summary(OTHER, 'Invoice export', 1)]);
-    const picker = h.$<HTMLSelectElement>('#plan-picker');
-    picker.dispatchEvent(new Event('pointerdown', { bubbles: true }));
-    picker.dispatchEvent(new Event('focus'));
+    h.openMenu();
     await h.settle();
-    expect([h.client.list.mock.calls.length, listed()]).toEqual([2, ['Pantry Pal · 1 for you', 'Invoice export · nothing waits']]);
+    expect([h.client.list.mock.calls.length, h.menuGroups()]).toEqual([2, [['Needs you', 'Pantry Pal | 1 for you'], ['In progress', 'Invoice export | Decide · 1 for you']]]);
     // Archived: the list is read again.
     h.$<HTMLButtonElement>('#plan-archive-open').click();
     document.querySelector<HTMLButtonElement>('.gru-modal__confirm')!.click();
@@ -2012,7 +2134,7 @@ describe('the page follows the plan shown, and only it', () => {
         root,
         pickerRoot,
         client: new PlanClient({ token: 'tok', host: 'gc.local:7777', fetch: fetchImpl }),
-        router: { current: () => PLAN, go: () => undefined, listen: () => undefined },
+        router: { current: () => PLAN, go: () => undefined, all: () => false, goAll: () => undefined, listen: () => undefined },
         storage: { getItem: () => null, setItem: () => undefined },
         mountDeck: deckDouble().mount,
         onUnauthorized: () => undefined,

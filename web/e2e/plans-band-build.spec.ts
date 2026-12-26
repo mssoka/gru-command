@@ -373,10 +373,15 @@ test('Archive on the plan page: its confirm says what archiving does now, the al
   await shortcut.click();
   await expect(folded).toBeInViewport();
   await folded.click();
-  // All plans: the Plan room, which opens on the newest plan, as the
-  // band's All plans does.
-  await expect(page).toHaveURL(/\/plan(\/plan-[0-9a-f]{12})?$/u);
-  await expect(page.locator('#plan-room')).toBeVisible();
+  // All plans: every plan, the archived one too, as the band's link does.
+  await expect(page).toHaveURL(/\/plan\?all=1$/u);
+  const archived = page.locator(`#plan-all [data-plan-id="${planId}"]`);
+  await expect(archived.locator('.plan-list__status')).toHaveText('archived');
+  await archived.click();
+  await expect(page).toHaveURL(new RegExp(`/plan/${planId}$`, 'u'));
+  await expect(page.locator('#plan-turn')).toHaveText('archived');
+  await page.goBack();
+  await expect(page.locator('#plan-all')).toBeVisible();
 });
 
 test('Archive on a phone in the dark theme: the all-merged line and the button fit, the confirm stays on screen, and the plan is archived', async ({ page, context, request }) => {
@@ -493,16 +498,19 @@ test('a built plan settles today, goes cold the day after and folds PLANS; the p
   const pill = page.locator('#board-jobs .board-folded #board-plans-folded');
   await expect(pill).toBeVisible();
   await expect(pill.locator('.board-folded__reason')).toHaveText('nothing in motion · 1 cold · All plans');
-  await expect(pill).toHaveAttribute('href', '/plan');
+  await expect(pill).toHaveAttribute('href', '/plan?all=1');
   await expect(nav).toHaveAttribute('href', '#board-plans-folded');
   await expect(nav.locator('.board-nav__count')).toHaveText('0');
 
-  // All plans: the picker files it under Cold, the plan shown still chosen.
-  const picker = room.locator('#plan-picker');
-  await picker.focus();
-  await expect.poll(() => picker.evaluate((select) => [...select.querySelectorAll('optgroup')].map((group) => group.label))).toEqual(['Cold']);
-  await expect(picker.locator('optgroup[label="Cold"] option')).toHaveText([/^Pantry Pal/u]);
-  await expect(picker).toHaveValue(planId);
+  // Cold, it leaves the menu's live plans; on screen, it is still listed.
+  await room.locator('#plan-picker').click();
+  const menu = room.locator('#plan-menu');
+  await expect(menu.locator('.plan-menu__group')).toHaveCount(1);
+  const open = menu.getByRole('group', { name: 'Open now' }).locator('[aria-current="page"]');
+  await expect(open).toHaveAttribute('data-plan-id', planId);
+  await expect(open.locator('.plan-list__status')).toHaveText('all merged');
+  await room.keyboard.press('Escape');
+  await expect(menu).toBeHidden();
 
   // Something new for the owner (a minion reports a conflict with the
   // plan): it needs the owner again, back on the band, with nothing stored.

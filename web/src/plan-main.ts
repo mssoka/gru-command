@@ -13,7 +13,7 @@ import { safeStorage } from './lib/chat-storage.js';
 import { ownerRows } from './lib/owner-band.js';
 import { PAIRING_TOKEN_KEY } from './lib/pairing-token.js';
 import { PlanClient } from './lib/plan-client.js';
-import { boardAsked, buildAsked, cardAsked, deckAsked, PLAN_BOARD_PARAM, PLAN_BUILD_PARAM, PLAN_CARD_PARAM, PLAN_DECK_PARAM } from './lib/plan-stage.js';
+import { allPlansAsked, boardAsked, buildAsked, cardAsked, deckAsked, PLAN_ALL_HREF, PLAN_BOARD_PARAM, PLAN_BUILD_PARAM, PLAN_CARD_PARAM, PLAN_DECK_PARAM } from './lib/plan-stage.js';
 import { applyTheme, getTheme, setTheme } from './theme.js';
 import { watchChromeHeight } from './ui/chrome-height.js';
 import { mustGet } from './ui/dom.js';
@@ -54,6 +54,10 @@ const router: PlanRoomRouter = {
     if (location.pathname === path) return;
     if (replace) history.replaceState(null, '', path);
     else history.pushState(null, '', path);
+  },
+  all: () => planIdFromPath(location.pathname) === null && allPlansAsked(location.search),
+  goAll: () => {
+    if (`${location.pathname}${location.search}` !== PLAN_ALL_HREF) history.pushState(null, '', PLAN_ALL_HREF);
   },
   listen: (onChange) => window.addEventListener('popstate', onChange),
 };

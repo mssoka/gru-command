@@ -192,7 +192,7 @@ test('a draft the owner can agree: FOR YOU and the end card say it waits for the
   await expect(row.locator('.plan-fy__title')).toHaveText('The Blueprint for Pantry Pal waits for you to agree it');
   await expect(row).toHaveAttribute('data-tone', 'ready');
   await expect(page.locator('#plan-fy-headline')).toHaveText('1 thing waits on you in Pantry Pal');
-  await expect(page.locator('#plan-picker option:checked')).toHaveText('Pantry Pal · 1 for you');
+  await expect(page.locator('#plan-picker')).toHaveText('Pantry Pal · 1 for you');
 
   // The end card says it too, in place of "Nothing waits on you", with the
   // way there.
