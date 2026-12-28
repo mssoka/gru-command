@@ -17,6 +17,7 @@ import { hasForbiddenControlChars, withdrawalVerdict } from '../notifications/wi
 import type { TranscriptService } from '../transcripts/service.js';
 import { BOARD_WS_PATH, parseBoardClientFrame, type BoardServerFrame } from './frames.js';
 import type { BoardEngine } from './engine.js';
+import { OwnerMergeFailed, OwnerMergeRefusal, type OwnerMergeResult } from '../dispatch/owner-merge.js';
 import { AutoMergeUndoFailed, AutoMergeUndoRefusal, type AutoMergeUndoResult } from '../dispatch/auto-merge.js';
 import { GhApiError } from '../dispatch/github-poll.js';
 import type { NotificationDispositionAction } from '../supervision/supervisor.js';
@@ -91,6 +92,9 @@ export interface BoardServerOptions {
   /** Undo of a merge GC made (#712): opens GitHub's revert pull request for
    * the owner to merge, and stops GC merging by itself in that repository. */
   readonly undoAutoMerge?: (notificationId: string) => Promise<AutoMergeUndoResult>;
+  /** MERGE on a FOR YOU ready row: merges the job's GitHub pull request at
+   * exactly `sha`, the head the row showed. */
+  readonly mergeOwnerPr?: (jobId: string, sha: string) => Promise<OwnerMergeResult>;
   readonly binningCloseout?: (jobId: string, body: Record<string, unknown>) => { readonly status: number; readonly body: unknown } | null;
 }
 
@@ -797,6 +801,30 @@ export function createBoardServer(options: BoardServerOptions): BoardServer {
             decision,
           });
           json(res, 201, row);
+          return;
+        }
+        if (req.method === 'POST' && path === '/api/merge/owner') {
+          if (!authed(req, res)) return;
+          const body = (await readBody(req)) as Record<string, unknown>;
+          const jobId = strField(body, 'jobId');
+          const sha = strField(body, 'sha');
+          if (options.mergeOwnerPr === undefined) {
+            json(res, 503, { error: 'unavailable', detail: 'Merging from the board is not running in this process. Open the PR to merge it.' });
+            return;
+          }
+          try {
+            json(res, 200, await options.mergeOwnerPr(jobId, sha));
+          } catch (error) {
+            if (error instanceof OwnerMergeRefusal) {
+              json(res, error.code === 'not_found' ? 404 : 409, { error: error.code, detail: error.message });
+              return;
+            }
+            if (error instanceof OwnerMergeFailed) {
+              json(res, 502, { error: 'github_failed', detail: error.message });
+              return;
+            }
+            throw error;
+          }
           return;
         }
         if (req.method === 'POST' && path === '/api/merge/undo') {

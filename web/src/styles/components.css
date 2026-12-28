@@ -2853,6 +2853,96 @@ body {
   box-shadow: var(--shadow-btn);
 }
 
+/* MERGE is the row's one green step; OPEN PR beside it is the look first. */
+.board-owner__actions {
+  flex: none;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  max-width: 100%;
+  padding: 0 14px;
+}
+
+.board-owner__row--pr .board-owner__actions .board-owner__open {
+  margin: 0;
+  background: var(--card);
+  color: var(--ink);
+}
+
+.board-owner__merge-button,
+.board-owner__merge-cancel {
+  font: inherit;
+  font-size: 13px;
+  font-weight: 800;
+  padding: 8px 16px;
+  border-radius: var(--radius-sm);
+  border: var(--outline);
+  box-shadow: var(--shadow-btn);
+  background: var(--card);
+  color: var(--ink);
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+/* As wide as its longest words, so it never moves under the pointer. */
+.board-owner__merge-button {
+  min-width: 9.6em;
+  background: var(--done);
+  color: var(--on-state);
+}
+
+.board-owner__merge-button:hover {
+  filter: brightness(1.05);
+}
+
+.board-owner__merge-button[aria-disabled='true'] {
+  cursor: default;
+  box-shadow: none;
+}
+
+.board-owner__merge-outcome {
+  margin: 6px 0;
+  font-size: 13px;
+  font-weight: 800;
+  color: var(--ink);
+  overflow-wrap: anywhere;
+}
+
+/* Read out, never seen. */
+.board-owner__live {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+.board-owner__merge-answer {
+  flex: 1 1 100%;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 6px 10px;
+  min-width: 0;
+  padding: 0 14px;
+}
+
+.board-owner__merge-answer[hidden],
+.board-owner__merge-cancel[hidden] {
+  display: none;
+}
+
+.board-owner__merge-note {
+  min-width: 0;
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--ink);
+  overflow-wrap: anywhere;
+}
+
 .board-owner__row--pr .board-owner__media {
   flex: 1 1 100%;
   margin: 0;
@@ -2984,7 +3074,13 @@ body {
     justify-self: start;
   }
 
-  .board-owner__plan-open { min-height: 44px; }
+  .board-owner__plan-open,
+  .board-owner__row--pr .board-owner__actions .board-owner__open,
+  .board-owner__merge-button,
+  .board-owner__merge-cancel { min-height: 44px; }
+
+  /* Away from the floating chat button on the right. */
+  .board-owner__row--pr .board-owner__merge-answer { justify-content: flex-start; }
 }
 
 /* ── A plan's waiting cards on FOR YOU (#693 phase 2) ─────────────────

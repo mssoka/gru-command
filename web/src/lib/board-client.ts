@@ -581,6 +581,15 @@ export class BoardClient {
     return body;
   }
 
+  /** MERGE on a ready row: GC merges the job's GitHub pull request at
+   * exactly `sha`, or refuses with the reason. */
+  async mergeOwnerPr(jobId: string, sha: string): Promise<void> {
+    const body = await this.postApi('/api/merge/owner', { jobId, sha });
+    if (typeof body !== 'object' || body === null || (body as { readonly merged?: unknown }).merged !== true) {
+      throw new Error('the server did not confirm the merge');
+    }
+  }
+
   /** Undo of a merge GC made (#712): GitHub opens a pull request that
    * reverts it, for the owner to merge. */
   async undoAutoMerge(notificationId: string): Promise<AutoMergeUndoView> {

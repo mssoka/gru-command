@@ -210,6 +210,23 @@ import { BoardApiError, type BoardClient, type BoardConnectionState, type BoardS
 /** The FEED notice of a merge GC made by itself (#702, #712), which offers
  * Undo. */
 const AUTO_MERGE_MERGED_KIND = 'merge.auto-merged';
+
+/** Where MERGE on one ready row stands. */
+interface OwnerMergeState {
+  phase: 'idle' | 'asking' | 'busy' | 'merged';
+  message: string;
+  /** When the question was asked, and what takes it back. */
+  askedAt: number;
+  expiry: ReturnType<typeof setTimeout> | null;
+}
+
+/** A press this soon after the question is the same double click, never an
+ * answer to it. */
+const OWNER_MERGE_SETTLE_MS = 700;
+/** A question nobody answers is taken back. */
+const OWNER_MERGE_ASK_MS = 15_000;
+/** How long the band says what became of a merge whose row is gone. */
+const OWNER_MERGE_OUTCOME_MS = 10_000;
 import type { StorageLike } from '../theme.js';
 import { el, mustGet } from './dom.js';
 import { analyseProposal, droppableKeys, plural, proposalHeadline } from '../lib/lesson-review.js';
@@ -410,6 +427,14 @@ export class BoardView {
   private readonly checklistWaiverStates = new Map<string, {
     open: boolean; reason: string; message: string; busy: boolean; doneMessage?: string;
   }>();
+  /** MERGE on a ready row, by job and head: the pressed-once question, the
+   * request and its answer survive live snapshot pushes. */
+  private readonly ownerMergeStates = new Map<string, OwnerMergeState>();
+  /** What became of the last merge, said in the band once its row is gone. */
+  private ownerMergeOutcome: string | null = null;
+  private ownerMergeOutcomeTimer: ReturnType<typeof setTimeout> | null = null;
+  /** Reads MERGE's question and answer out; it outlives the redrawn rows. */
+  private readonly ownerMergeLive = el('div', 'board-owner__live');
   /** PR media previews (docs/PR-MEDIA.md): one object URL per capture,
    * fetched once per pairing with the token, and one preview node per
    * surface so a re-render never restarts a playing clip. */
@@ -947,6 +972,7 @@ export class BoardView {
   bindClient(client: BoardClient): void {
     this.boardClient = client;
     this.clientGeneration += 1;
+    this.resetOwnerMerges();
     this.resetMedia();
     this.resetBoardRows();
     this.stopUpdateFollow();
@@ -1010,6 +1036,10 @@ export class BoardView {
     if (!this.snapshotIsCurrent) return;
     this.snapshotIsCurrent = false;
     this.snapshotFreshnessGeneration += 1;
+    // A question asked of a board that is now stale is taken back.
+    for (const state of this.ownerMergeStates.values()) {
+      if (state.phase === 'asking') this.setOwnerMerge(state, 'idle', '');
+    }
     for (const state of this.proposalStates.values()) {
       // A submitted decision stays locked. Retire review work begun against
       // stale text, but preserve an ambiguous submitted choice as the only
@@ -1046,6 +1076,7 @@ export class BoardView {
     const previous = this.snapshot;
     this.snapshot = snapshot;
     this.pruneMedia(snapshot);
+    this.pruneOwnerMerges(snapshot);
     // Submissions end only when an authoritative snapshot carries an
     // outcome, removes the row, or an HTTP refresh after an option-state refusal
     // proves the current state (even when it matches the old content).
@@ -1349,6 +1380,7 @@ export class BoardView {
       return node;
     };
     mount.append(head);
+    if (this.ownerMergeOutcome !== null) mount.append(el('div', 'board-owner__merge-outcome', this.ownerMergeOutcome));
     if (rows.length > 0) {
       const summary = el('div', 'board-owner__summary');
       summary.append(
@@ -1434,6 +1466,14 @@ export class BoardView {
     // land on its card so focus stays inside the item the operator acted on.
     const id = notificationIdFromFocusKey(focusKey);
     if (id !== null) this.focusNotification(id, this.ownerMount);
+    // MERGE takes its own row away: the band's heading keeps the place.
+    if (/:merge(?:-cancel)?$/u.test(focusKey)) {
+      const head = this.ownerMount.querySelector<HTMLElement>('#board-owner-head');
+      if (head !== null) {
+        head.tabIndex = -1;
+        head.focus({ preventScroll: true });
+      }
+    }
   }
 
   /** One pending owner decision or owner-only notice (owner release
@@ -2124,9 +2164,8 @@ export class BoardView {
   }
 
   /** One evidence-bound ready PR/MR: affected heist, the exact head every
-   * piece of evidence is bound to, its observation age, and OPEN PR /
-   * OPEN MR — an external link, not an in-app merge. Nothing here claims
-   * the merge happened. */
+   * piece of evidence is bound to, its observation age, OPEN PR /
+   * OPEN MR (an external link), and MERGE for a GitHub pull request. */
   private ownerPrRow(row: OwnerPrRow, surface: 'band' | 'bell' = 'band'): HTMLElement {
     const pr = row.pr;
     const gitlab = pr.provider === 'gitlab';
@@ -2182,8 +2221,16 @@ export class BoardView {
       open.dataset.actionId = row.actionId;
       open.title = gitlab
         ? 'Opens the merge request on GitLab — merging stays your call there'
-        : 'Opens the PR on GitHub — merging stays your call there';
+        : 'Opens the PR on GitHub';
       node.append(open);
+      // GC merges GitHub pull requests only; a merge request is merged on
+      // GitLab.
+      if (!gitlab && this.boardClient !== null && this.snapshotIsCurrent) {
+        const { merge, answer } = this.ownerMergeControl(row, surface);
+        const actions = el('div', 'board-owner__actions');
+        node.append(actions, answer);
+        actions.append(open, merge);
+      }
     } else {
       // Fail closed: an unsafe URL never becomes a link (the server
       // already refuses to project these; this is the browser guard).
@@ -2204,6 +2251,138 @@ export class BoardView {
       }));
     }
     return node;
+  }
+
+  /** MERGE beside OPEN PR: the first press asks to be sure, the second has
+   * GC merge exactly the head this row shows. The server asks the readiness
+   * gate again; its refusal is shown in its own words. The band and the bell
+   * draw one shared state, so every change redraws both. */
+  private ownerMergeControl(row: OwnerPrRow, surface: 'band' | 'bell'): { readonly merge: HTMLElement; readonly answer: HTMLElement } {
+    const { jobId, jobTitle, sha } = row.pr;
+    const key = `${jobId}\n${sha}`;
+    const state: OwnerMergeState = this.ownerMergeStates.get(key) ?? { phase: 'idle', message: '', askedAt: 0, expiry: null };
+    this.ownerMergeStates.set(key, state);
+    const words = { idle: 'MERGE', asking: 'YES, MERGE', busy: 'MERGING…', merged: 'MERGED ✓' }[state.phase];
+    const merge = el('button', 'board-owner__merge-button', words);
+    merge.type = 'button';
+    merge.setAttribute('aria-label', `${words} — ${jobTitle}`);
+    // Not `disabled`: that would drop the keyboard focus to the page.
+    merge.setAttribute('aria-disabled', String(state.phase === 'busy' || state.phase === 'merged'));
+    const cancel = el('button', 'board-owner__merge-cancel', 'Cancel');
+    cancel.type = 'button';
+    cancel.hidden = state.phase !== 'asking';
+    const mergeKey = `${row.actionId}:merge`;
+    if (surface === 'band') {
+      merge.dataset.ownerFocusKey = mergeKey;
+      cancel.dataset.ownerFocusKey = `${mergeKey}-cancel`;
+    } else {
+      merge.dataset.focusKey = mergeKey;
+      cancel.dataset.focusKey = `${mergeKey}-cancel`;
+    }
+    const answer = el('div', 'board-owner__merge-answer');
+    answer.hidden = state.message === '';
+    answer.append(el('span', 'board-owner__merge-note', state.message), cancel);
+
+    const move = (phase: OwnerMergeState['phase'], message: string): void => {
+      this.setOwnerMerge(state, phase, message);
+      this.sayOwnerMerge(message);
+      const active = document.activeElement;
+      const onCancel = active instanceof HTMLElement &&
+        (active.dataset.ownerFocusKey === `${mergeKey}-cancel` || active.dataset.focusKey === `${mergeKey}-cancel`);
+      // Cancel leaves with its question: MERGE beside it takes the focus.
+      if (onCancel && phase !== 'asking') {
+        active.closest('.board-owner__row--pr')?.querySelector<HTMLElement>('.board-owner__merge-button')?.focus({ preventScroll: true });
+      }
+      this.rerenderOwner();
+    };
+    // A held key repeats the press: it never answers the question.
+    merge.addEventListener('keydown', (event) => {
+      if (event.repeat) event.preventDefault();
+    });
+    merge.addEventListener('click', () => {
+      const client = this.boardClient;
+      if (client === null || !this.snapshotIsCurrent || state.phase === 'busy' || state.phase === 'merged') return;
+      if (state.phase === 'idle') {
+        move('asking', `Merge this pull request (at ${sha.slice(0, 8)}) on GitHub now?`);
+        state.askedAt = Date.now();
+        state.expiry = setTimeout(() => {
+          if (state.phase === 'asking') move('idle', '');
+        }, OWNER_MERGE_ASK_MS);
+        return;
+      }
+      if (Date.now() - state.askedAt < OWNER_MERGE_SETTLE_MS) return;
+      move('busy', 'Asking GitHub…');
+      void client.mergeOwnerPr(jobId, sha).then(
+        () => {
+          // An answer from before a re-pair is not this board's.
+          if (this.ownerMergeStates.get(key) !== state) return;
+          this.showOwnerMergeOutcome(`✓ Merged on GitHub: ${jobTitle}`);
+          move('merged', 'Merged on GitHub.');
+          // The next snapshot has no such row; a failed read only delays it.
+          void client.refetchSnapshot().catch(() => undefined);
+        },
+        (error: unknown) => {
+          if (this.ownerMergeStates.get(key) !== state) return;
+          const message = error instanceof BoardApiError && error.detail !== null
+            ? error.detail
+            : 'GC could not tell whether it was merged. Open the PR to check, or press Merge again.';
+          // The row may have left while GitHub answered.
+          if (this.snapshot?.ownerPrs?.some((pr) => pr.jobId === jobId && pr.sha === sha) !== true) {
+            this.showOwnerMergeOutcome(`${jobTitle}: ${message}`);
+          }
+          move('idle', message);
+        },
+      );
+    });
+    cancel.addEventListener('click', () => {
+      if (state.phase === 'asking') move('idle', '');
+    });
+    return { merge, answer };
+  }
+
+  private setOwnerMerge(state: OwnerMergeState, phase: OwnerMergeState['phase'], message: string): void {
+    if (state.expiry !== null) clearTimeout(state.expiry);
+    state.expiry = null;
+    state.phase = phase;
+    state.message = message;
+  }
+
+  private sayOwnerMerge(message: string): void {
+    if (!this.ownerMergeLive.isConnected) {
+      this.ownerMergeLive.setAttribute('role', 'status');
+      this.ownerMergeLive.setAttribute('aria-live', 'polite');
+      this.ownerMount.after(this.ownerMergeLive);
+    }
+    this.ownerMergeLive.textContent = message;
+  }
+
+  private showOwnerMergeOutcome(text: string): void {
+    if (this.ownerMergeOutcomeTimer !== null) clearTimeout(this.ownerMergeOutcomeTimer);
+    this.ownerMergeOutcome = text;
+    this.ownerMergeOutcomeTimer = setTimeout(() => {
+      this.ownerMergeOutcome = null;
+      this.ownerMergeOutcomeTimer = null;
+      this.rerenderOwner();
+    }, OWNER_MERGE_OUTCOME_MS);
+  }
+
+  /** A row that left takes its question and its old answer with it; a
+   * request still out keeps its state for the answer. */
+  private pruneOwnerMerges(snapshot: BoardSnapshot): void {
+    const shown = new Set((snapshot.ownerPrs ?? []).map((pr) => `${pr.jobId}\n${pr.sha}`));
+    for (const [key, state] of this.ownerMergeStates) {
+      if (shown.has(key) || state.phase === 'busy') continue;
+      this.setOwnerMerge(state, 'idle', '');
+      this.ownerMergeStates.delete(key);
+    }
+  }
+
+  private resetOwnerMerges(): void {
+    for (const state of this.ownerMergeStates.values()) this.setOwnerMerge(state, 'idle', '');
+    this.ownerMergeStates.clear();
+    if (this.ownerMergeOutcomeTimer !== null) clearTimeout(this.ownerMergeOutcomeTimer);
+    this.ownerMergeOutcomeTimer = null;
+    this.ownerMergeOutcome = null;
   }
 
   /** Issue #746: the one checklist renderer on the board surfaces (job

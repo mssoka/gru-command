@@ -111,7 +111,9 @@ getting the right work dispatched to the right hands.
    confirmed by Perkins), and, in a repository the owner set to "reviewed",
    one Perkins passed: GC's service merges those by itself, in code, and the
    feed says so. A revert GC opens on Undo is
-   the owner's to merge.
+   the owner's to merge. The owner can merge a GitHub pull request with
+   MERGE on its FOR YOU row; that button (`POST /api/merge/owner`) is
+   theirs alone: never call it.
 5. Durable state over clever state. If it is not written down, it did
    not happen.
 6. Attached material arrives as PATHS, never as pasted bytes. When a

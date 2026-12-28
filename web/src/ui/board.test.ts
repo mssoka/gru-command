@@ -2,7 +2,7 @@
 import { withMailboxFixture } from '../lib/mailbox-fixture.test-support.js';
 
 import { request as nodeHttpRequest } from 'node:http';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   isValidSnapshot,
   type AgentView,
@@ -6828,6 +6828,150 @@ describe('crew rail — show all (owner pick 2026-11-20; by count since 2026-12-
   });
 });
 
+
+describe('MERGE beside OPEN PR on a ready row', () => {
+  beforeEach(() => {
+    mountBoardDom();
+    vi.useFakeTimers();
+  });
+  afterEach(() => { vi.useRealTimers(); });
+  const SHA = 'a'.repeat(40);
+  const ready = (overrides = {}) => snapshot({
+    ownerPrs: [{
+      id: 'owner-pr:job-1', jobId: 'job-1', jobTitle: 'Tune', repo: 'demo', prUrl: 'https://github.com/example/demo/pull/7',
+      sha: SHA, checkedAt: '2026-01-01T00:00:00.000Z', ...overrides,
+    }],
+  });
+  const mergeClient = (mergeOwnerPr: ReturnType<typeof vi.fn>): BoardClient =>
+    ({ mergeOwnerPr, refetchSnapshot: vi.fn(() => Promise.resolve()) }) as unknown as BoardClient;
+  const button = (surface = '#board-owner') => document.querySelector<HTMLButtonElement>(`${surface} .board-owner__merge-button`)!;
+  const cancel = () => document.querySelector<HTMLButtonElement>('#board-owner .board-owner__merge-cancel')!;
+  const note = () => document.querySelector<HTMLElement>('#board-owner .board-owner__merge-note')!.textContent;
+  const live = () => document.querySelector<HTMLElement>('.board-owner__live')?.textContent;
+  const flush = () => vi.advanceTimersByTimeAsync(0);
+  const confirm = () => {
+    button().click();
+    vi.advanceTimersByTime(800);
+    button().click();
+  };
+
+  it('asks first, survives a snapshot, merges the shown head once, and says so after the row is gone', async () => {
+    let done = (): void => {};
+    const mergeOwnerPr = vi.fn(() => new Promise<void>((resolve) => { done = resolve; }));
+    const client = mergeClient(mergeOwnerPr);
+    const view = new BoardView(() => {}, client);
+    view.render(ready());
+    expect(button().previousElementSibling?.textContent).toBe('OPEN PR ↗');
+    expect([button().textContent, cancel().hidden]).toEqual(['MERGE', true]);
+    button().focus();
+    button().click();
+    expect(mergeOwnerPr).not.toHaveBeenCalled();
+    view.render(ready());
+    expect([button().textContent, cancel().hidden, note()]).toEqual(['YES, MERGE', false, 'Merge this pull request (at aaaaaaaa) on GitHub now?']);
+    expect(live()).toBe(note());
+    vi.advanceTimersByTime(800);
+    button().click();
+    button().click();
+    expect(mergeOwnerPr.mock.calls).toEqual([['job-1', SHA]]);
+    view.render(ready());
+    expect(button().getAttribute('aria-disabled')).toBe('true');
+    done();
+    await flush();
+    expect(button().textContent).toBe('MERGED ✓');
+    expect(client.refetchSnapshot).toHaveBeenCalledTimes(1);
+    view.render(snapshot({ ownerPrs: [] }));
+    expect(document.querySelector('.board-owner__merge-outcome')?.textContent).toBe('✓ Merged on GitHub: Tune');
+    expect(live()).toBe('Merged on GitHub.');
+    expect(document.activeElement?.id).toBe('board-owner-head');
+    vi.advanceTimersByTime(10_000);
+    expect(document.querySelector('.board-owner__merge-outcome')).toBeNull();
+  });
+
+  it('a double click or a held key never answers the question', () => {
+    const mergeOwnerPr = vi.fn(() => Promise.resolve());
+    const view = new BoardView(() => {}, mergeClient(mergeOwnerPr));
+    view.render(ready());
+    button().click();
+    vi.advanceTimersByTime(300);
+    button().click();
+    expect([mergeOwnerPr.mock.calls.length, button().textContent]).toEqual([0, 'YES, MERGE']);
+    const held = new KeyboardEvent('keydown', { key: 'Enter', repeat: true, cancelable: true, bubbles: true });
+    button().dispatchEvent(held);
+    expect(held.defaultPrevented).toBe(true);
+    const pressed = new KeyboardEvent('keydown', { key: 'Enter', cancelable: true, bubbles: true });
+    button().dispatchEvent(pressed);
+    expect(pressed.defaultPrevented).toBe(false);
+  });
+
+  it('the band and the bell ask together: neither merges unasked', () => {
+    const view = new BoardView(() => {}, mergeClient(vi.fn()));
+    view.render(ready());
+    const bell = '#notification-list';
+    expect(button(bell).textContent).toBe('MERGE');
+    button().click();
+    expect([button().textContent, button(bell).textContent]).toEqual(['YES, MERGE', 'YES, MERGE']);
+    expect(document.querySelector(`${bell} .board-owner__merge-note`)?.textContent).toContain('on GitHub now?');
+  });
+
+  it('the question is taken back by Cancel, by time, by a lost board, by a new head and by a re-pair', () => {
+    const mergeOwnerPr = vi.fn();
+    const view = new BoardView(() => {}, mergeClient(mergeOwnerPr));
+    const ask = (): void => {
+      view.render(ready());
+      button().click();
+      expect(button().textContent).toBe('YES, MERGE');
+    };
+    ask();
+    cancel().focus();
+    cancel().click();
+    expect(button().textContent).toBe('MERGE');
+    expect(document.activeElement).toBe(button());
+    ask();
+    vi.advanceTimersByTime(15_000);
+    expect(button().textContent).toBe('MERGE');
+    ask();
+    view.markSnapshotStale();
+    expect(button()).toBeNull();
+    view.render(ready());
+    expect(button().textContent).toBe('MERGE');
+    ask();
+    view.render(ready({ sha: 'b'.repeat(40) }));
+    expect(button().textContent).toBe('MERGE');
+    ask();
+    view.bindClient(mergeClient(mergeOwnerPr));
+    view.render(ready());
+    expect(button().textContent).toBe('MERGE');
+    expect(mergeOwnerPr).not.toHaveBeenCalled();
+  });
+
+  it('a refusal shows the server\'s words until its row leaves; a lost answer says it is unknown', async () => {
+    const mergeOwnerPr = vi.fn()
+      .mockRejectedValueOnce(new BoardApiError('/api/merge/owner', 409, 'not_ready', 'Not merged: a newer commit was pushed.'))
+      .mockRejectedValueOnce(new Error('the network is down'));
+    const view = new BoardView(() => {}, mergeClient(mergeOwnerPr));
+    view.render(ready());
+    confirm();
+    await flush();
+    expect([button().textContent, note()]).toEqual(['MERGE', 'Not merged: a newer commit was pushed.']);
+    view.render(snapshot({ ownerPrs: [] }));
+    view.render(ready());
+    expect(note()).toBe('');
+    confirm();
+    await flush();
+    expect(note()).toContain('could not tell whether it was merged');
+  });
+
+  it('a GitLab merge request, an unsafe link and a board with no client have no MERGE', () => {
+    const view = new BoardView(() => {}, mergeClient(vi.fn()));
+    view.render(ready({ provider: 'gitlab', prUrl: 'https://gitlab.example.test/acme/app/-/merge_requests/7' }));
+    expect(button()).toBeNull();
+    view.render(ready({ prUrl: 'javascript:alert(1)' }));
+    expect(button()).toBeNull();
+    mountBoardDom();
+    new BoardView(() => {}).render(ready());
+    expect(button()).toBeNull();
+  });
+});
 
 describe('#712: Undo on a merge GC made, and why a ready pull request waits', () => {
   beforeEach(mountBoardDom);

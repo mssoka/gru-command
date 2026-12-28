@@ -628,8 +628,8 @@ test.describe('board (E6, mock feed)', () => {
     await expect(band).not.toContainText('ack this notification');
     // Machine attention stays out of the owner band (NEEDS GRU owns it).
     await expect(band).not.toContainText('quota wall');
-    // The ready PR row: exact-head reason + OPEN PR as an external link
-    // (never an in-app merge button).
+    // The ready PR row: exact-head reason + OPEN PR as an external link,
+    // with MERGE beside it.
     const pr = band.locator('.board-owner__row--pr', { hasText: 'Fix the payment retry loop' });
     await expect(pr).toBeVisible();
     await expect(pr).toContainText('ready for you');
@@ -638,6 +638,26 @@ test.describe('board (E6, mock feed)', () => {
     await expect(open).toHaveText('OPEN PR ↗');
     await expect(open).toHaveAttribute('href', 'https://example.invalid/pr/41');
     await expect(open).toHaveAttribute('target', '_blank');
+    // The first press only asks, a double click or a held key included;
+    // Cancel takes it back.
+    const asked: string[] = [];
+    page.on('request', (request) => { if (request.url().includes('/api/merge/owner')) asked.push(request.url()); });
+    const merge = pr.locator('.board-owner__merge-button');
+    await expect(merge).toHaveText('MERGE');
+    const before = await merge.boundingBox();
+    await merge.dblclick();
+    await expect(merge).toHaveText('YES, MERGE');
+    expect((await merge.boundingBox())?.width).toBe(before?.width);
+    await pr.locator('.board-owner__merge-cancel').click();
+    await merge.focus();
+    await page.keyboard.down('Enter');
+    await page.keyboard.down('Enter');
+    await page.keyboard.up('Enter');
+    await expect(merge).toHaveText('YES, MERGE');
+    await pr.locator('.board-owner__merge-cancel').click();
+    await expect(merge).toHaveText('MERGE');
+    await expect(merge).toBeFocused();
+    expect(asked).toEqual([]);
     // Machine attention stays OUT of the owner band (NEEDS GRU owns it).
     await expect(band).not.toContainText('Review round demo-api-payment-fix-r1 is INCOMPLETE');
     await expect(band).not.toContainText('Agent mock-minion-quota stopped');

@@ -2468,6 +2468,7 @@ export const PUBLIC_REVIEW_EXECUTABLE_PATHS: ReadonlySet<string> = new Set([
   "dist/dispatch/low-risk.js",
   "dist/dispatch/obligations.js",
   "dist/dispatch/owner-approvals.js",
+  "dist/dispatch/owner-merge.js",
   "dist/dispatch/perkins-github-app.js",
   "dist/dispatch/perkins-review/admission.js",
   "dist/dispatch/perkins-review/artifacts.js",

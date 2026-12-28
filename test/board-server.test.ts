@@ -28,6 +28,7 @@ import type { MailboxItem } from '../src/ledger/mailbox.js';
 import { reconcileReportClosures } from '../src/dispatch/durable-reconcile.js';
 import { markHistoricalDirectiveFixture } from './helpers/directive-native-fixture.js';
 import { binningCloseoutRoute, CanceledRequestCloseout } from '../src/dispatch/canceled-request-closeout.js';
+import { OwnerMergeFailed, OwnerMergeRefusal, type OwnerMergeResult } from '../src/dispatch/owner-merge.js';
 import { AutoMergeUndoFailed, AutoMergeUndoRefusal, type AutoMergeUndoResult } from '../src/dispatch/auto-merge.js';
 import { GhApiError } from '../src/dispatch/github-poll.js';
 import { surfaceDirectiveRecovery } from '../src/dispatch/directive-progress.js';
@@ -75,6 +76,7 @@ async function boot(
     ) => { readonly ok: boolean; readonly rearmed?: boolean; readonly superseded?: boolean; readonly closed?: boolean; readonly reason?: string } | void;
     binningCloseout: (jobId: string, body: Record<string, unknown>) => { readonly status: number; readonly body: unknown } | null;
     undoAutoMerge: (notificationId: string) => Promise<AutoMergeUndoResult>;
+    mergeOwnerPr: (jobId: string, sha: string) => Promise<OwnerMergeResult>;
   }> = {},
 ): Promise<{
   port: number;
@@ -415,6 +417,36 @@ describe('board server — HTTP API', () => {
       expect((await postJson(wired.port, '/api/merge/undo', 'undo-token', {})).status).toBe(400);
       expect(seen).toEqual(['merged', 'missing', 'busy', 'down', 'refused']);
       expect(await postJson(bare.port, '/api/merge/undo', 'undo-token', { notificationId: 'merged' })).toMatchObject({ status: 503, body: { error: 'unavailable' } });
+    } finally {
+      await wired.close();
+      await bare.close();
+    }
+  });
+
+  it('MERGE answers only the paired board, with the merge, a named refusal or GitHub\'s failure', async () => {
+    const seen: string[] = [];
+    const wired = await boot('merge-token', {
+      mergeOwnerPr: async (jobId, sha) => {
+        seen.push(`${jobId}@${sha}`);
+        if (jobId === 'missing') throw new OwnerMergeRefusal('not_found', 'unknown');
+        if (jobId === 'moved') throw new OwnerMergeRefusal('not_ready', 'a newer commit was pushed');
+        if (jobId === 'down') throw new OwnerMergeFailed('may or may not be merged', new Error('raw gh text'));
+        return { merged: true, number: 7, url: 'https://github.com/acme/app/pull/7' };
+      },
+    });
+    const bare = await boot('merge-token');
+    const post = (jobId: string, token: string | null = 'merge-token') => postJson(wired.port, '/api/merge/owner', token, { jobId, sha: 'abc' });
+    try {
+      expect((await post('ok', null)).status).toBe(401);
+      expect((await post('ok', 'wrong')).status).toBe(401);
+      expect((await postJson(wired.port, '/api/merge/owner', 'merge-token', { jobId: 'ok' })).status).toBe(400);
+      expect(seen).toEqual([]);
+      expect(await post('ok')).toEqual({ status: 200, body: { merged: true, number: 7, url: 'https://github.com/acme/app/pull/7' } });
+      expect(await post('missing')).toMatchObject({ status: 404, body: { error: 'not_found' } });
+      expect(await post('moved')).toEqual({ status: 409, body: { error: 'not_ready', detail: 'a newer commit was pushed' } });
+      expect(await post('down')).toEqual({ status: 502, body: { error: 'github_failed', detail: 'may or may not be merged' } });
+      expect(seen).toEqual(['ok@abc', 'missing@abc', 'moved@abc', 'down@abc']);
+      expect((await postJson(bare.port, '/api/merge/owner', 'merge-token', { jobId: 'ok', sha: 'abc' })).status).toBe(503);
     } finally {
       await wired.close();
       await bare.close();

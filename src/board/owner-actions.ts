@@ -150,7 +150,7 @@ export interface OwnerPrView {
   readonly jobId: string;
   readonly jobTitle: string;
   readonly repo: string;
-  /** https PR/MR URL — the OPEN target, never an in-app merge. */
+  /** https PR/MR URL — the OPEN target. */
   readonly prUrl: string;
   /** The exact head sha every piece of evidence is bound to. */
   readonly sha: string;
@@ -491,7 +491,7 @@ export function ownerReadyStanding(ledger: OwnerReadyLedger, job: OwnerReadyJob,
  * What FOR YOU shows for one job's pull request, as one clause Gru is given
  * beside a READY verdict, so it reports the board and never guesses:
  * whether a ready-to-merge row shows now, and if not, why. `merging` says
- * whether GC is merging that head by itself (the board then hides the row).
+ * whether that head is merged or GC is merging it (the board then hides the row).
  */
 export function ownerReadyFact(
   ledger: OwnerReadyLedger & Pick<LedgerApi, 'getJob' | 'listRounds'>,
@@ -504,7 +504,7 @@ export function ownerReadyFact(
   const rounds = ledger.listRounds(jobId).map((round) => ({ id: round.id, status: round.status, verdict: round.verdict, targetRef: round.targetRef }));
   const standing = ownerReadyStanding(ledger, { id: job.id, repo: job.repo, title: job.title, status: job.status, prUrl: job.prUrl, rounds }, now);
   if (standing.row === null) return `FOR YOU shows no ready-to-merge row for it now: ${standing.why}`;
-  if (merging(jobId, standing.row.sha)) return 'FOR YOU shows no ready-to-merge row for it now: GC is merging this head by itself';
+  if (merging(jobId, standing.row.sha)) return 'FOR YOU shows no ready-to-merge row for it now: this head is merged, or GC is merging it now';
   const basis = standing.row.noChecks === undefined
     ? 'its checks passed'
     : standing.row.noChecks.testRun === 'passed'

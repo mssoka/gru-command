@@ -90,11 +90,11 @@ export interface BuildStatusReaderOptions {
    * (`<workspace>/<name>`); null, or absent, when GC can't tell. */
   readonly recordsPath?: (name: string) => string | null;
   /**
-   * Until when GC merges this head of this job by itself (automatic merging,
-   * #702), or null when it does not: such a heist is `merging`, never "ready
+   * Until when this head of this job counts as merged or being merged (by GC
+   * itself, #702, or by the owner's MERGE), or null when it does not: such a heist is `merging`, never "ready
    * for you to merge". The seam for src/dispatch/auto-merge.ts's
    * `autoMergeHeadUntil(ledger, jobId, sha, now)`, the answer FOR YOU's
-   * `autoMergeHasHead` gives; absent, GC merges nothing by itself.
+   * `autoMergeHasHead` gives; absent, no heist is `merging`.
    */
   readonly mergesItself?: (jobId: string, sha: string, now: number) => number | null;
   /** The workflow every proposal names, as intake reads it (`IntakeService.workflow`),

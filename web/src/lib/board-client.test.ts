@@ -189,6 +189,19 @@ describe('board client', () => {
     await waitFor(() => seen.includes('still-alive'), 'live after noise');
   });
 
+  it('MERGE posts the job and the exact head, and only a confirmed merge resolves', async () => {
+    let answer: unknown = { merged: true, number: 7, url: 'https://github.com/acme/app/pull/7' };
+    const fetchImpl = vi.fn(async () => new Response(JSON.stringify(answer), { status: 200 }));
+    client = new BoardClient(
+      { token: TOKEN, host: `127.0.0.1:${server.port}`, fetchImpl: fetchImpl as unknown as typeof fetch },
+      { connection: () => {}, snapshot: () => {}, fatal: () => {} },
+    );
+    await client.mergeOwnerPr('job-1', 'abc');
+    expect(fetchImpl).toHaveBeenCalledWith('/api/merge/owner', expect.objectContaining({ method: 'POST', body: JSON.stringify({ jobId: 'job-1', sha: 'abc' }) }));
+    answer = {};
+    await expect(client.mergeOwnerPr('job-1', 'abc')).rejects.toThrow('did not confirm the merge');
+  });
+
   it('preserves the domain conflict code from a refused owner-decision HTTP response', async () => {
     const fetchImpl = vi.fn(async () =>
       new Response(
