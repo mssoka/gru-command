@@ -74,6 +74,7 @@ import { defaultGhRunner, GhCliApi, GitHubSignalPoll, type LaneRemoteResolver } 
 import { AutoMerger, AutoMergeUndoRefusal, autoMergeHeadUntil, managedRepoNameResolver } from './dispatch/auto-merge.js';
 import { HeadChecksWatch, gitFullVerifyDeclared, headChecksRereadMs } from './dispatch/head-checks.js';
 import { ownerReadyFact } from './board/owner-actions.js';
+import { OwnerMerger } from './dispatch/owner-merge.js';
 import { GhReviewedApi } from './dispatch/reviewed-merge.js';
 import { GitLabSignalPoll } from './dispatch/gitlab-poll.js';
 import { GitLabRepoOverviewApi } from './repos/gitlab-overview.js';
@@ -799,7 +800,7 @@ async function main(): Promise<number> {
   };
   // How each plan's build stands (#693 phase 3): the PLANS band, the job
   // rows, the plan routes and the Plan room's stream read it. A head GC
-  // merges by itself (#702) is "merging", never one for the owner: the same
+  // merges by itself (#702), or the owner merged from the board, is "merging", never one for the owner: the same
   // answer that keeps it off FOR YOU (`autoMergeHasHead`), with the moment
   // it can end. A repository GC no longer manages keeps its records under
   // the workspace, where intake put them.
@@ -1424,6 +1425,12 @@ async function main(): Promise<number> {
   // The automatic merge step exists once Silas does; until then Undo is
   // refused (#712).
   let autoMerger: AutoMerger | undefined = undefined;
+  // The owner's own MERGE needs no Silas: it reads and asks GitHub itself.
+  const ownerMerger = new OwnerMerger({
+    ledger,
+    host: new GhCliApi(),
+    log: (level, msg, fields) => logger.log(level, msg, fields),
+  });
   const board = createBoardServer({
     config,
     isGameRepo: (repo) => isGame(repo),
@@ -1433,6 +1440,7 @@ async function main(): Promise<number> {
     bus,
     notifications,
     binningCloseout: binningCloseoutRoute(() => closeout),
+    mergeOwnerPr: (jobId, sha) => ownerMerger.merge(jobId, sha),
     undoAutoMerge: (id) => {
       if (autoMerger === undefined) throw new AutoMergeUndoRefusal('in_progress', 'GC is still starting; try Undo again in a moment');
       return autoMerger.undo(id);

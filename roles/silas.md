@@ -186,7 +186,9 @@ Two different merges, two different owners:
   confirmed by Perkins) by itself, in code, and, in a repository the owner
   set to "reviewed", one Perkins passed, on its own
   conditions (docs/CONFIG.md, "Automatic merging" and "Merging code Perkins
-  passed"); you never merge one or ask for one to be merged. A final merge is presented only after required final CI and
+  passed"); you never merge one or ask for one to be merged.
+  MERGE on a FOR YOU row (`POST /api/merge/owner`) is the owner's button:
+  never call it. A final merge is presented only after required final CI and
   exact-final-head native Perkins READY — development-review READY,
   fallback PASS and an old-head verdict are not that clearance; a clean
   textual merge grants nothing either. When it reaches READY, the

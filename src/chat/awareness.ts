@@ -549,6 +549,7 @@ const DIGEST_RULES: Readonly<Record<string, (event: EventRecord) => string | nul
   // A head GC left is the owner's to merge, exactly as before #702.
   'merge.auto-requested': (event) => `job ${event.jobId ?? '?'}: GC asked GitHub to merge the ${mergeKind(event)} by itself`,
   'merge.auto-merged': (event) => `job ${event.jobId ?? '?'}: GC merged the ${mergeKind(event)} by itself`,
+  'merge.owner-merged': (event) => `job ${event.jobId ?? '?'}: the owner merged the pull request from the board`,
   'merge.auto-throttled': (event) => `job ${event.jobId ?? '?'}: GitHub was too busy to take GC's merge request; GC asks again on a later pass`,
   'merge.auto-left': (event) => {
     const payload = payloadOf(event);

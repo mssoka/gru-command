@@ -1472,7 +1472,9 @@ shown. A request that has had no answer for 5 minutes gives the row back,
 whether or not GC can read GitHub by then, so you can merge it yourself.
 Before GC first looks at a newly passed head (at most one poll pass, about a
 minute) the row can show; if you merge it first, GC sees it merged and does
-nothing.
+nothing. Once you press MERGE on the row, GC never asks for that head by
+itself, even when GitHub's answer was unclear, unless GitHub refused your
+press.
 
 **Checks that report late.** GC reads the checks on the head once, right
 before the merge. A check that only starts or posts its status after that read

@@ -223,7 +223,7 @@ export function buildStatus(input: BuildStatusInput): BuildStatus | null {
     if (job?.status === 'delivered' || job?.status === 'in-review') {
       const review = input.review.get(job.id);
       if (review?.kind === 'ready' && facts.prUrl !== null) return { ...facts, state: 'ready-to-merge', words: 'Ready for you to merge' };
-      if (review?.kind === 'merging') return { ...facts, state: 'merging', words: 'Passed: GC is merging it' };
+      if (review?.kind === 'merging') return { ...facts, state: 'merging', words: 'Passed: it is being merged' };
       if (review?.kind === 'closed') {
         return held(facts, 'owner', `its pull request was closed without merging. Open it again on ${review.host} and the work goes on, or ask Gru to bin the job; then you can approve this heist again`);
       }
@@ -518,7 +518,7 @@ function lineOf(item: HeistStatus, name: string): string {
     case 'failed': return `${name} failed: ${item.reason ?? 'GC does not know why'}.`;
     case 'held': return `${name} is ${item.words.charAt(0).toLowerCase()}${item.words.slice(1)}.`;
     case 'ready-to-merge': return `${name} is ready for you to merge${item.prUrl === null ? '' : `: ${item.prUrl}`}.`;
-    case 'merging': return `${name} passed; GC is merging it.`;
+    case 'merging': return `${name} passed; it is being merged.`;
     case 'with-perkins': return `${name} is with Perkins.`;
     case 'working': return `A minion is building ${name}.`;
     case 'queued': return `${name} is ${item.words.charAt(0).toLowerCase()}${item.words.slice(1)}.`;

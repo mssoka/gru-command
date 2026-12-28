@@ -431,12 +431,14 @@ A permanent **FOR YOU** owner band (owner approval 2026-09-28;
 decision-inbox release 2026-10-11) sits
 ABOVE the job bands — typed owner decisions with recorded choices,
 owner-only notices (no fake Ack) and evidence-bound ready PRs/MRs
-(`OPEN PR` / `OPEN MR`, external https link only, the row carrying the
+(`OPEN PR` / `OPEN MR`, external https link only, with a two-press
+`MERGE` beside `OPEN PR`, the row carrying the
 exact approved head, `CI green at that head`, and `observed <age> ago`) —
 see [BOARD.md](./BOARD.md) for the semantics and the fail-closed
 readiness rule. A question card may also carry an optional provider link
 (`decision.link: {url, label}`), rendered beside the question as the same
-green `OPEN PR ↗` external action the ready row uses (`target="_blank"`,
+`OPEN PR ↗` external action the ready row uses, in green (beside MERGE the
+row's own is plain) (`target="_blank"`,
 `rel="noopener noreferrer"`, https-only with no credentials or alternate
 port); the label is its tooltip and names the destination in its
 accessible name (`OPEN PR ↗ — <label>`, keeping the visible action in the

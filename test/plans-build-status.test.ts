@@ -357,10 +357,10 @@ describe('how a plan\'s build stands, from the records a heist leaves as it goes
     await considerMerge(h, pr, { auto: 'low-risk', autoExplicit: true, repos: {} });
     expect(h.ledger.listJobEvents(shared, { limit: 100 }).filter((event) => event.kind === AUTO_MERGE_MERGED_EVENT)).toHaveLength(1);
     const merging = await h.read(planId);
-    expect(heist(merging, 'shared-list')).toMatchObject({ state: 'merging', words: 'Passed: GC is merging it', prUrl: pr.url });
+    expect(heist(merging, 'shared-list')).toMatchObject({ state: 'merging', words: 'Passed: it is being merged', prUrl: pr.url });
     expect(heist(merging, 'live-updates').words).toBe('Waiting on Shared list');
     expect(merging.summary.ready).toBe(0);
-    expect(merging.lines).toContain('Shared list passed; GC is merging it.');
+    expect(merging.lines).toContain('Shared list passed; it is being merged.');
     expect(merging.lines.join(' ')).not.toContain('for you to merge');
     expect(board.snapshot().ownerPrs ?? []).toEqual([]);
     // GitHub's merge reaches the ledger as the pull request merged.

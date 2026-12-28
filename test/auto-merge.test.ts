@@ -334,6 +334,39 @@ describe('each condition failing on its own leaves the pull request to the owner
     expect(leftReasons(r.ledger, 'job-1')).toEqual([]);
   });
 
+  it('a head the owner asked to merge is not asked for by GC, until GitHub refuses the owner', async () => {
+    const r = rig();
+    const lane = seedReady(r.ledger, { jobId: 'job-1', number: 7 });
+    r.ledger.appendCustomEvent({ kind: 'merge.owner-requested', jobId: 'job-1', payload: { head: H, pr: 7 } });
+    await consider(r.merger(), lane, openPull(lane));
+    expect(r.host.calls).toEqual([]);
+    expect(leftReasons(r.ledger, 'job-1')).toEqual([]);
+    r.ledger.appendCustomEvent({ kind: 'merge.owner-refused', jobId: 'job-1', payload: { head: H, pr: 7 } });
+    await consider(r.merger(), lane, openPull(lane));
+    expect(r.host.merges()).toHaveLength(1);
+    // Refused, then pressed again: the owner's again.
+    const again = rig();
+    const second = seedReady(again.ledger, { jobId: 'job-1', number: 7 });
+    for (const kind of ['merge.owner-requested', 'merge.owner-refused', 'merge.owner-requested']) {
+      again.ledger.appendCustomEvent({ kind, jobId: 'job-1', payload: { head: H, pr: 7 } });
+    }
+    await consider(again.merger(), second, openPull(second));
+    expect(again.host.calls).toEqual([]);
+  });
+
+  it('a merge the owner made is never announced as GC\'s, though GC\'s own request had no answer', async () => {
+    const r = rig();
+    const lane = seedReady(r.ledger, { jobId: 'job-1', number: 7 });
+    r.host.answers = [new GhApiError('merge: timed out')];
+    await consider(r.merger(), lane, openPull(lane));
+    expect(r.host.merges()).toHaveLength(1);
+    r.ledger.appendCustomEvent({ kind: 'merge.owner-merged', jobId: 'job-1', payload: { head: H, pr: 7 } });
+    await consider(r.merger(), lane, openPull(lane, { merged: true, state: 'closed' }));
+    expect(r.ledger.latestJobEvent('job-1', 'merge.auto-merged')).toBeNull();
+    expect(leftReasons(r.ledger, 'job-1')).toEqual(['outcome_unknown']);
+    expect(r.ledger.listNotifications({ limit: 10 }).filter((row) => row.kind.startsWith('merge.auto-merged') || row.kind === 'merge.auto-left')).toEqual([]);
+  });
+
   it('no Perkins READY on this exact head: nothing is decided', async () => {
     const r = rig();
     const lane = seedReady(r.ledger, { jobId: 'job-1', number: 7 });

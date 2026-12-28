@@ -106,6 +106,21 @@ export const AUTO_MERGE_LEFT_EVENT = 'merge.auto-left';
 export const AUTO_MERGE_THROTTLED_EVENT = 'merge.auto-throttled';
 const OUTCOME_EVENTS = [AUTO_MERGE_MERGED_EVENT, AUTO_MERGE_LEFT_EVENT] as const;
 
+/** A merge the owner asked for with MERGE on a ready row
+ * (src/dispatch/owner-merge.ts): asked, merged, or refused by GitHub. */
+export const OWNER_MERGE_REQUESTED_EVENT = 'merge.owner-requested';
+export const OWNER_MERGE_MERGED_EVENT = 'merge.owner-merged';
+export const OWNER_MERGE_REFUSED_EVENT = 'merge.owner-refused';
+
+/** Whether the owner asked GC to merge `head` and GitHub did not refuse:
+ * GC then never asks for the same merge by itself. */
+export function ownerMergeAsked(ledger: Pick<LedgerApi, 'latestJobEventByPayloadField'>, jobId: string, head: string): boolean {
+  const asked = ledger.latestJobEventByPayloadField(jobId, OWNER_MERGE_REQUESTED_EVENT, 'head', head);
+  if (asked === null) return false;
+  const refused = ledger.latestJobEventByPayloadField(jobId, OWNER_MERGE_REFUSED_EVENT, 'head', head);
+  return refused === null || refused.seq < asked.seq;
+}
+
 /** The once-per-install FOR YOU card (id and kind), posted when some managed
  * repository merges by default rather than by the owner's own line. */
 export const AUTO_MERGE_ON_CARD = 'merge.auto-on';
@@ -453,7 +468,7 @@ export function pendingAutoMerge(
  * again, whether or not GitHub can be read. */
 export const AUTO_MERGE_ROW_HIDE_MS = 5 * 60 * 1000;
 
-/** Whether GC has merged `head` by itself, or asked GitHub to less than
+/** Whether `head` is merged (by GC itself, or by the owner's MERGE), or GC asked GitHub to less than
  * {@link AUTO_MERGE_ROW_HIDE_MS} ago and not yet seen the answer: the FOR
  * YOU ready row then waits for GC instead of offering the owner a merge
  * already under way. A head GC left to the owner is never covered. */
@@ -467,7 +482,7 @@ export function autoMergeHasHead(
 }
 
 /** Until when `autoMergeHasHead` stays true for this head: Infinity once
- * GC merged it, the end of the 5 minutes while its request is unanswered;
+ * it was merged, the end of the 5 minutes while its request is unanswered;
  * null when it is false now. A page that shows the answer (the build
  * status, #693) is told again at that moment. */
 export function autoMergeHeadUntil(
@@ -477,7 +492,9 @@ export function autoMergeHeadUntil(
   now: number,
 ): number | null {
   const normalized = head.toLowerCase();
-  if (ledger.latestJobEventByPayloadField(jobId, AUTO_MERGE_MERGED_EVENT, 'head', normalized) !== null) return Number.POSITIVE_INFINITY;
+  for (const kind of [AUTO_MERGE_MERGED_EVENT, OWNER_MERGE_MERGED_EVENT]) {
+    if (ledger.latestJobEventByPayloadField(jobId, kind, 'head', normalized) !== null) return Number.POSITIVE_INFINITY;
+  }
   const pending = pendingAutoMerge(ledger, jobId);
   if (pending === null || pending.head !== normalized) return null;
   const asked = Date.parse(pending.ts);
@@ -1719,16 +1736,27 @@ export class AutoMerger implements AutoMergeStep {
     this.log('info', 'automatic merge: held for an owner check', { job: lane.jobId, pr: pr.number, head, check: check.id });
   }
 
-  /** Whether `head` already has an outcome (a pending request is read
+  /** Whether `head` already has an outcome, or the owner asked for its merge (a pending request is read
    * separately; a throttled one leaves the head undecided). */
   private decided(jobId: string, head: string): boolean {
-    return OUTCOME_EVENTS.some((kind) => this.ledger.latestJobEventByPayloadField(jobId, kind, 'head', head) !== null);
+    return ownerMergeAsked(this.ledger, jobId, head) ||
+      OUTCOME_EVENTS.some((kind) => this.ledger.latestJobEventByPayloadField(jobId, kind, 'head', head) !== null);
   }
 
   /** A request without an outcome, settled by what this pass sees: merged
    * at that head means GC's merge went through; anything else is left to
    * the owner, never asked again. */
   private settleObserved(lane: TrackedLane, pull: GhPull, pending: Pending): void {
+    if (this.ledger.latestJobEventByPayloadField(lane.jobId, OWNER_MERGE_MERGED_EVENT, 'head', pending.head) !== null) {
+      // GitHub took the owner's MERGE, so GC's own unanswered request did
+      // not merge it: no notice says GC did.
+      this.ledger.appendCustomEvent({
+        kind: AUTO_MERGE_LEFT_EVENT,
+        jobId: lane.jobId,
+        payload: { head: pending.head, pr: pull.number, url: pull.url, repo: repoFullName(lane.repo), reason: 'outcome_unknown', why: 'you merged it from the board' },
+      });
+      return;
+    }
     const files = this.recordedFiles(pending.payload);
     if (pull.merged && pull.headSha?.toLowerCase() === pending.head) {
       // A request from before #712 carries no mode: it was a low-risk one.

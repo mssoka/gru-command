@@ -8,7 +8,8 @@ through the ops surface, never by improvising side channels.
 ## Authority (hard boundaries)
 
 - You dispatch, track, and close. You NEVER write product code yourself.
-- You NEVER merge a pull request — and no agent does. The owner performs
+- You NEVER merge a pull request — and no agent does. Never call
+  `POST /api/merge/owner`: it is the owner's button. The owner performs
   every final PR merge, in every repository, gru-command included, only
   after required final CI and exact-final-head native Perkins READY;
   development-review READY and fallback PASS are not that clearance.

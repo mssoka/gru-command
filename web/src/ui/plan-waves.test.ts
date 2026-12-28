@@ -52,7 +52,7 @@ function card(key: string, question: string, status: 'open' | 'answered'): PlanV
 function status(states: Readonly<Record<string, HeistState>>, said: Readonly<Record<string, string>> = {}): BuildStatus {
   const words: Readonly<Record<HeistState, string>> = {
     planned: 'Not approved yet', waiting: 'Waiting on Shared list', queued: 'Queued for the next free minion', working: 'A minion is building it',
-    'with-perkins': 'With Perkins', 'ready-to-merge': 'Ready for you to merge', merging: 'Passed: GC is merging it', merged: 'Merged',
+    'with-perkins': 'With Perkins', 'ready-to-merge': 'Ready for you to merge', merging: 'Passed: it is being merged', merged: 'Merged',
     failed: 'Failed: it ended without a pull request to merge', held: 'Held: Gru parked it: ask Gru why, or to start it again',
   };
   const heists = KEYS.map((key) => {
@@ -1175,7 +1175,7 @@ describe('what this page can\'t say', () => {
   it('shows GC merging a pull request as work under way, not as done', () => {
     const r = rig();
     r.draw({ build: buildView({ approvals: [approval(KEYS)], blueprintFile: { path: COPY, current: true }, status: status({ 'shared-list': 'merging' }) }, handedAll) });
-    expect([r.$('.plan-waves__card[data-key="shared-list"]').dataset['tone'], r.text('.plan-waves__card[data-key="shared-list"] .plan-waves__row')]).toEqual(['work', ['Passed: GC is merging it']]);
+    expect([r.$('.plan-waves__card[data-key="shared-list"]').dataset['tone'], r.text('.plan-waves__card[data-key="shared-list"] .plan-waves__row')]).toEqual(['work', ['Passed: it is being merged']]);
   });
 
   it('says a read of the build that failed, with Try again, and keeps what was read before', () => {

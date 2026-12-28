@@ -482,7 +482,7 @@ export interface OwnerPrView {
   readonly jobId: string;
   readonly jobTitle: string;
   readonly repo: string;
-  /** https PR/MR URL — the OPEN target, never an in-app merge. */
+  /** https PR/MR URL — the OPEN target. */
   readonly prUrl: string;
   /** The exact head sha every piece of evidence is bound to. */
   readonly sha: string;

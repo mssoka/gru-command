@@ -1907,6 +1907,7 @@ test.describe('notification readability — fixed long-content fixtures', () => 
             [`${readyRow} .board-owner__tick`, 'ready row: plain fact'],
             [`${readyRow} .board-owner__meta`, 'ready row: evidence line'],
             [`${readyRow} .board-owner__open`, 'ready row: open link'],
+            [`${readyRow} .board-owner__merge-button`, 'ready row: merge button'],
           ];
           const failures: { pair: string; ratio: number }[] = [];
           for (const [selector, label] of pairs) {

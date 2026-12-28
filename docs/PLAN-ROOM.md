@@ -1613,7 +1613,7 @@ open). Each card says what its heist is now, in GC's words from `GET
 /api/plans/:id/build`'s status: "Queued for the next free minion", "A
 minion is building it", "With Perkins", "Ready for you to merge" (a green
 chip that leads to the pull request, as green is on the board), "Passed:
-GC is merging it" (work under way, not green), "Merged", "Failed: …" and
+it is being merged" (work under way, not green), "Merged", "Failed: …" and
 "Held: …" (coral). A heist that stopped links to its job on BUILD
 (`/?job=<id>` opens it there) and to its pull request. Where the page has
 no note of its own, the card says GC's `changed` line ("version 3's change
@@ -3865,7 +3865,7 @@ prove it:
 | working | `A minion is building it` | its job is `dispatched` or `working` |
 | with-perkins | `With Perkins` | its job is `delivered` or `in-review`, and the owner-ready gate does not pass |
 | ready-to-merge | `Ready for you to merge` | the job is in review with a pull request, Perkins passed its exact head, and the branch reads open, mergeable and green: the same gate as FOR YOU's ready card (`ownerReadyRow`) |
-| merging | `Passed: GC is merging it` | that gate passes and GC merges it by itself |
+| merging | `Passed: it is being merged` | that gate passes and GC merges it by itself, or the owner merged it with MERGE on BUILD |
 | merged | `Merged` | its job is `merged` |
 | failed | `Failed: GC could not start a minion on it` (the entry failed), `… it was cancelled before a minion started it`, `… its job was binned`, `… its pull request was closed without being merged` or `… it ended without a pull request to merge` (done) | the entry or the job |
 | held | `Held by you: <the reason>`, `Held by Gru: …`, `Held by Silas: …` or `Held by GC: …` (whoever the newest `pipeline.held` names: Gru, Silas or GC by name, anyone else the owner; `heldWords`, which says `Held: …` where the reason already starts with the holder's name); `Held: its work is blocked: ask Gru what it needs` (GC and its minion both block jobs, and neither is named); `Held: Gru parked it: ask Gru why, or to start it again` (only Gru parks a job); `Held by you: its pull request was closed without merging. Open it again on GitHub and the work goes on, or ask Gru to bin the job; then you can approve this heist again`; or `Held: GC …` when GC cannot read it (a lost queue entry or job) | the entry's hold, the job's `blocked` or `parked`, the newest observation of its pull request (closed, not merged), or a record missing |
@@ -3941,8 +3941,8 @@ stands, and the same way back.
 wait for the owner. The reader asks `autoMergeHeadUntil` (`mergesItself`
 in `src/main.ts`), the answer FOR YOU's `autoMergeHasHead` gives with the
 moment it ends: once GC has merged the head, or asked GitHub to less than 5
-minutes ago without an answer, the heist is `merging` ("Passed: GC is
-merging it") and is not counted among the owner's. While GC only waits (its
+minutes ago without an answer, or the owner merged it with MERGE on BUILD,
+the heist is `merging` ("Passed: it is being merged") and is not counted among the owner's. While GC only waits (its
 first day after the board showed the owner its question) or is stopped
 (off, a hold, or any reason it leaves the head to the owner), the heist
 says "Ready for you to merge", as FOR YOU offers it
